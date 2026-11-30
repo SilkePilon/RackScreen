@@ -11,6 +11,7 @@ pub mod gif_search;
 pub mod host;
 pub mod live;
 pub mod logs;
+pub mod power;
 pub mod roles;
 pub mod show_cards;
 pub mod spotify;
@@ -129,6 +130,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/tailscale/logout", post(tailscale::logout))
         .route("/tailscale/ssh", post(tailscale::ssh))
         .route("/tailscale/serve", post(tailscale::serve))
+        .route("/power", get(power::get_power))
+        .route("/power/history", get(power::history))
+        .route("/power/setup", get(power::setup))
+        .route("/power/action", post(power::action))
+        .route("/power/token", post(power::token))
+        .route("/power/nut-setup", post(power::nut_setup))
         .fallback(api_not_found)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

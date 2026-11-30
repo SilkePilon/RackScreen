@@ -1,0 +1,308 @@
+//! `/api/power*`: the power controller's status, the power log, setup
+//! snippets, the manual actions, the ServiceAccount token and nut-setup.
+
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Query, State};
+use axum::Json;
+use rackscreen_app::config::Config;
+use rackscreen_app::power::Command;
+use rackscreen_app::power_files::{read_log, NutSecrets, SECONDARY_USER, TOKEN_FILE};
+use rackscreen_core::power::machine::Manual;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::update::BINARY;
+use crate::{ApiError, ApiResult, AppState};
+
+const NO_CONTROLLER: &str = "the power controller is not running (simulator or fake source)";
+const NUT_SETUP_TIMEOUT: Duration = Duration::from_secs(60);
+const ACTION_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_TOKEN_LEN: usize = 8192;
+
+pub const MANIFEST: &str = r#"# RackScreen UPS shutdown: commit this to your GitOps repo.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rackscreen-power
+  namespace: kube-system
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: rackscreen-power-token
+  namespace: kube-system
+  annotations:
+    kubernetes.io/service-account.name: rackscreen-power
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rackscreen-power
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get", "list", "patch"]
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    verbs: ["get", "list", "patch"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "patch"]
+  - apiGroups: [""]
+    resources: ["pods", "persistentvolumes", "persistentvolumeclaims"]
+    verbs: ["get", "list"]
+  - apiGroups: ["longhorn.io"]
+    resources: ["volumes"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rackscreen-power
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rackscreen-power
+subjects:
+  - kind: ServiceAccount
+    name: rackscreen-power
+    namespace: kube-system
+# Token for the Power page:
+#   kubectl -n kube-system get secret rackscreen-power-token -o jsonpath='{.data.token}' | base64 -d
+"#;
+
+pub async fn get_power(State(state): State<Arc<AppState>>) -> ApiResult<Value> {
+    let s = state
+        .hub
+        .power_status()
+        .ok_or_else(|| ApiError::unavailable(NO_CONTROLLER))?;
+    Ok(Json(
+        serde_json::to_value(s).map_err(|e| ApiError::internal(e.to_string()))?,
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct HistoryQuery {
+    limit: Option<usize>,
+}
+
+pub async fn history(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HistoryQuery>,
+) -> ApiResult<Value> {
+    let limit = q.limit.unwrap_or(300).clamp(1, 2000);
+    let mut entries =
+        read_log(&state.power_dir, limit).map_err(|e| ApiError::internal(format!("{e:#}")))?;
+    entries.reverse();
+    Ok(Json(json!({ "entries": entries })))
+}
+
+/// `v` when it is a plain host or UPS name, else `placeholder`: config
+/// values end up in shell snippets the user pastes.
+fn snippet_value<'a>(v: &'a str, placeholder: &'a str) -> &'a str {
+    let plain = !v.is_empty()
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'));
+    if plain {
+        v
+    } else {
+        placeholder
+    }
+}
+
+fn upsmon_lines(ups: &str, host: &str, password: &str) -> String {
+    format!(
+        "MONITOR {ups}@{host} 1 {SECONDARY_USER} {password} secondary\n\
+         SHUTDOWNCMD \"/sbin/shutdown -h +0\"\n"
+    )
+}
+
+fn node_steps(install: &str, conf_dir: &str, upsmon: &str) -> String {
+    format!(
+        "{install}\n\
+         echo 'MODE=netclient' | sudo tee {conf_dir}/nut.conf\n\
+         sudo tee -a {conf_dir}/upsmon.conf <<'EOF'\n{upsmon}EOF\n\
+         sudo systemctl enable --now nut-monitor\n"
+    )
+}
+
+pub async fn setup(State(state): State<Arc<AppState>>) -> ApiResult<Value> {
+    let cfg = Config::load_or_default(&state.hub.config_path)
+        .map_err(|e| ApiError::internal(format!("{e:#}")))?;
+    let secrets =
+        NutSecrets::load(&state.power_dir).map_err(|e| ApiError::internal(format!("{e:#}")))?;
+    let p = &cfg.power;
+    let ups = snippet_value(&p.nut.ups, "<ups-name>");
+    let lan = snippet_value(&p.lan_address, "<pi-address>");
+    let tailnet = snippet_value(&p.tailnet_address, "<pi-tailscale-address>");
+    let pw = secrets.as_ref().map(|s| s.secondary_password.clone());
+    let upsmon = pw.as_deref().map(|pw| upsmon_lines(ups, lan, pw));
+    Ok(Json(json!({
+        "nut_setup": secrets.is_some(),
+        "ups": p.nut.ups,
+        "lan_address": p.lan_address,
+        "tailnet_address": p.tailnet_address,
+        "user": SECONDARY_USER,
+        "password": pw,
+        "upsmon_conf": upsmon,
+        "fedora": upsmon.as_deref().map(|u| node_steps("sudo dnf install -y nut-client", "/etc/ups", u)),
+        "debian": upsmon.as_deref().map(|u| node_steps("sudo apt install -y nut-client", "/etc/nut", u)),
+        "truenas": pw.as_ref().map(|pw| json!({
+            "identifier": ups,
+            "mode": "Secondary (Slave)",
+            "remote_host": tailnet,
+            "port": p.nut.port,
+            "user": SECONDARY_USER,
+            "password": pw,
+            "shutdown_mode": "UPS reaches low battery",
+        })),
+        "manifest": MANIFEST,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct ActionBody {
+    action: String,
+    #[serde(default)]
+    confirm: String,
+}
+
+pub async fn action(
+    State(state): State<Arc<AppState>>,
+    Json(b): Json<ActionBody>,
+) -> ApiResult<Value> {
+    let m = match b.action.as_str() {
+        "dry-run" => Manual::DryRun,
+        "app-stop-test" => Manual::AppStopTest,
+        "shutdown-now" => Manual::ShutdownNow,
+        "cancel" => Manual::Cancel,
+        "restore" => Manual::Restore,
+        _ => return Err(ApiError::bad_request("unknown action")),
+    };
+    if matches!(m, Manual::ShutdownNow | Manual::AppStopTest) && b.confirm.trim() != "shutdown" {
+        return Err(ApiError::bad_request("type shutdown to confirm"));
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if !state.hub.power_send(Command::Manual(m, tx)) {
+        return Err(ApiError::unavailable(NO_CONTROLLER));
+    }
+    match tokio::time::timeout(ACTION_TIMEOUT, rx).await {
+        Ok(Ok(Ok(()))) => Ok(Json(json!({ "ok": true }))),
+        Ok(Ok(Err(why))) => Err(ApiError::conflict(why)),
+        _ => Err(ApiError::unavailable("the power controller did not answer")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct TokenBody {
+    token: String,
+}
+
+/// Writes `token` to `dir/power-token` through a 0600 temp file and a
+/// rename, so the file is never readable by others, even for a moment.
+fn write_token(dir: &Path, token: &str) -> std::io::Result<()> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o750)
+        .create(dir)?;
+    let tmp = dir.join(format!("{TOKEN_FILE}.{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let written = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(token.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, dir.join(TOKEN_FILE))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+pub async fn token(
+    State(state): State<Arc<AppState>>,
+    Json(b): Json<TokenBody>,
+) -> ApiResult<Value> {
+    let t = b.token.trim();
+    // a ServiceAccount token is a JWT: printable ASCII, no spaces
+    if t.is_empty() || t.len() > MAX_TOKEN_LEN || !t.chars().all(|c| c.is_ascii_graphic()) {
+        return Err(ApiError::bad_request(
+            "paste the ServiceAccount token (one line, no spaces)",
+        ));
+    }
+    write_token(&state.power_dir, t)
+        .map_err(|e| ApiError::internal(format!("cannot save the token: {e}")))?;
+    state.hub.power_send(Command::Reload);
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn nut_setup(State(state): State<Arc<AppState>>) -> ApiResult<Value> {
+    let _running = state
+        .nut_setup_lock
+        .try_lock()
+        .map_err(|_| ApiError::conflict("nut-setup is already running"))?;
+    let run = tokio::process::Command::new("sudo")
+        .args(["-n", BINARY, "nut-setup"])
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(NUT_SETUP_TIMEOUT, run)
+        .await
+        .map_err(|_| ApiError::unavailable("nut-setup took longer than 60 s"))?
+        .map_err(|e| ApiError::internal(format!("cannot run sudo: {e}")))?;
+    let mut log: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(String::from)
+        .collect();
+    log.extend(
+        String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .map(String::from),
+    );
+    let ok = out.status.success();
+    if !ok && log.iter().any(|l| l.contains("a password is required")) {
+        log.push("sudo refused: run `sudo rackscreen install` once on the Pi".into());
+    }
+    state.hub.power_send(Command::Reload);
+    Ok(Json(json!({ "ok": ok, "log": log })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snippets_never_carry_shell_syntax_from_the_config() {
+        assert_eq!(snippet_value("192.168.0.21", "<x>"), "192.168.0.21");
+        assert_eq!(snippet_value("fd7a::1", "<x>"), "fd7a::1");
+        assert_eq!(snippet_value("", "<x>"), "<x>");
+        assert_eq!(snippet_value("a\nEOF\nrm -rf /", "<x>"), "<x>");
+        assert_eq!(snippet_value("$(id)", "<x>"), "<x>");
+    }
+
+    #[test]
+    fn a_new_token_replaces_the_old_one_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(TOKEN_FILE);
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_token(dir.path(), "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1, "no temp file left behind");
+    }
+}

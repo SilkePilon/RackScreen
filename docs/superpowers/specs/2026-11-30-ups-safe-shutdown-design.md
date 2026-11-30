@@ -200,9 +200,9 @@ once. It writes:
 shows a manifest for the GitOps repo: namespace-less ClusterRole
 `rackscreen-power` + ServiceAccount `rackscreen-power` in `kube-system` + a
 token Secret. Rights: get/list/patch on `deployments`, `statefulsets`,
-`cronjobs`, `nodes`; get/patch/update on `deployments/scale` and
-`statefulsets/scale`; get/list on `pods`, `persistentvolumes`,
-`persistentvolumeclaims`, `volumes.longhorn.io`. The user pastes the token on
+`cronjobs`, `nodes`; get/list on `pods`, `persistentvolumes`,
+`persistentvolumeclaims`, `volumes.longhorn.io`. (Scaling is a merge patch of
+`spec.replicas`, so no `/scale` subresource rights are needed.) The user pastes the token on
 the Power page; RackScreen builds its own client from the existing kubeconfig's
 server and CA plus that token, and stores the token in
 `/var/lib/rackscreen/power-token` (0600).

@@ -94,6 +94,11 @@ pub fn merge_secrets(incoming: &mut Value, stored: &Value) {
 /// `{ "config": ..., "secrets": ... }` for `cfg`.
 pub fn masked(cfg: &Config) -> Result<(Value, Map<String, Value>), ApiError> {
     let mut v = serde_json::to_value(cfg).map_err(|e| ApiError::internal(e.to_string()))?;
+    // a default `power:` block is skipped in the file; the UI still needs it
+    if v.get("power").is_none() {
+        v["power"] =
+            serde_json::to_value(&cfg.power).map_err(|e| ApiError::internal(e.to_string()))?;
+    }
     let secrets = mask_secrets(&mut v);
     Ok((v, secrets))
 }

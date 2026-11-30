@@ -32,12 +32,15 @@ fn fixture(password: &str) -> Fixture {
     cfg.save(&path).unwrap();
     let hub = Arc::new(Hub::new(path, true, "9.9.9", LogSink::new(50), 8));
     // the update job lives in the temp dir, not ~/.local/state
-    let state = Arc::new(AppState::with_update_file(
-        hub.clone(),
-        password.into(),
-        8740,
-        Some(dir.path().join("state").join("update.json")),
-    ));
+    let state = Arc::new(
+        AppState::with_update_file(
+            hub.clone(),
+            password.into(),
+            8740,
+            Some(dir.path().join("state").join("update.json")),
+        )
+        .with_power_dir(dir.path().join("power")),
+    );
     let app = router(state.clone());
     Fixture {
         _dir: dir,
@@ -1536,4 +1539,234 @@ async fn bambu_login_status_and_guards() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["logged_in"], false);
     assert!(!token_path.exists());
+}
+
+#[tokio::test]
+async fn power_without_a_controller_is_unavailable() {
+    let f = fixture("");
+    let (st, _, body) = send(&f.app, get("/api/power")).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let (st, _, _) = send(
+        &f.app,
+        post_json(
+            "POST",
+            "/api/power/action",
+            json!({ "action": "dry-run" }),
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn power_action_validation() {
+    let f = fixture("");
+    let (st, _, body) = send(
+        &f.app,
+        post_json(
+            "POST",
+            "/api/power/action",
+            json!({ "action": "explode" }),
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    let (st, _, body) = send(
+        &f.app,
+        post_json(
+            "POST",
+            "/api/power/action",
+            json!({ "action": "shutdown-now" }),
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"].as_str().unwrap().contains("shutdown"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn power_history_and_setup_read_the_power_dir() {
+    let f = fixture("");
+    let dir = f._dir.path().join("power");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("power-log.jsonl"),
+        "{\"unix\":1,\"kind\":\"outage_start\",\"text\":\"on battery\"}\n{\"unix\":2,\"kind\":\"outage_end\",\"text\":\"mains back\"}\n",
+    )
+    .unwrap();
+    let (st, _, body) = send(&f.app, get("/api/power/history?limit=10")).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["entries"][0]["kind"], "outage_end", "newest first");
+
+    let (_, _, body) = send(&f.app, get("/api/power/setup")).await;
+    assert_eq!(body["nut_setup"], false);
+    assert!(body["password"].is_null());
+    assert!(body["manifest"]
+        .as_str()
+        .unwrap()
+        .contains("rackscreen-power"));
+
+    std::fs::write(
+        dir.join("nut.json"),
+        r#"{"rackscreen_password":"a","secondary_password":"sec"}"#,
+    )
+    .unwrap();
+    let (_, _, body) = send(&f.app, get("/api/power/setup")).await;
+    assert_eq!(body["password"], "sec");
+    assert!(
+        body["upsmon_conf"]
+            .as_str()
+            .unwrap()
+            .contains("MONITOR apc@"),
+        "{body}"
+    );
+    assert!(body["fedora"]
+        .as_str()
+        .unwrap()
+        .contains("dnf install -y nut-client"));
+    assert_eq!(body["truenas"]["port"], 3493);
+}
+
+#[tokio::test]
+async fn power_token_is_written_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture("");
+    let (st, _, body) = send(
+        &f.app,
+        post_json(
+            "POST",
+            "/api/power/token",
+            json!({ "token": " eyJ.abc.def \n" }),
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let path = f._dir.path().join("power").join("power-token");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "eyJ.abc.def");
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let (st, _, _) = send(
+        &f.app,
+        post_json(
+            "POST",
+            "/api/power/token",
+            json!({ "token": "a b" }),
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn config_always_carries_the_power_block() {
+    let f = fixture("");
+    let (_, _, body) = send(&f.app, get("/api/config")).await;
+    assert_eq!(body["config"]["power"]["mode"], "dry", "{body}");
+}
+
+/// A controller stand-in: refuses `cancel`, accepts everything else, and
+/// records each command it gets.
+fn fake_power(hub: &Hub) -> Arc<std::sync::Mutex<Vec<String>>> {
+    use rackscreen_app::power::{Command, PowerHandle, PowerInit, PowerStatus};
+    use rackscreen_core::power::machine::Manual;
+    let (cmd, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_status_tx, status) = tokio::sync::watch::channel(PowerStatus {
+        running: true,
+        ..Default::default()
+    });
+    let (cfg, _) = tokio::sync::watch::channel(PowerInit {
+        power: Default::default(),
+        kubeconfig: "/nonexistent".into(),
+    });
+    hub.set_power(PowerHandle { cmd, status, cfg });
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        let _keep = _status_tx;
+        while let Some(c) = rx.recv().await {
+            match c {
+                Command::Reload => log.lock().unwrap().push("reload".to_string()),
+                Command::Manual(m, reply) => {
+                    log.lock().unwrap().push(format!("{m:?}"));
+                    let _ = reply.send(if m == Manual::Cancel {
+                        Err("nothing to cancel".into())
+                    } else {
+                        Ok(())
+                    });
+                }
+            }
+        }
+    });
+    seen
+}
+
+#[tokio::test]
+async fn power_actions_reach_the_controller() {
+    let f = fixture("");
+    let seen = fake_power(&f.hub);
+    let (st, _, body) = send(&f.app, get("/api/power")).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["running"], true);
+
+    let (st, _, body) = send(
+        &f.app,
+        post_json(
+            "POST",
+            "/api/power/action",
+            json!({ "action": "shutdown-now", "confirm": "shutdown" }),
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true);
+
+    let (st, _, body) = send(
+        &f.app,
+        post_json(
+            "POST",
+            "/api/power/action",
+            json!({ "action": "cancel" }),
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "nothing to cancel");
+
+    let (st, _, body) = send(
+        &f.app,
+        post_json(
+            "POST",
+            "/api/power/token",
+            json!({ "token": "eyJ.a.b" }),
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        !body.to_string().contains("eyJ"),
+        "the token is never echoed"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(*seen.lock().unwrap(), ["ShutdownNow", "Cancel", "reload"]);
 }

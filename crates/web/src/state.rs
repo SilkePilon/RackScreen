@@ -52,6 +52,10 @@ pub struct AppState {
     pub cpu_sampler: Mutex<crate::system::CpuSampler>,
     /// Tailscale: how its CLI is run, the setup job and a pending login.
     pub tailscale: crate::tailscale::TsState,
+    /// Where the power files live (`/var/lib/rackscreen`).
+    pub power_dir: std::path::PathBuf,
+    /// One `nut-setup` run at a time.
+    pub nut_setup_lock: tokio::sync::Mutex<()>,
 }
 
 impl AppState {
@@ -86,6 +90,8 @@ impl AppState {
             gif_cache: Default::default(),
             cpu_sampler: Mutex::new(cpu),
             tailscale: crate::tailscale::TsState::real(),
+            power_dir: std::path::PathBuf::from(rackscreen_app::power_files::STATE_DIR),
+            nut_setup_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -107,6 +113,12 @@ impl AppState {
         user: &str,
     ) -> AppState {
         self.tailscale = crate::tailscale::TsState::new(runner, user.to_string());
+        self
+    }
+
+    /// Tests point the power files at a temp dir.
+    pub fn with_power_dir(mut self, dir: std::path::PathBuf) -> AppState {
+        self.power_dir = dir;
         self
     }
 
