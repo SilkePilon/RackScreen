@@ -348,6 +348,12 @@ pub struct RenderLoop {
 const LOGIN_POLL: Duration = Duration::from_secs(5);
 
 /// The music role has a source: the configured ones, or a Spotify login.
+/// upsd's reading for the model; `None` while upsd is not answering (the
+/// controller keeps its last reading then), so Prometheus takes over again.
+fn nut_event(st: &crate::power::PowerStatus) -> Event {
+    Event::UpsNut(st.ups.clone().filter(|_| st.nut_ok))
+}
+
 pub fn music_ready(configured: bool, spotify_token: Option<&Path>) -> bool {
     configured || spotify_token.is_some_and(crate::spotify::logged_in)
 }
@@ -535,10 +541,9 @@ impl RenderLoop {
                     if v != power_seen {
                         power_seen = v;
                         if let Some(st) = hub.power_status() {
+                            let nut = nut_event(&st);
                             model.apply(Event::PowerView(st.view), now);
-                            if let Some(u) = st.ups {
-                                model.apply(Event::UpsNut(u), now);
-                            }
+                            model.apply(nut, now);
                         }
                     }
                 }
@@ -810,6 +815,19 @@ impl RenderLoop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stale_upsd_reading_is_not_passed_on() {
+        let reading = rackscreen_core::power::UpsReading::default();
+        let mut st = crate::power::PowerStatus {
+            nut_ok: true,
+            ups: Some(reading.clone()),
+            ..Default::default()
+        };
+        assert_eq!(nut_event(&st), Event::UpsNut(Some(reading)));
+        st.nut_ok = false;
+        assert_eq!(nut_event(&st), Event::UpsNut(None));
+    }
 
     #[test]
     fn music_is_ready_with_jellyfin_or_a_spotify_login() {

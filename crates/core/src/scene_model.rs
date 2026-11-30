@@ -418,14 +418,7 @@ mod tests {
             pill_of(&for_role(&m, Role::Ups, 1.0)).as_deref(),
             Some("Waiting for data")
         );
-        m.apply(
-            Event::UpsNut(crate::power::UpsReading {
-                on_battery: true,
-                charge_pct: Some(80.0),
-                ..crate::power::UpsReading::default()
-            }),
-            1.0,
-        );
+        m.apply(nut_on_battery(), 1.0);
         assert!(m.ups_from_nut());
         assert_eq!(
             pill_of(&for_role(&m, Role::Ups, 2.0)).as_deref(),
@@ -433,18 +426,76 @@ mod tests {
         );
         // Prometheus readings no longer overwrite upsd's
         m.apply(link(LinkTarget::Prometheus, true), 2.0);
-        m.apply(
-            Event::Ups {
-                on_battery: false,
-                low_battery: false,
-                charge_pct: 100.0,
-                load_pct: 0.0,
-                runtime_secs: 0,
-            },
-            2.0,
-        );
+        m.apply(prom_ups_online(), 2.0);
         assert!(m.ups().on_battery);
         assert_eq!(m.ups().charge_pct, 80.0);
+    }
+
+    fn nut_on_battery() -> Event {
+        Event::UpsNut(Some(crate::power::UpsReading {
+            on_battery: true,
+            charge_pct: Some(80.0),
+            ..crate::power::UpsReading::default()
+        }))
+    }
+
+    fn prom_ups_online() -> Event {
+        Event::Ups {
+            on_battery: false,
+            low_battery: false,
+            charge_pct: 100.0,
+            load_pct: 0.0,
+            runtime_secs: 0,
+        }
+    }
+
+    #[test]
+    fn losing_upsd_hands_the_ups_role_back_to_prometheus() {
+        // upsd ok: a missing Prometheus exporter does not matter
+        let mut m = ready_model();
+        m.apply(Event::NoExporter { role: Role::Ups }, 0.0);
+        m.apply(nut_on_battery(), 0.0);
+        assert_eq!(
+            pill_of(&for_role(&m, Role::Ups, 1.0)).as_deref(),
+            Some("On battery")
+        );
+        // upsd lost: its last reading is dropped, the exporter rule is back
+        m.apply(Event::UpsNut(None), 1.0);
+        assert!(!m.ups_from_nut());
+        assert_eq!(
+            pill_of(&for_role(&m, Role::Ups, 2.0)).as_deref(),
+            Some("No exporter")
+        );
+
+        // upsd lost with Prometheus feeding the UPS: Prometheus takes over
+        let mut m = ready_model();
+        m.apply(nut_on_battery(), 0.0);
+        m.apply(Event::UpsNut(None), 1.0);
+        assert_eq!(
+            pill_of(&for_role(&m, Role::Ups, 2.0)).as_deref(),
+            Some("Waiting for data"),
+            "no stale upsd values"
+        );
+        m.apply(prom_ups_online(), 2.0);
+        assert_eq!(
+            pill_of(&for_role(&m, Role::Ups, 3.0)).as_deref(),
+            Some("On mains")
+        );
+
+        // upsd lost without Prometheus: waiting, not frozen
+        let mut m = ready_model();
+        m.apply(link(LinkTarget::Prometheus, false), 0.0);
+        m.apply(nut_on_battery(), 0.0);
+        m.apply(Event::UpsNut(None), 1.0);
+        assert_eq!(
+            pill_of(&for_role(&m, Role::Ups, 2.0)).as_deref(),
+            Some("Waiting for data")
+        );
+        // and upsd never seen: no event touches Prometheus data
+        let mut m = ready_model();
+        m.apply(prom_ups_online(), 0.0);
+        m.apply(Event::UpsNut(None), 1.0);
+        assert!(m.ups().have);
     }
 
     #[test]

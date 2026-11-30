@@ -1323,7 +1323,14 @@ impl Model {
                 };
             }
             Event::PowerView(v) => self.power = v,
-            Event::UpsNut(r) => {
+            Event::UpsNut(None) => {
+                // upsd went quiet: drop its last reading until Prometheus sends one
+                if self.ups_nut {
+                    self.ups_nut = false;
+                    self.ups.have = false;
+                }
+            }
+            Event::UpsNut(Some(r)) => {
                 self.ups = UpsState {
                     on_battery: r.on_battery,
                     low_battery: r.low_battery,

@@ -512,8 +512,9 @@ pub enum Event {
     UpsOnline,
     /// The power controller's outage view; `None` ends a takeover.
     PowerView(Option<crate::power::machine::PowerView>),
-    /// The UPS read straight from upsd (preferred over Prometheus).
-    UpsNut(crate::power::UpsReading),
+    /// The UPS read straight from upsd (preferred over Prometheus); `None`
+    /// while upsd is not answering, which hands the role back to Prometheus.
+    UpsNut(Option<crate::power::UpsReading>),
     Network {
         rx_bps: f64,
         tx_bps: f64,
