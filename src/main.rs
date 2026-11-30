@@ -179,6 +179,20 @@ fn run(args: RunArgs) -> Result<()> {
         sink,
         rackscreen_app::hub::MAX_SCREENS,
     ));
+    let fake = args.sim || matches!(args.source, Some(SourceArg::Fake));
+    if !fake {
+        let init = rackscreen_app::power::PowerInit {
+            power: cfg.power.clone(),
+            kubeconfig: rackscreen_app::config::expand_home(&cfg.k8s.kubeconfig),
+        };
+        if let Err(e) = rackscreen_app::power::start(
+            hub.clone(),
+            init,
+            PathBuf::from(rackscreen_app::power_files::STATE_DIR),
+        ) {
+            tracing::error!("power controller not started: {e:#}");
+        }
+    }
     let web = if args.no_web || !cfg.web.enabled {
         tracing::info!("web UI off");
         None

@@ -75,6 +75,12 @@ impl Monitor {
             SourceKind::K8s
         });
         let fps = opts.fps.unwrap_or(cfg.display.fps);
+        if let Some(h) = &hub {
+            h.power_config(crate::power::PowerInit {
+                power: cfg.power.clone(),
+                kubeconfig: expand_home(&cfg.k8s.kubeconfig),
+            });
+        }
         let (tx, rx) = mpsc::channel();
         let (control_tx, control_rx) = mpsc::channel();
         let shutdown = CancellationToken::new();

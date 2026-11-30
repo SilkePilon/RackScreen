@@ -419,6 +419,8 @@ pub struct Hub {
     /// render loop: every new loop gets it again.
     night_override: Mutex<Option<bool>>,
     supervisor_tx: Mutex<Option<mpsc::Sender<SupervisorCmd>>>,
+    /// The power controller (outlives the render loop like the night override).
+    power: Mutex<Option<crate::power::PowerHandle>>,
 }
 
 impl Hub {
@@ -442,6 +444,42 @@ impl Hub {
             control: Mutex::new(None),
             night_override: Mutex::new(None),
             supervisor_tx: Mutex::new(None),
+            power: Mutex::new(None),
+        }
+    }
+
+    pub fn set_power(&self, h: crate::power::PowerHandle) {
+        *self.power.lock().unwrap() = Some(h);
+    }
+
+    /// The latest power status; `None` without a controller (`--sim`).
+    pub fn power_status(&self) -> Option<crate::power::PowerStatus> {
+        self.power
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|h| h.status.borrow().clone())
+    }
+
+    /// False without a controller.
+    pub fn power_send(&self, c: crate::power::Command) -> bool {
+        self.power
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|h| h.cmd.send(c).is_ok())
+    }
+
+    /// Every (re)started monitor hands the controller the current `power:` block.
+    pub fn power_config(&self, init: crate::power::PowerInit) {
+        if let Some(h) = self.power.lock().unwrap().as_ref() {
+            h.cfg.send_if_modified(|cur| {
+                let changed = *cur != init;
+                if changed {
+                    *cur = init;
+                }
+                changed
+            });
         }
     }
 
