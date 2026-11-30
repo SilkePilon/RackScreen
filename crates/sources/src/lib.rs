@@ -20,6 +20,7 @@ pub mod http;
 pub mod iss;
 pub mod jellyfin;
 pub mod k8s;
+pub mod k8s_power;
 pub mod mem;
 pub mod nut;
 pub mod open_meteo;
