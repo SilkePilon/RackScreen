@@ -12,6 +12,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// A UPS has ~60 variables; refuse anything absurd.
 const MAX_LIST: usize = 2000;
 
+/// Discard the client after any error: the stream may be out of step.
 pub struct NutClient {
     stream: BufReader<TcpStream>,
 }
@@ -34,6 +35,15 @@ pub fn parse_client(line: &str, ups: &str) -> Option<String> {
         .strip_prefix(' ')?
         .trim();
     (!addr.is_empty()).then(|| addr.to_string())
+}
+
+/// Safe to send as a bare protocol argument: non-empty, no whitespace,
+/// control characters or quotes.
+fn is_one_word(s: &str) -> bool {
+    !s.is_empty()
+        && !s
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '"')
 }
 
 fn unquote(s: &str) -> Option<String> {
@@ -97,6 +107,9 @@ impl NutClient {
             if l == end {
                 return Ok(out);
             }
+            if let Some(err) = l.strip_prefix("ERR ") {
+                bail!("LIST {what}: {err}");
+            }
             out.push(l);
             if out.len() > MAX_LIST {
                 bail!("LIST {what}: too long");
@@ -126,14 +139,19 @@ impl NutClient {
     /// the forced-shutdown flag. Every `upsmon` watching `ups` then shuts
     /// its machine down.
     pub async fn fsd(&mut self, ups: &str, user: &str, password: &str) -> Result<()> {
-        for (what, line) in [
-            ("USERNAME", format!("USERNAME {user}")),
-            ("PASSWORD", format!("PASSWORD {password}")),
-            ("FSD", format!("FSD {ups}")),
+        for (what, arg) in [("ups name", ups), ("user", user), ("password", password)] {
+            if !is_one_word(arg) {
+                bail!("FSD: {what} must be one word without quotes");
+            }
+        }
+        for (what, line, want) in [
+            ("USERNAME", format!("USERNAME {user}"), "OK"),
+            ("PASSWORD", format!("PASSWORD {password}"), "OK"),
+            ("FSD", format!("FSD {ups}"), "OK FSD-SET"),
         ] {
             self.send(&line).await?;
             let reply = self.read_line().await?;
-            if !reply.starts_with("OK") {
+            if reply.trim() != want {
                 bail!("{what}: {reply}");
             }
         }
@@ -270,6 +288,56 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("ACCESS-DENIED"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn fsd_rejects_unsafe_arguments() {
+        let (port, seen) = fake_upsd(vec![]).await;
+        let mut c = NutClient::connect("127.0.0.1", port).await.unwrap();
+        assert!(c.fsd("apc", "rackscreen", "a b").await.is_err());
+        assert!(c.fsd("apc", "rackscreen", "x\nFSD other").await.is_err());
+        assert!(c.fsd("apc", "", "s3cret").await.is_err());
+        assert!(c.fsd("a\"pc", "rackscreen", "s3cret").await.is_err());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "{:?}",
+            seen.lock().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn fsd_requires_fsd_set() {
+        let (port, _) = fake_upsd(vec![
+            ("USERNAME rackscreen", vec!["OK"]),
+            ("PASSWORD s3cret", vec!["OK"]),
+            ("FSD apc", vec!["OK"]),
+        ])
+        .await;
+        let mut c = NutClient::connect("127.0.0.1", port).await.unwrap();
+        let e = c
+            .fsd("apc", "rackscreen", "s3cret")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("FSD"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn err_inside_a_list_is_an_error() {
+        let (port, _) = fake_upsd(vec![(
+            "LIST VAR apc",
+            vec![
+                "BEGIN LIST VAR apc",
+                r#"VAR apc battery.charge "36""#,
+                "ERR DATA-STALE",
+                "END LIST VAR apc",
+            ],
+        )])
+        .await;
+        let mut c = NutClient::connect("127.0.0.1", port).await.unwrap();
+        let e = c.vars("apc").await.unwrap_err().to_string();
+        assert!(e.contains("DATA-STALE"), "{e}");
     }
 
     #[tokio::test]
