@@ -8,3 +8,6 @@ license.workspace = true
 fontdue = "0.9"
 lz4_flex = { version = "0.14.0", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

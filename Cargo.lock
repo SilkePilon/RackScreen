@@ -2267,6 +2267,7 @@ dependencies = [
  "fontdue",
  "lz4_flex",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
