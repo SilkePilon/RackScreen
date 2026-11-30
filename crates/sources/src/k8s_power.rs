@@ -161,22 +161,42 @@ pub async fn stop_apps<C: Cluster>(
             .map(|w| w.selector.clone())
             .unwrap_or_default()
     };
+    let mut stopped = 0u32;
     for group in &p.groups {
+        // a workload whose scale-down failed never stops: it is not waited for
+        let mut left: Vec<&WorkloadRef> = Vec::new();
         for w in group {
-            if let Err(e) = c.scale(w, 0).await {
-                log(format!("scale {} to 0: {e:#}", w.key()));
+            match c.scale(w, 0).await {
+                Ok(()) => left.push(w),
+                Err(e) => log(format!("scale {} to 0: {e:#}", w.key())),
             }
         }
         // the next group starts when this one's pods are gone
-        let mut left: Vec<&WorkloadRef> = group.iter().collect();
+        let mut reported: Vec<&WorkloadRef> = Vec::new();
         while !left.is_empty() {
             let mut still = Vec::new();
             for w in left {
                 let sel = selector(w);
                 // a workload without a selector cannot be watched: count it as gone
-                if !sel.is_empty() && c.pods_running(&w.namespace, &sel).await.unwrap_or(1) > 0 {
+                let running = if sel.is_empty() {
+                    0
+                } else {
+                    match c.pods_running(&w.namespace, &sel).await {
+                        Ok(n) => n,
+                        // keep waiting: the state machine's timeout bounds this
+                        Err(e) => {
+                            if !reported.contains(&w) {
+                                reported.push(w);
+                                log(format!("read pods of {}: {e:#}", w.key()));
+                            }
+                            1
+                        }
+                    }
+                };
+                if running > 0 {
                     still.push(w);
                 } else {
+                    stopped += 1;
                     progress.send_modify(|s| s.apps_stopped += 1);
                 }
             }
@@ -186,7 +206,7 @@ pub async fn stop_apps<C: Cluster>(
             }
         }
     }
-    log(format!("{} apps stopped", p.total()));
+    log(format!("{stopped} of {} apps stopped", p.total()));
     Ok(())
 }
 
@@ -228,12 +248,18 @@ pub async fn restore<C: Cluster>(
         return Ok(());
     };
     let deadline = tokio::time::Instant::now() + ready_timeout;
+    let mut reported = false;
     loop {
-        let nodes_ready = c
-            .snapshot()
-            .await
-            .map(|s| !s.nodes.is_empty() && s.nodes.iter().all(|n| n.ready))
-            .unwrap_or(false);
+        let nodes_ready = match c.snapshot().await {
+            Ok(s) => !s.nodes.is_empty() && s.nodes.iter().all(|n| n.ready),
+            Err(e) => {
+                if !reported {
+                    reported = true;
+                    log(format!("read the cluster: {e:#}"));
+                }
+                false
+            }
+        };
         if nodes_ready && extra_ready() {
             break;
         }
@@ -353,6 +379,28 @@ fn workload(
         claims,
         inline_nfs,
     })
+}
+
+/// A pod still holds its volumes unless it finished (`Succeeded`, or
+/// `Failed`, which includes evicted pods).
+fn pod_counts(p: &Pod) -> bool {
+    !matches!(
+        p.status.as_ref().and_then(|s| s.phase.as_deref()),
+        Some("Succeeded" | "Failed")
+    )
+}
+
+/// A Longhorn volume outside the keep namespaces that is attached or still
+/// moving (`attaching`, `detaching`).
+fn volume_counts(v: &serde_json::Value, keep: &[String]) -> bool {
+    let attached = matches!(
+        v["status"]["state"].as_str(),
+        Some("attached" | "attaching" | "detaching")
+    );
+    let ns = v["status"]["kubernetesStatus"]["namespace"]
+        .as_str()
+        .unwrap_or("");
+    attached && !keep.iter().any(|k| k == ns)
 }
 
 fn longhorn_volumes() -> ApiResource {
@@ -507,7 +555,7 @@ impl Cluster for KubeCluster {
         let pods = Api::<Pod>::namespaced(self.client.clone(), ns)
             .list(&ListParams::default().labels(selector))
             .await?;
-        Ok(pods.items.len() as u32)
+        Ok(pods.items.iter().filter(|p| pod_counts(p)).count() as u32)
     }
 
     async fn attached_volumes(&self, keep: &[String]) -> Result<u32> {
@@ -517,13 +565,7 @@ impl Cluster for KubeCluster {
         Ok(vols
             .items
             .iter()
-            .filter(|v| v.data["status"]["state"].as_str() == Some("attached"))
-            .filter(|v| {
-                let ns = v.data["status"]["kubernetesStatus"]["namespace"]
-                    .as_str()
-                    .unwrap_or("");
-                !keep.iter().any(|k| k == ns)
-            })
+            .filter(|v| volume_counts(&v.data, keep))
             .count() as u32)
     }
 
@@ -557,8 +599,8 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    /// Pods vanish as soon as their workload is at 0; volumes detach after
-    /// `volumes_after` reads.
+    /// Pods vanish one poll after their workload goes to 0; volumes detach
+    /// after `volumes_after` reads.
     #[derive(Default)]
     struct Fake {
         snap: Mutex<ClusterSnapshot>,
@@ -566,6 +608,13 @@ mod tests {
         volume_reads: Mutex<u32>,
         volumes_after: u32,
         fail_scale: Option<String>,
+        /// (namespace, selector) -> the replica count the next pods read still sees
+        draining: Mutex<HashMap<(String, String), u32>>,
+        /// workload name whose pod reads fail `pods_fail_left` times
+        pods_fail: Option<String>,
+        pods_fail_left: Mutex<u32>,
+        snapshot_fail: Mutex<bool>,
+        pod_reads: Mutex<u32>,
     }
 
     impl Fake {
@@ -617,6 +666,9 @@ mod tests {
 
     impl Cluster for Fake {
         async fn snapshot(&self) -> Result<ClusterSnapshot> {
+            if *self.snapshot_fail.lock().unwrap() {
+                anyhow::bail!("api unreachable");
+            }
             Ok(self.snap.lock().unwrap().clone())
         }
         async fn scale(&self, w: &WorkloadRef, replicas: i32) -> Result<()> {
@@ -629,6 +681,13 @@ mod tests {
                 .push(format!("scale {} {replicas}", w.key()));
             let mut s = self.snap.lock().unwrap();
             if let Some(x) = s.workloads.iter_mut().find(|x| &x.id == w) {
+                let key = (x.id.namespace.clone(), x.selector.clone());
+                let mut d = self.draining.lock().unwrap();
+                if replicas == 0 && x.replicas > 0 {
+                    d.insert(key, x.replicas as u32);
+                } else {
+                    d.remove(&key);
+                }
                 x.replicas = replicas;
             }
             Ok(())
@@ -648,6 +707,19 @@ mod tests {
             Ok(())
         }
         async fn pods_running(&self, ns: &str, selector: &str) -> Result<u32> {
+            *self.pod_reads.lock().unwrap() += 1;
+            if let Some(name) = &self.pods_fail {
+                let mut left = self.pods_fail_left.lock().unwrap();
+                if *left > 0 && selector == format!("app={name}") {
+                    *left -= 1;
+                    anyhow::bail!("pods list timed out");
+                }
+            }
+            // the old pods are still terminating on the first read after scale-down
+            let key = (ns.to_string(), selector.to_string());
+            if let Some(n) = self.draining.lock().unwrap().remove(&key) {
+                return Ok(n);
+            }
             let s = self.snap.lock().unwrap();
             Ok(s.workloads
                 .iter()
@@ -674,6 +746,126 @@ mod tests {
 
     fn quiet() -> impl Fn(String) + Send + Sync {
         |_l: String| {}
+    }
+
+    type Lines = std::sync::Arc<Mutex<Vec<String>>>;
+
+    fn collect() -> (Lines, impl Fn(String) + Send + Sync) {
+        let lines: Lines = Default::default();
+        let l2 = lines.clone();
+        (lines, move |l: String| l2.lock().unwrap().push(l))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_waits_for_pods_to_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("power-restore.json");
+        let c = Fake::new();
+        let (tx, _rx) = tokio::sync::watch::channel(StepProgress::default());
+        stop_apps(&c, &rules(), &path, false, &tx, &quiet())
+            .await
+            .unwrap();
+        // each of the two workloads is read once while draining, once gone
+        assert_eq!(*c.pod_reads.lock().unwrap(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_scale_does_not_hang_the_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("power-restore.json");
+        let c = Fake {
+            fail_scale: Some("web".into()),
+            ..Fake::new()
+        };
+        let (tx, rx) = tokio::sync::watch::channel(StepProgress::default());
+        let (lines, log) = collect();
+        let r = tokio::time::timeout(
+            Duration::from_secs(60),
+            stop_apps(&c, &rules(), &path, false, &tx, &log),
+        )
+        .await;
+        assert!(r.is_ok(), "stop_apps hung on a workload that never scaled");
+        r.unwrap().unwrap();
+        assert_eq!(rx.borrow().apps_stopped, 1);
+        let text = lines.lock().unwrap().join("\n");
+        assert!(text.contains("plane/Deployment/web"), "{text}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pod_read_errors_are_logged_once_and_waited_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("power-restore.json");
+        let c = Fake {
+            pods_fail: Some("web".into()),
+            pods_fail_left: Mutex::new(3),
+            ..Fake::new()
+        };
+        let (tx, rx) = tokio::sync::watch::channel(StepProgress::default());
+        let (lines, log) = collect();
+        stop_apps(&c, &rules(), &path, false, &tx, &log)
+            .await
+            .unwrap();
+        assert_eq!(rx.borrow().apps_stopped, 2);
+        let lines = lines.lock().unwrap();
+        let errs: Vec<_> = lines
+            .iter()
+            .filter(|l| l.contains("plane/Deployment/web") && l.contains("pods list timed out"))
+            .collect();
+        assert_eq!(errs.len(), 1, "{lines:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn restore_logs_a_snapshot_error_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("power-restore.json");
+        let c = Fake::new();
+        let (tx, _rx) = tokio::sync::watch::channel(StepProgress::default());
+        stop_apps(&c, &rules(), &path, false, &tx, &quiet())
+            .await
+            .unwrap();
+        *c.snapshot_fail.lock().unwrap() = true;
+        let (lines, log) = collect();
+        restore(&c, &path, Duration::from_secs(30), &|| true, &tx, &log)
+            .await
+            .unwrap();
+        let lines = lines.lock().unwrap();
+        let errs = lines
+            .iter()
+            .filter(|l| l.contains("api unreachable"))
+            .count();
+        assert_eq!(errs, 1, "{lines:?}");
+    }
+
+    fn pod(phase: Option<&str>) -> Pod {
+        Pod {
+            status: Some(k8s_openapi::api::core::v1::PodStatus {
+                phase: phase.map(String::from),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn finished_pods_do_not_count_as_running() {
+        assert!(pod_counts(&pod(Some("Running"))));
+        assert!(pod_counts(&pod(Some("Pending"))));
+        assert!(pod_counts(&pod(Some("Unknown"))));
+        assert!(pod_counts(&pod(None)));
+        assert!(!pod_counts(&pod(Some("Succeeded"))));
+        assert!(!pod_counts(&pod(Some("Failed"))), "evicted pods are Failed");
+    }
+
+    #[test]
+    fn volumes_mid_transition_count_as_attached() {
+        let v = |state: &str, ns: &str| json!({ "status": { "state": state, "kubernetesStatus": { "namespace": ns } } });
+        let keep = vec!["kube-system".to_string()];
+        assert!(volume_counts(&v("attached", "plane"), &keep));
+        assert!(volume_counts(&v("attaching", "plane"), &keep));
+        assert!(volume_counts(&v("detaching", "plane"), &keep));
+        assert!(!volume_counts(&v("detached", "plane"), &keep));
+        assert!(!volume_counts(&v("attached", "kube-system"), &keep));
+        assert!(!volume_counts(&json!({}), &keep));
     }
 
     #[tokio::test(start_paused = true)]
