@@ -280,7 +280,12 @@ impl Ctl {
         self.drop_cluster();
         self.service_account = None;
         if self.token.is_none() {
+            // what the cluster told us is no longer ours to show; the hosts
+            // file stays as it is until the nodes are known again
             self.k8s_error = None;
+            self.nodes.clear();
+            self.nodes_known = false;
+            self.plan = None;
         }
     }
 
@@ -322,17 +327,29 @@ impl Ctl {
         self.k8s_error = e;
     }
 
-    /// The cluster client, built on first use. Building one does no I/O
-    /// beyond reading the kubeconfig.
-    async fn cluster(&mut self) -> Option<Arc<KubeCluster>> {
-        if self.cluster.is_none() {
-            let token = self.token.clone()?;
-            match make_power_client(&self.init.kubeconfig, &token).await {
-                Ok(c) => self.cluster = Some(Arc::new(KubeCluster::new(c))),
-                Err(e) => self.set_k8s_error(Some(format!("{e:#}"))),
+    /// The cluster client, built on first use, or why there is none.
+    /// Building one does no I/O beyond reading the kubeconfig.
+    async fn cluster(&mut self) -> Result<Arc<KubeCluster>, String> {
+        if let Some(c) = &self.cluster {
+            return Ok(c.clone());
+        }
+        let Some(token) = self.token.clone() else {
+            return Err(
+                "no cluster access: paste the ServiceAccount token on the Power page".to_string(),
+            );
+        };
+        match make_power_client(&self.init.kubeconfig, &token).await {
+            Ok(c) => {
+                let c = Arc::new(KubeCluster::new(c));
+                self.cluster = Some(c.clone());
+                Ok(c)
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                self.set_k8s_error(Some(msg.clone()));
+                Err(format!("no cluster access: {msg}"))
             }
         }
-        self.cluster.clone()
     }
 
     fn hosts(&self) -> Vec<HostStatus> {
@@ -346,9 +363,10 @@ impl Ctl {
     /// `power-final` (root, at the very end of a shutdown) waits for these.
     fn write_hosts_file(&mut self) {
         let on_disk = HostsFile::load(&self.dir).ok().flatten();
-        // With cluster access but no node list yet (just started, API not
-        // answering), a file from an earlier run knows more than we do.
-        if self.token.is_some() && !self.nodes_known && on_disk.is_some() {
+        // Without a node list (no token, just started, API not answering) a
+        // file from an earlier run knows more than we do: a file without the
+        // nodes would let power-final cut the power without waiting for them.
+        if !self.nodes_known && on_disk.is_some() {
             return;
         }
         let f = HostsFile {
@@ -383,7 +401,7 @@ impl Ctl {
             // the last one is still reading; its timeouts bound it
             return;
         }
-        let Some(c) = self.cluster().await else {
+        let Ok(c) = self.cluster().await else {
             self.write_hosts_file();
             return;
         };
@@ -588,8 +606,6 @@ impl Ctl {
     }
 
     async fn execute(&mut self, now: f64, a: Action, step: &mut Step) {
-        const NO_CLUSTER: &str =
-            "no cluster access: paste the ServiceAccount token on the Power page";
         match a {
             Action::Log(text) => {
                 let kind = log_kind(&text);
@@ -621,9 +637,7 @@ impl Ctl {
                 let tx = self.progress_tx.clone();
                 let log = self.step_log();
                 self.spawn_step(step, async move {
-                    let Some(c) = cluster else {
-                        return Err(NO_CLUSTER.to_string());
-                    };
+                    let c = cluster?;
                     k8s_power::stop_apps(&*c, &rules, &path, dry, &tx, &log)
                         .await
                         .map_err(|e| format!("{e:#}"))
@@ -635,9 +649,7 @@ impl Ctl {
                 let tx = self.progress_tx.clone();
                 let log = self.step_log();
                 self.spawn_step(step, async move {
-                    let Some(c) = cluster else {
-                        return Err(NO_CLUSTER.to_string());
-                    };
+                    let c = cluster?;
                     k8s_power::wait_volumes(&*c, &keep, dry, &tx, &log)
                         .await
                         .map_err(|e| format!("{e:#}"))
@@ -668,9 +680,7 @@ impl Ctl {
                 let tx = self.progress_tx.clone();
                 let log = self.step_log();
                 self.spawn_step(step, async move {
-                    let Some(c) = cluster else {
-                        return Err(NO_CLUSTER.to_string());
-                    };
+                    let c = cluster?;
                     let ready = move || {
                         let now = clients.borrow();
                         extra.iter().all(|ip| now.contains(ip))
@@ -1213,6 +1223,85 @@ mod tests {
         });
         assert_eq!(c.nodes.len(), 1);
         assert_eq!(c.service_account, None);
+    }
+
+    fn three_hosts() -> HostsFile {
+        HostsFile {
+            hosts: ["a", "b", "c"]
+                .iter()
+                .enumerate()
+                .map(|(i, n)| Host {
+                    name: (*n).into(),
+                    ip: format!("192.168.0.{}", i + 1),
+                })
+                .collect(),
+            final_wait_secs: 180,
+        }
+    }
+
+    #[test]
+    fn hosts_file_is_kept_without_a_token_until_the_nodes_are_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = three_hosts();
+        old.save(dir.path()).unwrap();
+        let mut c = ctl(dir.path());
+        assert!(c.token.is_none());
+        c.write_hosts_file();
+        assert_eq!(HostsFile::load(dir.path()).unwrap(), Some(old));
+    }
+
+    async fn wait_volumes_error(c: &mut Ctl) -> String {
+        let mut step: Step = None;
+        c.execute(0.0, Action::WaitVolumes { dry: true }, &mut step)
+            .await;
+        wait_task(&mut step).await.unwrap().unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn no_cluster_error_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = ctl(dir.path());
+        let e = wait_volumes_error(&mut c).await;
+        assert_eq!(
+            e,
+            "no cluster access: paste the ServiceAccount token on the Power page"
+        );
+        // a token, but the kubeconfig (/nonexistent) cannot be read
+        std::fs::write(dir.path().join(TOKEN_FILE), "tok\n").unwrap();
+        c.reload();
+        let e = wait_volumes_error(&mut c).await;
+        assert!(e.starts_with("no cluster access: read /nonexistent"), "{e}");
+        assert!(!e.contains("paste"), "{e}");
+    }
+
+    #[test]
+    fn removing_the_token_clears_the_preview_but_keeps_the_hosts_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(TOKEN_FILE), "tok\n").unwrap();
+        let mut c = ctl(dir.path());
+        c.refreshed(Refreshed {
+            generation: c.generation,
+            cluster: Ok((
+                vec![NodeInfo {
+                    name: "b".into(),
+                    ip: "192.168.0.98".into(),
+                    ready: true,
+                    unschedulable: false,
+                }],
+                [vec!["ns/Deployment/x".into()], Vec::new(), Vec::new()],
+            )),
+            checks: Ok(Vec::new()),
+        });
+        let written = HostsFile::load(dir.path()).unwrap().unwrap();
+        assert_eq!(written.hosts.len(), 1);
+        assert!(c.status(0.0).plan.is_some());
+        std::fs::remove_file(dir.path().join(TOKEN_FILE)).unwrap();
+        c.command(1.0, Command::Reload);
+        let s = c.status(1.0);
+        assert_eq!(s.plan, None);
+        assert!(s.hosts.iter().all(|h| !h.node), "{:?}", s.hosts);
+        c.write_hosts_file();
+        assert_eq!(HostsFile::load(dir.path()).unwrap(), Some(written));
     }
 
     #[test]
