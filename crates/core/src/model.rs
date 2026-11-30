@@ -507,6 +507,12 @@ pub struct Model {
     gifs: Vec<crate::gif::GifState>,
     sen: SenState,
     portwatch: Option<crate::portwatch::PortWatchSnapshot>,
+    /// The power controller's outage view.
+    power: Option<crate::power::machine::PowerView>,
+    /// Night during a takeover: the outage view is dimmed.
+    power_dim: bool,
+    /// The UPS comes from upsd; Prometheus UPS readings are ignored.
+    ups_nut: bool,
     /// The time of the last `tick`.
     now: Secs,
 }
@@ -596,6 +602,9 @@ impl Model {
             gifs: Vec::new(),
             sen: SenState::default(),
             portwatch: None,
+            power: None,
+            power_dim: false,
+            ups_nut: false,
             now: 0.0,
         }
     }
@@ -709,6 +718,29 @@ impl Model {
     }
     pub fn ups(&self) -> &UpsState {
         &self.ups
+    }
+
+    pub fn power_view(&self) -> Option<&crate::power::machine::PowerView> {
+        self.power.as_ref()
+    }
+
+    /// All panels show the outage view.
+    pub fn power_takeover(&self) -> bool {
+        self.power.as_ref().is_some_and(|v| v.takeover)
+    }
+
+    /// Night: the outage view stays dim instead of the moon.
+    pub fn set_power_dim(&mut self, dim: bool) {
+        self.power_dim = dim;
+    }
+
+    pub(crate) fn power_dim(&self) -> bool {
+        self.power_dim
+    }
+
+    /// The `ups` role is fed by upsd (no Prometheus needed).
+    pub fn ups_from_nut(&self) -> bool {
+        self.ups_nut
     }
     pub fn net(&self) -> &NetState {
         &self.net
@@ -1278,6 +1310,9 @@ impl Model {
                 load_pct,
                 runtime_secs,
             } => {
+                if self.ups_nut {
+                    return;
+                }
                 self.ups = UpsState {
                     on_battery,
                     low_battery,
@@ -1286,6 +1321,18 @@ impl Model {
                     runtime_secs,
                     have: true,
                 };
+            }
+            Event::PowerView(v) => self.power = v,
+            Event::UpsNut(r) => {
+                self.ups = UpsState {
+                    on_battery: r.on_battery,
+                    low_battery: r.low_battery,
+                    charge_pct: r.charge_pct.unwrap_or(0.0),
+                    load_pct: r.load_pct,
+                    runtime_secs: r.runtime_secs.unwrap_or(0),
+                    have: true,
+                };
+                self.ups_nut = true;
             }
             Event::UpsOnBattery => {}
             Event::UpsOnline => {}

@@ -460,6 +460,7 @@ impl RenderLoop {
         let mut last_status = Instant::now();
         let mut heard: HashSet<LinkTarget> = HashSet::new();
         let mut pattern: Option<(PatternKind, Instant)> = None;
+        let mut power_seen = 0u64;
 
         while !self.stop.load(Ordering::Relaxed) {
             let now = start.elapsed().as_secs_f64();
@@ -529,13 +530,30 @@ impl RenderLoop {
                 }
             }
 
-            let night = match model.night_override() {
+            if let Some(hub) = &self.hub {
+                if let Some(v) = hub.power_version() {
+                    if v != power_seen {
+                        power_seen = v;
+                        if let Some(st) = hub.power_status() {
+                            model.apply(Event::PowerView(st.view), now);
+                            if let Some(u) = st.ups {
+                                model.apply(Event::UpsNut(u), now);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let raw_night = match model.night_override() {
                 Some(v) => v,
                 None => {
                     self.night.enabled
                         && is_night(minutes, self.night.start_min, self.night.end_min)
                 }
             };
+            // an outage wakes the panels, dimmed at night
+            model.set_power_dim(raw_night && model.power_takeover());
+            let night = raw_night && !model.power_takeover();
 
             let prev = phase;
             phase = phase.step(night, now);

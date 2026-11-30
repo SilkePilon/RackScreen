@@ -47,7 +47,7 @@ impl crate::model::Model {
             Role::Thermal => !(link.prom && st.have_temps),
             Role::Storage => !(link.prom && st.have_storage),
             Role::PowerMix | Role::Renewable => !(link.electricity && self.electricity().have),
-            Role::Ups => !(link.prom && self.ups().have),
+            Role::Ups => !((link.prom || self.ups_from_nut()) && self.ups().have),
             Role::Net => !(link.prom && self.net().have),
             Role::Deploys => !(link.argocd && self.apps().have),
             Role::GhActivity => !(link.github && self.github().have),
@@ -95,6 +95,18 @@ impl crate::model::Model {
             None => return connecting_scene("ms-sync", ui, now).into(),
         };
         let role = state.current();
+        if let Some(v) = self.power_view() {
+            let pos = self.show_position(screen);
+            if v.takeover || (v.stage == crate::power::machine::Stage::Restoring && pos == 2) {
+                // keyed to the ups role so a takeover resets that panel's widget state once
+                ui.for_role(Role::Ups);
+                let mut s = compose(&crate::p2::roles::outage::outage_screen(v, pos), ui, now);
+                if self.power_dim() {
+                    s.fade = 0.4;
+                }
+                return s.into();
+            }
+        }
         if let Some(run) = self.show_run() {
             if let Some(view) = run.view(now, self.show_position(screen)) {
                 let world = || {
@@ -207,7 +219,10 @@ impl crate::model::Model {
             ui.for_role(role);
             return compose(&no_data_screen(role, NoData::Config), ui, now);
         }
-        if self.link().prom && self.exporter_missing(role) {
+        if self.link().prom
+            && self.exporter_missing(role)
+            && !(role == Role::Ups && self.ups_from_nut())
+        {
             ui.for_role(role);
             return compose(&no_data_screen(role, NoData::Exporter), ui, now);
         }
@@ -340,6 +355,96 @@ mod tests {
 
     fn for_role(m: &Model, role: Role, now: f64) -> Scene {
         m.scene_for_role(role, now, &mut ScreenUi::new())
+    }
+
+    fn power_view(stage: crate::power::machine::Stage) -> crate::power::machine::PowerView {
+        crate::power::machine::PowerView {
+            stage,
+            takeover: stage != crate::power::machine::Stage::Restoring,
+            dry: false,
+            ups: crate::power::UpsReading::default(),
+            next: None,
+            trigger: None,
+            progress: crate::power::machine::Progress::default(),
+            full_runtime_secs: None,
+        }
+    }
+
+    #[test]
+    fn a_power_takeover_replaces_every_screen() {
+        use crate::power::machine::Stage;
+        let mut m = ready_model();
+        let before = m.scene(0, 3.0, &mut ScreenUi::new());
+        let v = power_view(Stage::OnBattery);
+        m.apply(Event::PowerView(Some(v.clone())), 0.0);
+        for screen in 0..4 {
+            let s = m.scene(screen, 1.0, &mut ScreenUi::new());
+            let want = compose(
+                &crate::p2::roles::outage::outage_screen(&v, m.show_position(screen)),
+                &mut ScreenUi::new(),
+                1.0,
+            );
+            assert_eq!(s, want, "screen {screen}");
+        }
+        // at night the outage view stays on, dimmed
+        m.set_power_dim(true);
+        assert_eq!(m.scene(0, 1.0, &mut ScreenUi::new()).fade, 0.4);
+        m.set_power_dim(false);
+        m.apply(Event::PowerView(None), 2.0);
+        assert_eq!(m.scene(0, 3.0, &mut ScreenUi::new()), before);
+    }
+
+    #[test]
+    fn restoring_shows_only_on_the_third_panel() {
+        use crate::power::machine::Stage;
+        let mut m = ready_model();
+        let normal = m.scene(0, 1.0, &mut ScreenUi::new());
+        let v = power_view(Stage::Restoring);
+        m.apply(Event::PowerView(Some(v.clone())), 0.0);
+        assert_eq!(m.scene(0, 1.0, &mut ScreenUi::new()), normal);
+        let want = compose(
+            &crate::p2::roles::outage::outage_screen(&v, 2),
+            &mut ScreenUi::new(),
+            1.0,
+        );
+        assert_eq!(m.scene(2, 1.0, &mut ScreenUi::new()), want);
+    }
+
+    #[test]
+    fn the_ups_role_is_fed_by_upsd_without_prometheus() {
+        let mut m = ready_model();
+        m.apply(link(LinkTarget::Prometheus, false), 0.0);
+        assert_eq!(
+            pill_of(&for_role(&m, Role::Ups, 1.0)).as_deref(),
+            Some("Waiting for data")
+        );
+        m.apply(
+            Event::UpsNut(crate::power::UpsReading {
+                on_battery: true,
+                charge_pct: Some(80.0),
+                ..crate::power::UpsReading::default()
+            }),
+            1.0,
+        );
+        assert!(m.ups_from_nut());
+        assert_eq!(
+            pill_of(&for_role(&m, Role::Ups, 2.0)).as_deref(),
+            Some("On battery")
+        );
+        // Prometheus readings no longer overwrite upsd's
+        m.apply(link(LinkTarget::Prometheus, true), 2.0);
+        m.apply(
+            Event::Ups {
+                on_battery: false,
+                low_battery: false,
+                charge_pct: 100.0,
+                load_pct: 0.0,
+                runtime_secs: 0,
+            },
+            2.0,
+        );
+        assert!(m.ups().on_battery);
+        assert_eq!(m.ups().charge_pct, 80.0);
     }
 
     #[test]

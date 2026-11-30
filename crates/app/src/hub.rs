@@ -461,6 +461,15 @@ impl Hub {
             .map(|h| h.status.borrow().clone())
     }
 
+    /// Cheap check for the render loop: the status version without a clone.
+    pub fn power_version(&self) -> Option<u64> {
+        self.power
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|h| h.status.borrow().version)
+    }
+
     /// False without a controller.
     pub fn power_send(&self, c: crate::power::Command) -> bool {
         self.power

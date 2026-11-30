@@ -75,6 +75,7 @@ fn key_char(key: Key) -> Option<char> {
         Key::W => 'w',
         Key::I => 'i',
         Key::S => 's',
+        Key::X => 'x',
         _ => return None,
     })
 }
@@ -253,6 +254,7 @@ mod tests {
             (Key::L, 'l'),
             (Key::W, 'w'),
             (Key::I, 'i'),
+            (Key::X, 'x'),
         ] {
             assert_eq!(key_char(key), Some(ch));
         }

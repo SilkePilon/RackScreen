@@ -6,6 +6,7 @@ pub mod home;
 pub mod iss;
 pub mod media;
 pub mod music;
+pub mod outage;
 pub mod portwatch;
 pub mod power_mix;
 pub mod rack;

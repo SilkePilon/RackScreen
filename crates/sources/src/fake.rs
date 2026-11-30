@@ -167,6 +167,8 @@ pub enum FakeCmd {
     CiPass,
     /// Music: Spotify playing, paused, Jellyfin playing, idle, round again.
     MusicToggle,
+    /// An outage takeover: on battery, stopping, volumes, FSD, power back, off.
+    PowerDemo,
 }
 
 impl FakeCmd {
@@ -199,6 +201,7 @@ impl FakeCmd {
             'j' => FakeCmd::JellyfinToggle,
             'c' => FakeCmd::CiPass,
             's' => FakeCmd::MusicToggle,
+            'x' => FakeCmd::PowerDemo,
             _ => return None,
         })
     }
@@ -262,6 +265,8 @@ pub struct FakeState {
     /// When the music state last changed (unix seconds).
     music_since: i64,
     covers: [CoverRef; 2],
+    /// 0 no outage, 1..=5 the demo outage's stages.
+    power_demo: u8,
 }
 
 impl FakeState {
@@ -346,6 +351,7 @@ impl FakeState {
                     Color::hex(0x3FA7A0),
                 )),
             ],
+            power_demo: 0,
         };
         s.iss_start = s.unix_start + ISS_PASS_IN_SECS;
         s
@@ -1340,6 +1346,43 @@ impl FakeState {
                 }
                 self.music()
             }
+            FakeCmd::PowerDemo => {
+                use rackscreen_core::power::machine::{PowerView, Progress, Stage};
+                use rackscreen_core::power::{Trigger, UpsReading};
+                self.power_demo = (self.power_demo + 1) % 6;
+                let stage = match self.power_demo {
+                    1 => Some(Stage::OnBattery),
+                    2 => Some(Stage::StoppingApps),
+                    3 => Some(Stage::WaitingVolumes),
+                    4 => Some(Stage::Fsd),
+                    5 => Some(Stage::PowerBack),
+                    _ => None,
+                };
+                vec![Event::PowerView(stage.map(|stage| PowerView {
+                    stage,
+                    takeover: true,
+                    dry: false,
+                    ups: UpsReading {
+                        on_battery: stage != Stage::PowerBack,
+                        charge_pct: Some(64.0),
+                        runtime_secs: Some(900),
+                        load_pct: 7.0,
+                        nominal_w: 900.0,
+                        offdelay_secs: 20,
+                        ..UpsReading::default()
+                    },
+                    next: Some((Trigger::RuntimeLeft, 540)),
+                    trigger: (stage != Stage::OnBattery).then_some(Trigger::RuntimeLeft),
+                    progress: Progress {
+                        apps_stopped: 14,
+                        apps_total: 22,
+                        volumes_left: 3,
+                        hosts_up: 6,
+                        hosts_expected: 8,
+                    },
+                    full_runtime_secs: Some(1450),
+                }))]
+            }
             FakeCmd::CiPass => {
                 self.ci_runs.insert(0, CiStatus::Success);
                 self.ci_runs.truncate(12);
@@ -1407,7 +1450,32 @@ mod tests {
         assert_eq!(FakeCmd::from_key('b'), Some(FakeCmd::Brownout));
         assert_eq!(FakeCmd::from_key('j'), Some(FakeCmd::JellyfinToggle));
         assert_eq!(FakeCmd::from_key('c'), Some(FakeCmd::CiPass));
-        assert_eq!(FakeCmd::from_key('x'), None);
+        assert_eq!(FakeCmd::from_key('x'), Some(FakeCmd::PowerDemo));
+        assert_eq!(FakeCmd::from_key('z'), None);
+    }
+
+    #[test]
+    fn power_demo_walks_the_outage_and_ends_it() {
+        use rackscreen_core::power::machine::Stage;
+        let mut s = FakeState::new(1);
+        let mut stages = Vec::new();
+        for _ in 0..6 {
+            match s.command(FakeCmd::PowerDemo).as_slice() {
+                [Event::PowerView(v)] => stages.push(v.as_ref().map(|v| v.stage)),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(
+            stages,
+            [
+                Some(Stage::OnBattery),
+                Some(Stage::StoppingApps),
+                Some(Stage::WaitingVolumes),
+                Some(Stage::Fsd),
+                Some(Stage::PowerBack),
+                None,
+            ]
+        );
     }
 
     #[test]

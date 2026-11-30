@@ -510,6 +510,10 @@ pub enum Event {
     },
     UpsOnBattery,
     UpsOnline,
+    /// The power controller's outage view; `None` ends a takeover.
+    PowerView(Option<crate::power::machine::PowerView>),
+    /// The UPS read straight from upsd (preferred over Prometheus).
+    UpsNut(crate::power::UpsReading),
     Network {
         rx_bps: f64,
         tx_bps: f64,

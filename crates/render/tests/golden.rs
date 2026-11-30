@@ -1828,3 +1828,58 @@ fn show_batch_a() {
         check(name, &show_strip(def, t));
     }
 }
+
+#[test]
+fn outage_views() {
+    use rackscreen_core::p2::roles::outage::outage_screen;
+    use rackscreen_core::p2::screen::compose;
+    use rackscreen_core::power::machine::{PowerView, Progress, Stage};
+    use rackscreen_core::power::{Trigger, UpsReading};
+    let base = PowerView {
+        stage: Stage::OnBattery,
+        takeover: true,
+        dry: false,
+        ups: UpsReading {
+            on_battery: true,
+            charge_pct: Some(64.0),
+            runtime_secs: Some(900),
+            load_pct: 7.0,
+            nominal_w: 900.0,
+            offdelay_secs: 20,
+            ..UpsReading::default()
+        },
+        next: Some((Trigger::RuntimeLeft, 540)),
+        trigger: None,
+        progress: Progress {
+            apps_stopped: 14,
+            apps_total: 22,
+            volumes_left: 3,
+            hosts_up: 8,
+            hosts_expected: 8,
+        },
+        full_runtime_secs: Some(1450),
+    };
+    let cases = [
+        ("battery", Stage::OnBattery, false),
+        ("battery_dry", Stage::OnBattery, true),
+        ("stopping", Stage::StoppingApps, false),
+        ("fsd", Stage::Fsd, false),
+    ];
+    for (name, stage, dry) in cases {
+        let v = PowerView {
+            stage,
+            dry,
+            ..base.clone()
+        };
+        for pos in 0..4u32 {
+            let mut r = Renderer::new().unwrap();
+            let mut px = new_pixmap();
+            r.render(
+                &compose(&outage_screen(&v, pos), &mut ScreenUi::new(), 1.0),
+                &mut px,
+            );
+            assert_eq!(pixel(&px, 4, 4), (0, 0, 0));
+            check(&format!("p2_outage_{name}_{pos}"), &px);
+        }
+    }
+}
