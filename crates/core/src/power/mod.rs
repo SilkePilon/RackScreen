@@ -1,0 +1,490 @@
+//! UPS safe shutdown: settings, UPS readings, trigger rules and the
+//! recommendations the web UI shows. Pure; `app::power` does the I/O.
+
+pub mod machine;
+pub mod plan;
+
+use serde::{Deserialize, Serialize};
+
+/// `power.mode`: `dry` runs everything except the actions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Off,
+    #[default]
+    Dry,
+    Armed,
+}
+
+/// One reading of the UPS from `upsd` (`LIST VAR`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UpsReading {
+    pub on_battery: bool,
+    pub low_battery: bool,
+    pub fsd: bool,
+    pub charging: bool,
+    pub charge_pct: Option<f32>,
+    pub runtime_secs: Option<u32>,
+    pub load_pct: f32,
+    pub input_v: f32,
+    /// `ups.realpower.nominal` in W; 0 when unknown.
+    pub nominal_w: f32,
+    /// `ups.delay.shutdown`: how long the UPS waits before cutting output.
+    pub offdelay_secs: u32,
+}
+
+/// APC's default off-delay when the UPS does not report one.
+pub const DEFAULT_OFFDELAY_SECS: u32 = 20;
+
+impl UpsReading {
+    pub fn from_vars(vars: &[(String, String)]) -> UpsReading {
+        let get = |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        let num = |k: &str| get(k).and_then(|v| v.trim().parse::<f32>().ok());
+        let status: Vec<&str> = get("ups.status").unwrap_or("").split_whitespace().collect();
+        let flag = |f: &str| status.contains(&f);
+        UpsReading {
+            on_battery: flag("OB"),
+            low_battery: flag("LB"),
+            fsd: flag("FSD"),
+            charging: flag("CHRG"),
+            charge_pct: num("battery.charge"),
+            runtime_secs: num("battery.runtime").map(|v| v.max(0.0) as u32),
+            load_pct: num("ups.load").unwrap_or(0.0),
+            input_v: num("input.voltage").unwrap_or(0.0),
+            nominal_w: num("ups.realpower.nominal").unwrap_or(0.0),
+            offdelay_secs: num("ups.delay.shutdown")
+                .map(|v| v.max(0.0) as u32)
+                .unwrap_or(DEFAULT_OFFDELAY_SECS),
+        }
+    }
+
+    pub fn load_w(&self) -> f32 {
+        self.load_pct / 100.0 * self.nominal_w
+    }
+}
+
+/// Which rule started a shutdown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trigger {
+    RuntimeLeft,
+    OnBattery,
+    Charge,
+    /// A button on the web UI.
+    Manual,
+}
+
+/// The enabled trigger rules; `None` is switched off.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Triggers {
+    pub runtime_left_secs: Option<u32>,
+    pub on_battery_secs: Option<u32>,
+    pub charge_pct: Option<f32>,
+}
+
+impl Triggers {
+    /// The first rule that holds, checked in the order runtime, time on
+    /// battery, charge. Only on battery; an unknown value never fires.
+    pub fn fired(&self, ups: &UpsReading, on_battery_for: f64) -> Option<Trigger> {
+        if !ups.on_battery {
+            return None;
+        }
+        if let (Some(limit), Some(have)) = (self.runtime_left_secs, ups.runtime_secs) {
+            if have < limit {
+                return Some(Trigger::RuntimeLeft);
+            }
+        }
+        if let Some(limit) = self.on_battery_secs {
+            if on_battery_for >= limit as f64 {
+                return Some(Trigger::OnBattery);
+            }
+        }
+        if let (Some(limit), Some(have)) = (self.charge_pct, ups.charge_pct) {
+            if have < limit {
+                return Some(Trigger::Charge);
+            }
+        }
+        None
+    }
+
+    /// The rule expected to fire first and the seconds until it does. The
+    /// charge rule needs `full_runtime` (seconds a full battery lasts now).
+    pub fn next(
+        &self,
+        ups: &UpsReading,
+        on_battery_for: f64,
+        full_runtime: Option<u32>,
+    ) -> Option<(Trigger, u32)> {
+        let mut best: Option<(Trigger, u32)> = None;
+        let mut offer = |t: Trigger, secs: u32| {
+            if best.is_none_or(|(_, b)| secs < b) {
+                best = Some((t, secs));
+            }
+        };
+        if let (Some(limit), Some(have)) = (self.runtime_left_secs, ups.runtime_secs) {
+            offer(Trigger::RuntimeLeft, have.saturating_sub(limit));
+        }
+        if let Some(limit) = self.on_battery_secs {
+            offer(
+                Trigger::OnBattery,
+                (limit as f64 - on_battery_for).max(0.0) as u32,
+            );
+        }
+        if let (Some(limit), Some(have), Some(full)) =
+            (self.charge_pct, ups.charge_pct, full_runtime)
+        {
+            let frac = ((have - limit).max(0.0) / 100.0) as f64;
+            offer(Trigger::Charge, (frac * full as f64).round() as u32);
+        }
+        best
+    }
+}
+
+/// What the state machine needs from `power:`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub mode: Mode,
+    pub triggers: Triggers,
+    pub takeover_delay_secs: u32,
+    pub app_stop_timeout_secs: u32,
+    pub volume_detach_timeout_secs: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            mode: Mode::Dry,
+            triggers: Triggers {
+                runtime_left_secs: Some(360),
+                on_battery_secs: Some(600),
+                charge_pct: None,
+            },
+            takeover_delay_secs: 5,
+            app_stop_timeout_secs: 180,
+            volume_detach_timeout_secs: 120,
+        }
+    }
+}
+
+/// Charge lost per minute at one load, from a real outage.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Discharge {
+    pub load_w: f32,
+    pub pct_per_min: f32,
+}
+
+/// Numbers measured on earlier runs; `None` until measured.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Measured {
+    pub app_stop_secs: Option<u32>,
+    pub hosts_off_secs: Option<u32>,
+    /// Oldest first.
+    pub discharge: Vec<Discharge>,
+}
+
+pub const DEFAULT_APP_STOP_SECS: u32 = 120;
+pub const DEFAULT_HOSTS_OFF_SECS: u32 = 90;
+/// The RackScreen Pi's own power-off.
+pub const PI_OFF_SECS: u32 = 30;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Recs {
+    pub shutdown_needs_secs: u32,
+    pub runtime_left_secs: u32,
+    pub on_battery_secs: u32,
+    pub charge_pct: f32,
+    pub failsafe_runtime_secs: u32,
+    pub full_runtime_secs: Option<u32>,
+}
+
+fn ceil_min(secs: u32) -> u32 {
+    secs.div_ceil(60) * 60
+}
+
+/// Seconds a full battery lasts at the current load: the newest measured
+/// discharge within ±20 % of the load, else the UPS's runtime scaled up from
+/// its charge.
+pub fn full_runtime(m: &Measured, ups: &UpsReading) -> Option<u32> {
+    let w = ups.load_w();
+    if w > 0.0 {
+        if let Some(d) = m
+            .discharge
+            .iter()
+            .rev()
+            .find(|d| d.pct_per_min > 0.0 && (d.load_w - w).abs() <= 0.2 * w)
+        {
+            return Some((100.0 / d.pct_per_min * 60.0).round() as u32);
+        }
+    }
+    match (ups.runtime_secs, ups.charge_pct) {
+        (Some(r), Some(c)) if c > 0.0 => Some((r as f32 / (c / 100.0)).round() as u32),
+        _ => None,
+    }
+}
+
+pub fn recommend(m: &Measured, ups: &UpsReading, failsafe_runtime_secs: u32) -> Recs {
+    let app = m.app_stop_secs.unwrap_or(DEFAULT_APP_STOP_SECS);
+    let hosts = m.hosts_off_secs.unwrap_or(DEFAULT_HOSTS_OFF_SECS);
+    let needs = app + hosts + ups.offdelay_secs + PI_OFF_SECS;
+    let runtime_left = ceil_min(needs * 3 / 2).max(failsafe_runtime_secs + 60);
+    let full = full_runtime(m, ups);
+    let on_battery = match full {
+        Some(f) => (f / 2 / 60 * 60).clamp(60, 600),
+        None => 600,
+    };
+    let charge = match full {
+        Some(f) if f > 0 => (runtime_left as f32 / f as f32 * 100.0 + 10.0).clamp(5.0, 95.0),
+        _ => 50.0,
+    };
+    Recs {
+        shutdown_needs_secs: needs,
+        runtime_left_secs: runtime_left,
+        on_battery_secs: on_battery,
+        charge_pct: charge,
+        failsafe_runtime_secs: hosts + PI_OFF_SECS + ups.offdelay_secs,
+        full_runtime_secs: full,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Warning {
+    /// The UPS has less runtime now than a shutdown needs.
+    NotEnoughRuntime {
+        needs_secs: u32,
+        have_secs: u32,
+    },
+    Charging {
+        pct: f32,
+    },
+    HostsMissing {
+        names: Vec<String>,
+    },
+    /// The low-battery failsafe fires later than the hosts need to power off.
+    FailsafeShort {
+        failsafe_secs: u32,
+        needs_secs: u32,
+    },
+}
+
+pub fn warnings(
+    recs: &Recs,
+    ups: &UpsReading,
+    failsafe_runtime_secs: u32,
+    missing: &[String],
+) -> Vec<Warning> {
+    let mut out = Vec::new();
+    if let Some(have) = ups.runtime_secs {
+        if have < recs.shutdown_needs_secs {
+            out.push(Warning::NotEnoughRuntime {
+                needs_secs: recs.shutdown_needs_secs,
+                have_secs: have,
+            });
+        }
+    }
+    if let Some(pct) = ups.charge_pct {
+        if ups.charging && pct < 90.0 {
+            out.push(Warning::Charging { pct });
+        }
+    }
+    if !missing.is_empty() {
+        out.push(Warning::HostsMissing {
+            names: missing.to_vec(),
+        });
+    }
+    if failsafe_runtime_secs < recs.failsafe_runtime_secs {
+        out.push(Warning::FailsafeShort {
+            failsafe_secs: failsafe_runtime_secs,
+            needs_secs: recs.failsafe_runtime_secs,
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vars(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn reading(on_battery: bool, charge: f32, runtime: u32, load: f32) -> UpsReading {
+        UpsReading {
+            on_battery,
+            charge_pct: Some(charge),
+            runtime_secs: Some(runtime),
+            load_pct: load,
+            nominal_w: 900.0,
+            offdelay_secs: 20,
+            ..UpsReading::default()
+        }
+    }
+
+    #[test]
+    fn reading_from_upsd_vars() {
+        let r = UpsReading::from_vars(&vars(&[
+            ("ups.status", "OB LB FSD"),
+            ("battery.charge", "36"),
+            ("battery.runtime", "522"),
+            ("ups.load", "7"),
+            ("input.voltage", "221.0"),
+            ("ups.realpower.nominal", "900"),
+            ("ups.delay.shutdown", "20"),
+        ]));
+        assert!(r.on_battery && r.low_battery && r.fsd && !r.charging);
+        assert_eq!(r.charge_pct, Some(36.0));
+        assert_eq!(r.runtime_secs, Some(522));
+        assert_eq!(r.load_pct, 7.0);
+        assert_eq!(r.input_v, 221.0);
+        assert_eq!(r.offdelay_secs, 20);
+        assert!((r.load_w() - 63.0).abs() < 0.01);
+
+        let online = UpsReading::from_vars(&vars(&[("ups.status", "OL CHRG")]));
+        assert!(!online.on_battery && online.charging);
+        assert_eq!(online.charge_pct, None);
+        assert_eq!(online.runtime_secs, None);
+        // the APC default when the UPS does not say
+        assert_eq!(online.offdelay_secs, 20);
+    }
+
+    #[test]
+    fn triggers_fire_in_order_and_only_on_battery() {
+        let t = Triggers {
+            runtime_left_secs: Some(360),
+            on_battery_secs: Some(600),
+            charge_pct: Some(50.0),
+        };
+        assert_eq!(t.fired(&reading(false, 10.0, 10, 7.0), 9999.0), None);
+        assert_eq!(
+            t.fired(&reading(true, 40.0, 300, 7.0), 700.0),
+            Some(Trigger::RuntimeLeft)
+        );
+        assert_eq!(
+            t.fired(&reading(true, 40.0, 900, 7.0), 700.0),
+            Some(Trigger::OnBattery)
+        );
+        assert_eq!(
+            t.fired(&reading(true, 40.0, 900, 7.0), 10.0),
+            Some(Trigger::Charge)
+        );
+        assert_eq!(t.fired(&reading(true, 80.0, 900, 7.0), 10.0), None);
+        // an unknown runtime or charge never fires its rule
+        let mut r = reading(true, 80.0, 900, 7.0);
+        r.runtime_secs = None;
+        r.charge_pct = None;
+        assert_eq!(t.fired(&r, 10.0), None);
+        let off = Triggers {
+            runtime_left_secs: None,
+            on_battery_secs: None,
+            charge_pct: None,
+        };
+        assert_eq!(off.fired(&reading(true, 1.0, 1, 7.0), 9999.0), None);
+    }
+
+    #[test]
+    fn next_trigger_is_the_soonest() {
+        let t = Triggers {
+            runtime_left_secs: Some(360),
+            on_battery_secs: Some(600),
+            charge_pct: Some(30.0),
+        };
+        // runtime 900 -> 540 s; battery 600-100 -> 500 s; charge (40-30)% of 1450 -> 145 s
+        assert_eq!(
+            t.next(&reading(true, 40.0, 900, 7.0), 100.0, Some(1450)),
+            Some((Trigger::Charge, 145))
+        );
+        // without a full runtime the charge rule has no estimate
+        assert_eq!(
+            t.next(&reading(true, 40.0, 900, 7.0), 100.0, None),
+            Some((Trigger::OnBattery, 500))
+        );
+        assert_eq!(
+            t.next(&reading(true, 40.0, 900, 7.0), 600.0, None),
+            Some((Trigger::OnBattery, 0))
+        );
+    }
+
+    #[test]
+    fn recommendations_from_defaults() {
+        let ups = reading(false, 36.0, 522, 7.0);
+        let r = recommend(&Measured::default(), &ups, 180);
+        // 120 + 90 + 20 + 30
+        assert_eq!(r.shutdown_needs_secs, 260);
+        // 390 rounded up to 420; 180 + 60 = 240 is lower
+        assert_eq!(r.runtime_left_secs, 420);
+        // 522 / 0.36
+        assert_eq!(r.full_runtime_secs, Some(1450));
+        // half of 1450 = 725 -> 720, capped at 600
+        assert_eq!(r.on_battery_secs, 600);
+        // 420 / 1450 = 29 % + 10
+        assert!((r.charge_pct - 38.97).abs() < 0.1, "{}", r.charge_pct);
+        // 90 + 30 + 20
+        assert_eq!(r.failsafe_runtime_secs, 140);
+    }
+
+    #[test]
+    fn recommendations_use_measurements() {
+        let ups = reading(true, 50.0, 600, 10.0); // 90 W
+        let m = Measured {
+            app_stop_secs: Some(200),
+            hosts_off_secs: Some(150),
+            discharge: vec![
+                Discharge {
+                    load_w: 400.0,
+                    pct_per_min: 20.0,
+                },
+                Discharge {
+                    load_w: 95.0,
+                    pct_per_min: 5.0,
+                },
+            ],
+        };
+        let r = recommend(&m, &ups, 600);
+        assert_eq!(r.shutdown_needs_secs, 400);
+        // 600 rounded is 600, but failsafe 600 + 60 wins
+        assert_eq!(r.runtime_left_secs, 660);
+        // the 95 W measurement is within 20 % of 90 W: 100 / 5 = 20 min
+        assert_eq!(r.full_runtime_secs, Some(1200));
+        assert_eq!(r.on_battery_secs, 600);
+        assert_eq!(r.failsafe_runtime_secs, 200);
+        // no full runtime at all: fixed fallbacks
+        let mut blind = ups.clone();
+        blind.charge_pct = None;
+        let r = recommend(&Measured::default(), &blind, 180);
+        assert_eq!(r.full_runtime_secs, None);
+        assert_eq!(r.on_battery_secs, 600);
+        assert_eq!(r.charge_pct, 50.0);
+    }
+
+    #[test]
+    fn warnings_list() {
+        let mut ups = reading(true, 36.0, 200, 7.0);
+        ups.charging = true;
+        let r = recommend(&Measured::default(), &ups, 120);
+        let w = warnings(&r, &ups, 120, &["truenas-scale".to_string()]);
+        assert_eq!(
+            w,
+            vec![
+                Warning::NotEnoughRuntime {
+                    needs_secs: 260,
+                    have_secs: 200
+                },
+                Warning::Charging { pct: 36.0 },
+                Warning::HostsMissing {
+                    names: vec!["truenas-scale".into()]
+                },
+                Warning::FailsafeShort {
+                    failsafe_secs: 120,
+                    needs_secs: 140
+                },
+            ]
+        );
+        let calm = reading(false, 100.0, 1500, 7.0);
+        let r = recommend(&Measured::default(), &calm, 180);
+        assert!(warnings(&r, &calm, 180, &[]).is_empty());
+    }
+}

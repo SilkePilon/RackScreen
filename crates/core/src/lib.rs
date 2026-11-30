@@ -11,6 +11,7 @@ pub mod music;
 pub mod night;
 pub mod p2;
 pub mod portwatch;
+pub mod power;
 pub mod scene;
 pub mod scene_model;
 pub mod scene_rain;

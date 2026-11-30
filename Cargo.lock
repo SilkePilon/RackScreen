@@ -2266,6 +2266,7 @@ version = "0.21.0"
 dependencies = [
  "fontdue",
  "lz4_flex",
+ "serde",
 ]
 
 [[package]]
