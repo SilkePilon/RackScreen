@@ -420,15 +420,36 @@ impl Machine {
             _ => None,
         };
         let Some(trigger) = fired else { return };
+        let real = self.run_kind() == RunKind::Real;
         match self.state {
-            State::OnBattery { .. } | State::RestoreFailed { .. } => {
-                self.start(now, self.run_kind(), trigger, out)
-            }
-            State::Restoring { .. } => {
+            State::OnBattery { .. } => self.start(now, self.run_kind(), trigger, out),
+            // A dry run touches nothing, so it never cuts a restore short:
+            // the restore finishes, then the dry run starts from OnBattery.
+            State::RestoreFailed { .. } if real => self.start(now, RunKind::Real, trigger, out),
+            State::Restoring { .. } if real => {
                 out.push(Action::AbortStep);
-                self.start(now, self.run_kind(), trigger, out);
+                self.start(now, RunKind::Real, trigger, out);
             }
             // A real outage outranks an App stop test or a manual dry run.
+            // In dry mode the App stop test already scaled the apps down for
+            // real, so they are put back first.
+            State::StoppingApps {
+                kind: RunKind::AppStopTest,
+                trigger: Trigger::Manual,
+                ..
+            }
+            | State::WaitingVolumes {
+                kind: RunKind::AppStopTest,
+                trigger: Trigger::Manual,
+                ..
+            } if !real => {
+                out.push(Action::AbortStep);
+                out.push(Action::Log(
+                    "app stop test stopped by an outage; restoring".into(),
+                ));
+                self.state = State::Restoring { started: now };
+                out.push(Action::Restore);
+            }
             State::StoppingApps {
                 kind,
                 trigger: Trigger::Manual,
@@ -821,6 +842,59 @@ mod tests {
             vec![Action::StopApps { dry: false }]
         );
         assert_eq!(acts(m.step(2.0, ups(true, 100))), vec![]);
+    }
+
+    #[test]
+    fn dry_mode_outage_during_app_stop_test_restores() {
+        let mut m = Machine::new(settings(Mode::Dry));
+        m.step(0.0, ups(false, 1500));
+        assert_eq!(
+            acts(m.step(1.0, Input::Manual(Manual::AppStopTest))),
+            vec![Action::StopApps { dry: false }]
+        );
+        assert_eq!(
+            acts(m.step(2.0, ups(true, 100))),
+            vec![Action::AbortStep, Action::Restore]
+        );
+        assert!(matches!(m.state(), State::Restoring { .. }));
+        // the restore finishes, then the trigger still holds: the dry run starts
+        assert_eq!(done(&mut m, 30.0), vec![Action::StopApps { dry: true }]);
+        assert!(matches!(
+            m.state(),
+            State::StoppingApps {
+                kind: RunKind::Dry,
+                trigger: Trigger::RuntimeLeft,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn dry_mode_outage_does_not_abort_a_restore() {
+        let mut m = Machine::new(settings(Mode::Dry));
+        m.step(0.0, ups(false, 1500));
+        assert_eq!(
+            acts(m.step(0.0, Input::PendingRestore)),
+            vec![Action::Restore]
+        );
+        assert_eq!(acts(m.step(5.0, ups(true, 100))), vec![]);
+        assert!(matches!(m.state(), State::Restoring { .. }));
+    }
+
+    #[test]
+    fn outage_during_app_stop_test_escalates_from_waiting_volumes() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(false, 1500));
+        assert_eq!(
+            acts(m.step(1.0, Input::Manual(Manual::AppStopTest))),
+            vec![Action::StopApps { dry: false }]
+        );
+        assert_eq!(done(&mut m, 10.0), vec![Action::WaitVolumes { dry: false }]);
+        assert!(matches!(m.state(), State::WaitingVolumes { .. }));
+        assert_eq!(
+            acts(m.step(12.0, ups(true, 100))),
+            vec![Action::AbortStep, Action::StopApps { dry: false }]
+        );
     }
 
     #[test]
