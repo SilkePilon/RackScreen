@@ -1,1 +1,761 @@
-//! Filled in by a later task.
+//! The outage state machine (spec section 2). Pure: inputs in, actions out.
+
+use serde::{Deserialize, Serialize};
+
+use super::{Mode, Settings, Trigger, UpsReading};
+
+/// How long "Power back" stays on the panels.
+pub const POWER_BACK_SECS: f64 = 10.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunKind {
+    Real,
+    Dry,
+    /// Stop the apps and put them back; never FSD.
+    AppStopTest,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum State {
+    #[default]
+    Idle,
+    OnBattery {
+        since: f64,
+    },
+    StoppingApps {
+        kind: RunKind,
+        trigger: Trigger,
+        started: f64,
+    },
+    WaitingVolumes {
+        kind: RunKind,
+        trigger: Trigger,
+        started: f64,
+    },
+    /// FSD sent (in a dry run: would have been).
+    Fsd {
+        kind: RunKind,
+        trigger: Trigger,
+        at: f64,
+    },
+    Restoring {
+        started: f64,
+    },
+    RestoreFailed {
+        error: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Manual {
+    ShutdownNow,
+    DryRun,
+    AppStopTest,
+    Cancel,
+    Restore,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input {
+    Ups(UpsReading),
+    Tick,
+    /// The running step (stop apps, wait volumes, restore) finished.
+    StepDone {
+        ok: bool,
+        error: Option<String>,
+    },
+    Manual(Manual),
+    /// The process started with a restore file on disk.
+    PendingRestore,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    StopApps {
+        dry: bool,
+    },
+    WaitVolumes {
+        dry: bool,
+    },
+    /// Stop the running step without waiting for it.
+    AbortStep,
+    Fsd {
+        dry: bool,
+    },
+    Restore,
+    Log(String),
+}
+
+/// Counts the controller fills in for the view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progress {
+    pub apps_stopped: u32,
+    pub apps_total: u32,
+    pub volumes_left: u32,
+    pub hosts_up: u32,
+    pub hosts_expected: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    OnBattery,
+    StoppingApps,
+    WaitingVolumes,
+    Fsd,
+    PowerBack,
+    Restoring,
+}
+
+/// What the panels and the web UI show about an outage.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PowerView {
+    pub stage: Stage,
+    /// All panels show the outage view.
+    pub takeover: bool,
+    pub dry: bool,
+    pub ups: UpsReading,
+    pub next: Option<(Trigger, u32)>,
+    pub trigger: Option<Trigger>,
+    pub progress: Progress,
+    pub full_runtime_secs: Option<u32>,
+}
+
+pub struct Machine {
+    state: State,
+    settings: Settings,
+    ups: Option<UpsReading>,
+    on_battery_since: Option<f64>,
+    power_back_until: Option<f64>,
+}
+
+impl Machine {
+    pub fn new(settings: Settings) -> Machine {
+        Machine {
+            state: State::Idle,
+            settings,
+            ups: None,
+            on_battery_since: None,
+            power_back_until: None,
+        }
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn set_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+
+    pub fn ups(&self) -> Option<&UpsReading> {
+        self.ups.as_ref()
+    }
+
+    pub fn on_battery_for(&self, now: f64) -> f64 {
+        self.on_battery_since.map(|s| now - s).unwrap_or(0.0)
+    }
+
+    fn on_battery(&self) -> bool {
+        self.ups.as_ref().is_some_and(|u| u.on_battery)
+    }
+
+    fn run_kind(&self) -> RunKind {
+        if self.settings.mode == Mode::Armed {
+            RunKind::Real
+        } else {
+            RunKind::Dry
+        }
+    }
+
+    /// Whether the panels show the outage view at `now`.
+    fn takeover_shown(&self, now: f64) -> bool {
+        match &self.state {
+            State::OnBattery { since } => now - since >= self.settings.takeover_delay_secs as f64,
+            State::StoppingApps { kind, .. } | State::WaitingVolumes { kind, .. } => {
+                *kind != RunKind::AppStopTest
+            }
+            State::Fsd { .. } => true,
+            _ => false,
+        }
+    }
+
+    pub fn allowed(&self, m: Manual) -> Result<(), &'static str> {
+        let idle = matches!(self.state, State::Idle | State::OnBattery { .. });
+        match m {
+            Manual::ShutdownNow if self.settings.mode != Mode::Armed => {
+                Err("arm the shutdown first (power.mode: armed)")
+            }
+            Manual::ShutdownNow | Manual::DryRun if idle => Ok(()),
+            Manual::ShutdownNow | Manual::DryRun => Err("a run is already going"),
+            Manual::AppStopTest if self.on_battery() => Err("not while on battery"),
+            Manual::AppStopTest if self.state == State::Idle => Ok(()),
+            Manual::AppStopTest => Err("a run is already going"),
+            Manual::Cancel => match self.state {
+                State::StoppingApps { .. } | State::WaitingVolumes { .. } => Ok(()),
+                State::Fsd { .. } => Err("FSD was sent; there is no way back"),
+                _ => Err("nothing to cancel"),
+            },
+            Manual::Restore => match self.state {
+                State::Idle | State::RestoreFailed { .. } => Ok(()),
+                _ => Err("not while a run is going"),
+            },
+        }
+    }
+
+    pub fn step(&mut self, now: f64, input: Input) -> Vec<Action> {
+        let mut out = Vec::new();
+        match input {
+            Input::Ups(r) => {
+                let was_on = self.on_battery();
+                let on = r.on_battery;
+                if on && !was_on {
+                    self.on_battery_since = Some(now);
+                    out.push(Action::Log("on battery".into()));
+                }
+                if !on && was_on {
+                    if self.takeover_shown(now) {
+                        self.power_back_until = Some(now + POWER_BACK_SECS);
+                    }
+                    self.on_battery_since = None;
+                    out.push(Action::Log("mains back".into()));
+                    self.ups = Some(r.clone());
+                    self.mains_back(now, &mut out);
+                }
+                self.ups = Some(r);
+            }
+            Input::Tick => self.timeouts(now, &mut out),
+            Input::StepDone { ok, error } => self.step_done(now, ok, error, &mut out),
+            Input::Manual(m) => match self.allowed(m) {
+                Ok(()) => self.manual(now, m, &mut out),
+                Err(why) => out.push(Action::Log(format!("refused {m:?}: {why}"))),
+            },
+            Input::PendingRestore => {
+                if matches!(self.state, State::Idle | State::OnBattery { .. }) {
+                    self.state = State::Restoring { started: now };
+                    out.push(Action::Log(
+                        "restore pending from before the shutdown".into(),
+                    ));
+                    out.push(Action::Restore);
+                }
+            }
+        }
+        self.settle(now, &mut out);
+        out
+    }
+
+    fn start(&mut self, now: f64, kind: RunKind, trigger: Trigger, out: &mut Vec<Action>) {
+        self.state = State::StoppingApps {
+            kind,
+            trigger,
+            started: now,
+        };
+        out.push(Action::Log(format!(
+            "shutdown started: {trigger:?} ({kind:?})"
+        )));
+        out.push(Action::StopApps {
+            dry: kind == RunKind::Dry,
+        });
+    }
+
+    /// The FSD step: what each kind of run does once the apps are down.
+    fn finish(&mut self, now: f64, kind: RunKind, trigger: Trigger, out: &mut Vec<Action>) {
+        match kind {
+            RunKind::Real => {
+                self.state = State::Fsd {
+                    kind,
+                    trigger,
+                    at: now,
+                };
+                out.push(Action::Log("sending FSD".into()));
+                out.push(Action::Fsd { dry: false });
+            }
+            RunKind::Dry => {
+                out.push(Action::Log("dry run: would send FSD now".into()));
+                out.push(Action::Fsd { dry: true });
+                self.state = if trigger == Trigger::Manual {
+                    State::Idle
+                } else {
+                    State::Fsd {
+                        kind,
+                        trigger,
+                        at: now,
+                    }
+                };
+            }
+            RunKind::AppStopTest => {
+                self.state = State::Restoring { started: now };
+                out.push(Action::Restore);
+            }
+        }
+    }
+
+    fn mains_back(&mut self, now: f64, out: &mut Vec<Action>) {
+        match self.state.clone() {
+            State::OnBattery { .. } => self.state = State::Idle,
+            State::StoppingApps { kind, trigger, .. }
+            | State::WaitingVolumes { kind, trigger, .. }
+                if trigger != Trigger::Manual =>
+            {
+                out.push(Action::AbortStep);
+                out.push(Action::Log("cancelled: mains back before FSD".into()));
+                if kind == RunKind::Real {
+                    self.state = State::Restoring { started: now };
+                    out.push(Action::Restore);
+                } else {
+                    self.state = State::Idle;
+                }
+            }
+            State::Fsd {
+                kind: RunKind::Dry, ..
+            } => self.state = State::Idle,
+            _ => {}
+        }
+    }
+
+    fn timeouts(&mut self, now: f64, out: &mut Vec<Action>) {
+        match self.state.clone() {
+            State::StoppingApps {
+                kind,
+                trigger,
+                started,
+            } if now - started >= self.settings.app_stop_timeout_secs as f64 => {
+                out.push(Action::AbortStep);
+                out.push(Action::Log("stopping apps timed out; going on".into()));
+                self.finish(now, kind, trigger, out);
+            }
+            State::WaitingVolumes {
+                kind,
+                trigger,
+                started,
+            } if now - started >= self.settings.volume_detach_timeout_secs as f64 => {
+                out.push(Action::AbortStep);
+                out.push(Action::Log("volumes still attached; going on".into()));
+                self.finish(now, kind, trigger, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn step_done(&mut self, now: f64, ok: bool, error: Option<String>, out: &mut Vec<Action>) {
+        if let Some(e) = &error {
+            out.push(Action::Log(format!("step failed: {e}")));
+        }
+        match self.state.clone() {
+            State::StoppingApps { kind, trigger, .. } => {
+                self.state = State::WaitingVolumes {
+                    kind,
+                    trigger,
+                    started: now,
+                };
+                out.push(Action::WaitVolumes {
+                    dry: kind == RunKind::Dry,
+                });
+            }
+            State::WaitingVolumes { kind, trigger, .. } => self.finish(now, kind, trigger, out),
+            State::Restoring { .. } => {
+                if ok {
+                    out.push(Action::Log("restore done".into()));
+                    self.state = State::Idle;
+                } else {
+                    self.state = State::RestoreFailed {
+                        error: error.unwrap_or_else(|| "restore failed".into()),
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn manual(&mut self, now: f64, m: Manual, out: &mut Vec<Action>) {
+        match m {
+            Manual::ShutdownNow => self.start(now, RunKind::Real, Trigger::Manual, out),
+            Manual::DryRun => self.start(now, RunKind::Dry, Trigger::Manual, out),
+            Manual::AppStopTest => self.start(now, RunKind::AppStopTest, Trigger::Manual, out),
+            Manual::Cancel => {
+                let kind = match self.state {
+                    State::StoppingApps { kind, .. } | State::WaitingVolumes { kind, .. } => kind,
+                    _ => return,
+                };
+                out.push(Action::AbortStep);
+                out.push(Action::Log("cancelled from the web UI".into()));
+                if kind == RunKind::Dry {
+                    self.state = State::Idle;
+                } else {
+                    self.state = State::Restoring { started: now };
+                    out.push(Action::Restore);
+                }
+            }
+            Manual::Restore => {
+                self.state = State::Restoring { started: now };
+                out.push(Action::Restore);
+            }
+        }
+    }
+
+    /// Automatic moves after every input: enter `OnBattery`, fire triggers.
+    fn settle(&mut self, now: f64, out: &mut Vec<Action>) {
+        if self.settings.mode == Mode::Off {
+            if matches!(self.state, State::OnBattery { .. }) {
+                self.state = State::Idle;
+            }
+            return;
+        }
+        if self.state == State::Idle && self.on_battery() {
+            self.state = State::OnBattery {
+                since: self.on_battery_since.unwrap_or(now),
+            };
+        }
+        let fired = match (&self.ups, self.on_battery_since) {
+            (Some(u), Some(since)) => self.settings.triggers.fired(u, now - since),
+            _ => None,
+        };
+        let Some(trigger) = fired else { return };
+        match self.state {
+            State::OnBattery { .. } | State::RestoreFailed { .. } => {
+                self.start(now, self.run_kind(), trigger, out)
+            }
+            State::Restoring { .. } => {
+                out.push(Action::AbortStep);
+                self.start(now, self.run_kind(), trigger, out);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn view(
+        &self,
+        now: f64,
+        progress: Progress,
+        full_runtime: Option<u32>,
+    ) -> Option<PowerView> {
+        let ups = self.ups.clone().unwrap_or_default();
+        let next = self
+            .on_battery_since
+            .and_then(|s| self.settings.triggers.next(&ups, now - s, full_runtime));
+        let running = matches!(
+            self.state,
+            State::StoppingApps { .. } | State::WaitingVolumes { .. } | State::Fsd { .. }
+        );
+        let make = |stage, takeover, dry, trigger| {
+            Some(PowerView {
+                stage,
+                takeover,
+                dry,
+                ups: ups.clone(),
+                next,
+                trigger,
+                progress,
+                full_runtime_secs: full_runtime,
+            })
+        };
+        if !running && self.power_back_until.is_some_and(|t| now < t) {
+            return make(Stage::PowerBack, true, false, None);
+        }
+        let takeover = self.takeover_shown(now);
+        match &self.state {
+            State::Idle | State::RestoreFailed { .. } => None,
+            State::OnBattery { .. } if self.settings.mode == Mode::Off => None,
+            State::OnBattery { .. } => make(
+                Stage::OnBattery,
+                takeover,
+                self.settings.mode == Mode::Dry,
+                None,
+            ),
+            State::StoppingApps { kind, trigger, .. } => make(
+                Stage::StoppingApps,
+                takeover,
+                *kind == RunKind::Dry,
+                Some(*trigger),
+            ),
+            State::WaitingVolumes { kind, trigger, .. } => make(
+                Stage::WaitingVolumes,
+                takeover,
+                *kind == RunKind::Dry,
+                Some(*trigger),
+            ),
+            State::Fsd { kind, trigger, .. } => {
+                make(Stage::Fsd, true, *kind == RunKind::Dry, Some(*trigger))
+            }
+            State::Restoring { .. } => make(Stage::Restoring, false, false, None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::power::{Mode, Settings, Trigger, Triggers, UpsReading};
+
+    fn settings(mode: Mode) -> Settings {
+        Settings {
+            mode,
+            triggers: Triggers {
+                runtime_left_secs: Some(360),
+                on_battery_secs: Some(600),
+                charge_pct: None,
+            },
+            takeover_delay_secs: 5,
+            app_stop_timeout_secs: 180,
+            volume_detach_timeout_secs: 120,
+        }
+    }
+
+    fn ups(on_battery: bool, runtime: u32) -> Input {
+        Input::Ups(UpsReading {
+            on_battery,
+            charge_pct: Some(50.0),
+            runtime_secs: Some(runtime),
+            load_pct: 7.0,
+            nominal_w: 900.0,
+            offdelay_secs: 20,
+            ..UpsReading::default()
+        })
+    }
+
+    /// The actions without the log lines.
+    fn acts(v: Vec<Action>) -> Vec<Action> {
+        v.into_iter()
+            .filter(|a| !matches!(a, Action::Log(_)))
+            .collect()
+    }
+
+    fn done(m: &mut Machine, now: f64) -> Vec<Action> {
+        acts(m.step(
+            now,
+            Input::StepDone {
+                ok: true,
+                error: None,
+            },
+        ))
+    }
+
+    #[test]
+    fn on_battery_then_takeover_after_the_delay() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        assert_eq!(acts(m.step(0.0, ups(false, 1500))), vec![]);
+        assert_eq!(m.view(0.0, Progress::default(), None), None);
+        assert_eq!(acts(m.step(10.0, ups(true, 1500))), vec![]);
+        assert_eq!(m.state(), &State::OnBattery { since: 10.0 });
+        let v = m.view(12.0, Progress::default(), None).unwrap();
+        assert_eq!((v.stage, v.takeover), (Stage::OnBattery, false));
+        let v = m.view(15.0, Progress::default(), None).unwrap();
+        assert!(v.takeover);
+        // runtime 1500 - 360 = 1140 s, battery 600 - 5 = 595 s
+        assert_eq!(v.next, Some((Trigger::OnBattery, 595)));
+    }
+
+    #[test]
+    fn armed_run_goes_to_fsd_and_stays() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(true, 1500));
+        assert_eq!(
+            acts(m.step(2.0, ups(true, 300))),
+            vec![Action::StopApps { dry: false }]
+        );
+        assert!(matches!(
+            m.state(),
+            State::StoppingApps {
+                kind: RunKind::Real,
+                trigger: Trigger::RuntimeLeft,
+                ..
+            }
+        ));
+        assert_eq!(done(&mut m, 40.0), vec![Action::WaitVolumes { dry: false }]);
+        assert_eq!(done(&mut m, 60.0), vec![Action::Fsd { dry: false }]);
+        assert!(matches!(
+            m.state(),
+            State::Fsd {
+                kind: RunKind::Real,
+                ..
+            }
+        ));
+        // no way back once FSD is out
+        assert_eq!(acts(m.step(70.0, ups(false, 1500))), vec![]);
+        assert!(matches!(m.state(), State::Fsd { .. }));
+        assert_eq!(
+            m.allowed(Manual::Cancel),
+            Err("FSD was sent; there is no way back")
+        );
+    }
+
+    #[test]
+    fn dry_run_from_an_outage_waits_for_mains_then_shows_power_back() {
+        let mut m = Machine::new(settings(Mode::Dry));
+        m.step(0.0, ups(true, 1500));
+        assert_eq!(
+            acts(m.step(601.0, Input::Tick)),
+            vec![Action::StopApps { dry: true }]
+        );
+        assert_eq!(done(&mut m, 602.0), vec![Action::WaitVolumes { dry: true }]);
+        assert_eq!(done(&mut m, 603.0), vec![Action::Fsd { dry: true }]);
+        assert!(matches!(
+            m.state(),
+            State::Fsd {
+                kind: RunKind::Dry,
+                ..
+            }
+        ));
+        let v = m.view(604.0, Progress::default(), None).unwrap();
+        assert!(v.dry && v.takeover);
+        assert_eq!(acts(m.step(700.0, ups(false, 1500))), vec![]);
+        assert_eq!(m.state(), &State::Idle);
+        let v = m.view(705.0, Progress::default(), None).unwrap();
+        assert_eq!((v.stage, v.takeover), (Stage::PowerBack, true));
+        assert_eq!(m.view(711.0, Progress::default(), None), None);
+    }
+
+    #[test]
+    fn mains_back_before_fsd_cancels_and_restores() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(true, 1500));
+        m.step(1.0, ups(true, 100));
+        assert_eq!(
+            acts(m.step(20.0, ups(false, 1500))),
+            vec![Action::AbortStep, Action::Restore]
+        );
+        assert!(matches!(m.state(), State::Restoring { .. }));
+        // power back is shown for 10 s even though a restore runs
+        let v = m.view(25.0, Progress::default(), None).unwrap();
+        assert_eq!(v.stage, Stage::PowerBack);
+        let v = m.view(31.0, Progress::default(), None).unwrap();
+        assert_eq!((v.stage, v.takeover), (Stage::Restoring, false));
+        assert_eq!(done(&mut m, 90.0), vec![]);
+        assert_eq!(m.state(), &State::Idle);
+    }
+
+    #[test]
+    fn timeouts_go_on_to_fsd() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(true, 100));
+        assert_eq!(acts(m.step(179.0, Input::Tick)), vec![]);
+        assert_eq!(
+            acts(m.step(180.0, Input::Tick)),
+            vec![Action::AbortStep, Action::Fsd { dry: false }]
+        );
+
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(true, 100));
+        done(&mut m, 10.0);
+        assert!(matches!(m.state(), State::WaitingVolumes { .. }));
+        assert_eq!(
+            acts(m.step(130.0, Input::Tick)),
+            vec![Action::AbortStep, Action::Fsd { dry: false }]
+        );
+    }
+
+    #[test]
+    fn app_stop_test_restores_without_fsd() {
+        let mut m = Machine::new(settings(Mode::Dry));
+        m.step(0.0, ups(true, 1500));
+        assert_eq!(m.allowed(Manual::AppStopTest), Err("not while on battery"));
+        m.step(1.0, ups(false, 1500));
+        assert_eq!(m.allowed(Manual::AppStopTest), Ok(()));
+        assert_eq!(
+            acts(m.step(2.0, Input::Manual(Manual::AppStopTest))),
+            vec![Action::StopApps { dry: false }]
+        );
+        // the test does not take the panels over
+        assert!(!m.view(3.0, Progress::default(), None).unwrap().takeover);
+        assert_eq!(done(&mut m, 30.0), vec![Action::WaitVolumes { dry: false }]);
+        assert_eq!(done(&mut m, 40.0), vec![Action::Restore]);
+        assert_eq!(done(&mut m, 80.0), vec![]);
+        assert_eq!(m.state(), &State::Idle);
+    }
+
+    #[test]
+    fn cancel_and_shutdown_now_rules() {
+        let mut m = Machine::new(settings(Mode::Dry));
+        m.step(0.0, ups(false, 1500));
+        assert_eq!(m.allowed(Manual::Cancel), Err("nothing to cancel"));
+        assert_eq!(
+            m.allowed(Manual::ShutdownNow),
+            Err("arm the shutdown first (power.mode: armed)")
+        );
+        m.set_settings(settings(Mode::Armed));
+        assert_eq!(
+            acts(m.step(1.0, Input::Manual(Manual::ShutdownNow))),
+            vec![Action::StopApps { dry: false }]
+        );
+        assert_eq!(
+            m.allowed(Manual::ShutdownNow),
+            Err("a run is already going")
+        );
+        // mains is on: a manual run is not cancelled by a mains reading
+        assert_eq!(acts(m.step(2.0, ups(false, 1500))), vec![]);
+        assert_eq!(
+            acts(m.step(3.0, Input::Manual(Manual::Cancel))),
+            vec![Action::AbortStep, Action::Restore]
+        );
+    }
+
+    #[test]
+    fn manual_dry_run_takes_over_and_ends_idle() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(false, 1500));
+        assert_eq!(
+            acts(m.step(1.0, Input::Manual(Manual::DryRun))),
+            vec![Action::StopApps { dry: true }]
+        );
+        assert!(m.view(1.0, Progress::default(), None).unwrap().takeover);
+        done(&mut m, 2.0);
+        assert_eq!(done(&mut m, 3.0), vec![Action::Fsd { dry: true }]);
+        assert_eq!(m.state(), &State::Idle);
+    }
+
+    #[test]
+    fn mode_off_ignores_outages() {
+        let mut m = Machine::new(settings(Mode::Off));
+        assert_eq!(acts(m.step(0.0, ups(true, 10))), vec![]);
+        assert_eq!(m.state(), &State::Idle);
+        assert_eq!(m.view(100.0, Progress::default(), None), None);
+    }
+
+    #[test]
+    fn second_outage_during_a_restore_starts_a_new_run() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(false, 1500));
+        assert_eq!(
+            acts(m.step(0.0, Input::PendingRestore)),
+            vec![Action::Restore]
+        );
+        m.step(5.0, ups(true, 1500));
+        assert!(matches!(m.state(), State::Restoring { .. }));
+        assert_eq!(
+            acts(m.step(6.0, ups(true, 100))),
+            vec![Action::AbortStep, Action::StopApps { dry: false }]
+        );
+    }
+
+    #[test]
+    fn failed_restore_waits_for_the_button() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(false, 1500));
+        m.step(0.0, Input::PendingRestore);
+        let a = m.step(
+            50.0,
+            Input::StepDone {
+                ok: false,
+                error: Some("scale plane/Deployment/web: forbidden".into()),
+            },
+        );
+        assert_eq!(acts(a), vec![]);
+        assert_eq!(
+            m.state(),
+            &State::RestoreFailed {
+                error: "scale plane/Deployment/web: forbidden".into()
+            }
+        );
+        assert_eq!(m.view(51.0, Progress::default(), None), None);
+        assert_eq!(
+            acts(m.step(60.0, Input::Manual(Manual::Restore))),
+            vec![Action::Restore]
+        );
+    }
+}
