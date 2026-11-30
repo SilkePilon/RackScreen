@@ -62,6 +62,7 @@ pub enum Input {
     Ups(UpsReading),
     Tick,
     /// The running step (stop apps, wait volumes, restore) finished.
+    /// Only from the step the last action started; never from an aborted one.
     StepDone {
         ok: bool,
         error: Option<String>,
@@ -80,6 +81,7 @@ pub enum Action {
         dry: bool,
     },
     /// Stop the running step without waiting for it.
+    /// The controller drops the step task; an aborted step never reports `StepDone`.
     AbortStep,
     Fsd {
         dry: bool,
@@ -217,6 +219,7 @@ impl Machine {
                 let on = r.on_battery;
                 if on && !was_on {
                     self.on_battery_since = Some(now);
+                    self.power_back_until = None;
                     out.push(Action::Log("on battery".into()));
                 }
                 if !on && was_on {
@@ -422,6 +425,20 @@ impl Machine {
                 self.start(now, self.run_kind(), trigger, out)
             }
             State::Restoring { .. } => {
+                out.push(Action::AbortStep);
+                self.start(now, self.run_kind(), trigger, out);
+            }
+            // A real outage outranks an App stop test or a manual dry run.
+            State::StoppingApps {
+                kind,
+                trigger: Trigger::Manual,
+                ..
+            }
+            | State::WaitingVolumes {
+                kind,
+                trigger: Trigger::Manual,
+                ..
+            } if kind != RunKind::Real => {
                 out.push(Action::AbortStep);
                 self.start(now, self.run_kind(), trigger, out);
             }
@@ -757,5 +774,68 @@ mod tests {
             acts(m.step(60.0, Input::Manual(Manual::Restore))),
             vec![Action::Restore]
         );
+    }
+
+    #[test]
+    fn outage_during_app_stop_test_escalates() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(false, 1500));
+        assert_eq!(
+            acts(m.step(1.0, Input::Manual(Manual::AppStopTest))),
+            vec![Action::StopApps { dry: false }]
+        );
+        assert_eq!(
+            acts(m.step(2.0, ups(true, 100))),
+            vec![Action::AbortStep, Action::StopApps { dry: false }]
+        );
+        assert!(matches!(
+            m.state(),
+            State::StoppingApps {
+                kind: RunKind::Real,
+                trigger: Trigger::RuntimeLeft,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn outage_during_manual_dry_run_escalates_in_armed_mode() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(false, 1500));
+        assert_eq!(
+            acts(m.step(1.0, Input::Manual(Manual::DryRun))),
+            vec![Action::StopApps { dry: true }]
+        );
+        assert_eq!(
+            acts(m.step(2.0, ups(true, 100))),
+            vec![Action::AbortStep, Action::StopApps { dry: false }]
+        );
+    }
+
+    #[test]
+    fn manual_shutdown_is_not_restarted_by_an_outage() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(false, 1500));
+        assert_eq!(
+            acts(m.step(1.0, Input::Manual(Manual::ShutdownNow))),
+            vec![Action::StopApps { dry: false }]
+        );
+        assert_eq!(acts(m.step(2.0, ups(true, 100))), vec![]);
+    }
+
+    #[test]
+    fn new_outage_right_after_power_back_shows_on_battery() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(true, 1500));
+        assert!(m.view(10.0, Progress::default(), None).unwrap().takeover);
+        m.step(11.0, ups(false, 1500));
+        assert_eq!(
+            m.view(11.0, Progress::default(), None).unwrap().stage,
+            Stage::PowerBack
+        );
+        m.step(12.0, ups(true, 1500));
+        m.step(20.0, ups(true, 1500));
+        let v = m.view(20.0, Progress::default(), None).unwrap();
+        assert_eq!(v.stage, Stage::OnBattery);
     }
 }
