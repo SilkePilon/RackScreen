@@ -21,6 +21,7 @@ pub mod iss;
 pub mod jellyfin;
 pub mod k8s;
 pub mod mem;
+pub mod nut;
 pub mod open_meteo;
 pub mod owned_fs;
 pub mod portwatch;
