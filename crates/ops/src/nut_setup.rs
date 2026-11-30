@@ -1,8 +1,8 @@
 //! `rackscreen nut-setup`: NUT users, upsmon and ups.conf settings for the UPS shutdown. Root; idempotent.
 
-use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use rackscreen_app::power_files::{NutSecrets, NUT_FILE, NUT_USER, SECONDARY_USER};
@@ -15,16 +15,22 @@ fn is_header(t: &str) -> Option<&str> {
 
 /// Replace `[name]` and its body (up to the next section) in an INI-like
 /// file such as `upsd.users`, or append it. Body lines are tab-indented.
+/// Blank lines and comments right before the next header belong to that
+/// header and are kept, so applying the same body twice changes nothing.
 pub fn set_section(text: &str, name: &str, body: &[String]) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut skipping = false;
     let mut done = false;
+    // blank lines and comments seen while skipping, kept if a header follows
+    let mut held: Vec<String> = Vec::new();
     let block = |out: &mut Vec<String>| {
         out.push(format!("[{name}]"));
         out.extend(body.iter().map(|b| format!("\t{b}")));
     };
     for line in text.lines() {
-        if let Some(h) = is_header(line.trim()) {
+        let t = line.trim();
+        if let Some(h) = is_header(t) {
+            out.append(&mut held);
             skipping = false;
             if h == name {
                 skipping = true;
@@ -35,8 +41,13 @@ pub fn set_section(text: &str, name: &str, body: &[String]) -> String {
         }
         if !skipping {
             out.push(line.to_string());
+        } else if t.is_empty() || t.starts_with('#') {
+            held.push(line.to_string());
+        } else {
+            held.clear();
         }
     }
+    out.append(&mut held);
     if !done {
         if out.last().is_some_and(|l| !l.trim().is_empty()) {
             out.push(String::new());
@@ -115,6 +126,25 @@ fn random_password() -> Result<String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
+/// Copy `src` (already read as `text`) to `bak` with the source's mode and
+/// owner. A new file only: an existing path, symlinks included, is an error.
+fn backup(src: &Path, bak: &Path, text: &str) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(src).with_context(|| format!("stat {}", src.display()))?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(bak)
+        .with_context(|| format!("create {}", bak.display()))?;
+    f.write_all(text.as_bytes())
+        .with_context(|| format!("write {}", bak.display()))?;
+    // Only root can change owners; elsewhere (tests) the error is ignored.
+    let _ = std::os::unix::fs::fchown(&f, Some(meta.uid()), Some(meta.gid()));
+    f.set_permissions(std::fs::Permissions::from_mode(meta.mode() & 0o7777))
+        .with_context(|| format!("chmod {}", bak.display()))
+}
+
 pub struct NutSetup<'a> {
     pub sh: &'a dyn Shell,
     /// `/etc/nut`
@@ -131,44 +161,91 @@ pub struct NutSetup<'a> {
     pub offdelay_secs: u32,
 }
 
+fn refuse_symlink(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            bail!("{} is a symlink; refusing to touch it", path.display())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Write `data` to `path` as a new 0600 file: a temp file next to it, then a
+/// rename. A symlink at `path` is refused, one at the temp path removed.
+fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+    refuse_symlink(path)?;
+    let name = path.file_name().context("file name")?.to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.tmp"));
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(e).with_context(|| format!("remove {}", tmp.display()))
+        }
+        _ => {}
+    }
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(data)?;
+            f.sync_all()
+        });
+    if let Err(e) = written.and_then(|_| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("write {}", path.display()));
+    }
+    Ok(())
+}
+
 impl NutSetup<'_> {
-    fn own(&self, path: &std::path::Path, mode: u32) -> Result<()> {
+    /// Hand `path` to the service user (never through a symlink), then set
+    /// `mode` if given.
+    fn own(&self, path: &Path, mode: Option<u32>) -> Result<()> {
+        refuse_symlink(path)?;
         let p = path.to_string_lossy().to_string();
         self.sh
-            .check("chown", &[&format!("{0}:{0}", self.user), &p])?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-            .with_context(|| format!("chmod {p}"))
+            .check("chown", &["-h", &format!("{0}:{0}", self.user), &p])?;
+        if let Some(mode) = mode {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+                .with_context(|| format!("chmod {p}"))?;
+        }
+        Ok(())
     }
 
+    /// Edit `/etc/nut/<name>` in place; true when it changed.
     fn edit(
         &self,
         name: &str,
         out: &mut dyn FnMut(String),
         f: impl FnOnce(&str) -> Result<String>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let path = self.nut_dir.join(name);
         let text =
             std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
         let new = f(&text)?;
         if new == text {
             out(format!("{name}: already set"));
-            return Ok(());
+            return Ok(false);
         }
         let bak = self.nut_dir.join(format!("{name}.rackscreen.bak"));
-        if !bak.exists() {
-            std::fs::write(&bak, &text).with_context(|| format!("write {}", bak.display()))?;
+        if std::fs::symlink_metadata(&bak).is_err() {
+            backup(&path, &bak, &text)?;
         }
         // write in place: the file keeps its owner (root:nut) and mode
         std::fs::write(&path, new).with_context(|| format!("write {}", path.display()))?;
         out(format!("{name}: updated (backup {name}.rackscreen.bak)"));
-        Ok(())
+        Ok(true)
     }
 
     pub fn run(&self, out: &mut dyn FnMut(String)) -> Result<()> {
         std::fs::create_dir_all(&self.state_dir)
             .with_context(|| format!("create {}", self.state_dir.display()))?;
-        self.own(&self.state_dir, 0o750)?;
+        self.own(&self.state_dir, Some(0o750))?;
 
+        let file = self.state_dir.join(NUT_FILE);
+        // never read or replace secrets through a link the service user planted
+        refuse_symlink(&file)?;
         let secrets = match NutSecrets::load(&self.state_dir)? {
             Some(s) => s,
             None => NutSecrets {
@@ -176,13 +253,13 @@ impl NutSetup<'_> {
                 secondary_password: random_password()?,
             },
         };
-        let file = self.state_dir.join(NUT_FILE);
-        std::fs::write(&file, serde_json::to_vec_pretty(&secrets)?)
-            .with_context(|| format!("write {}", file.display()))?;
-        self.own(&file, 0o600)?;
+        write_private(&file, &serde_json::to_vec_pretty(&secrets)?)?;
+        // already 0600 from the start; only the owner changes
+        self.own(&file, None)?;
         out(format!("{}: NUT passwords", file.display()));
 
-        self.edit("upsd.users", out, |t| {
+        let mut changed = false;
+        changed |= self.edit("upsd.users", out, |t| {
             let t = set_section(
                 t,
                 NUT_USER,
@@ -200,13 +277,13 @@ impl NutSetup<'_> {
                 ],
             ))
         })?;
-        self.edit("upsmon.conf", out, |t| {
+        changed |= self.edit("upsmon.conf", out, |t| {
             let cmd = format!("\"{} power-final || /sbin/shutdown -h +0\"", self.binary);
             let t = set_directive(t, "SHUTDOWNCMD", &cmd);
             let t = set_directive(&t, "HOSTSYNC", "15");
             Ok(set_directive(&t, "FINALDELAY", "5"))
         })?;
-        self.edit("ups.conf", out, |t| {
+        changed |= self.edit("ups.conf", out, |t| {
             set_keys(
                 t,
                 &self.ups,
@@ -226,6 +303,10 @@ impl NutSetup<'_> {
                 ],
             )
         })?;
+        if !changed {
+            out("NUT unchanged; not restarted".into());
+            return Ok(());
+        }
         self.sh.check(
             "systemctl",
             &[
@@ -314,6 +395,117 @@ mod tests {
     }
 
     #[test]
+    fn set_section_twice_is_byte_for_byte_the_same() {
+        let text = "[upsmon]\n\tpassword = x\n\n# admins below\n[admin]\n\tpassword = y\n";
+        let apply = |t: &str| {
+            let t = set_section(
+                t,
+                "rackscreen",
+                &["password = a".into(), "actions = FSD".into()],
+            );
+            let t = set_section(&t, "upsmon", &["password = z".into()]);
+            set_section(
+                &t,
+                "secondary",
+                &["password = b".into(), "upsmon secondary".into()],
+            )
+        };
+        let once = apply(text);
+        assert!(once.contains("\n\n# admins below\n[admin]"), "{once}");
+        assert_eq!(apply(&once), once);
+    }
+
+    fn fixture<'a>(sh: &'a FakeShell, root: &std::path::Path) -> NutSetup<'a> {
+        let nut = root.join("nut");
+        std::fs::create_dir_all(&nut).unwrap();
+        std::fs::write(nut.join("upsd.users"), USERS).unwrap();
+        std::fs::write(nut.join("upsmon.conf"), UPSMON).unwrap();
+        std::fs::write(nut.join("ups.conf"), UPS).unwrap();
+        NutSetup {
+            sh,
+            nut_dir: nut,
+            state_dir: root.join("state"),
+            user: "silke".into(),
+            binary: "/usr/local/bin/rackscreen".into(),
+            ups: "apc".into(),
+            failsafe_charge_pct: 10,
+            failsafe_runtime_secs: 180,
+            offdelay_secs: 20,
+        }
+    }
+
+    fn mode_of(p: &std::path::Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn backups_keep_the_source_mode() {
+        let root = tempfile::tempdir().unwrap();
+        let sh = FakeShell::new();
+        let setup = fixture(&sh, root.path());
+        let users = setup.nut_dir.join("upsd.users");
+        std::fs::set_permissions(&users, std::fs::Permissions::from_mode(0o640)).unwrap();
+        setup.run(&mut |_| {}).unwrap();
+        assert_eq!(
+            mode_of(&setup.nut_dir.join("upsd.users.rackscreen.bak")),
+            0o640
+        );
+        assert_eq!(mode_of(&users), 0o640);
+    }
+
+    #[test]
+    fn nut_json_is_private() {
+        let root = tempfile::tempdir().unwrap();
+        let sh = FakeShell::new();
+        let setup = fixture(&sh, root.path());
+        setup.run(&mut |_| {}).unwrap();
+        assert_eq!(mode_of(&setup.state_dir.join(NUT_FILE)), 0o600);
+        let names: Vec<_> = std::fs::read_dir(&setup.state_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, [NUT_FILE], "no temp file left behind");
+    }
+
+    #[test]
+    fn a_symlinked_nut_json_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let sh = FakeShell::new();
+        let setup = fixture(&sh, root.path());
+        std::fs::create_dir_all(&setup.state_dir).unwrap();
+        let target = root.path().join("target");
+        std::fs::write(&target, "keep").unwrap();
+        std::os::unix::fs::symlink(&target, setup.state_dir.join(NUT_FILE)).unwrap();
+        let err = setup.run(&mut |_| {}).unwrap_err();
+        assert!(format!("{err:#}").contains("symlink"), "{err:#}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert!(!sh.called("systemctl"));
+    }
+
+    #[test]
+    fn a_second_run_changes_nothing_and_does_not_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let sh = FakeShell::new();
+        let setup = fixture(&sh, root.path());
+        setup.run(&mut |_| {}).unwrap();
+        let mut lines = Vec::new();
+        setup.run(&mut |l| lines.push(l)).unwrap();
+        for name in ["upsd.users", "upsmon.conf", "ups.conf"] {
+            assert!(lines.contains(&format!("{name}: already set")), "{lines:?}");
+        }
+        assert!(
+            lines.contains(&"NUT unchanged; not restarted".to_string()),
+            "{lines:?}"
+        );
+        let restarts = sh
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("systemctl restart"))
+            .count();
+        assert_eq!(restarts, 1);
+    }
+
+    #[test]
     fn run_writes_files_once_and_keeps_passwords() {
         let root = tempfile::tempdir().unwrap();
         let nut = root.path().join("nut");
@@ -345,7 +537,15 @@ mod tests {
         assert!(ups.contains("override.battery.charge.low = 10"));
         assert!(ups.contains("override.battery.runtime.low = 180"));
         assert!(nut.join("ups.conf.rackscreen.bak").exists());
-        assert!(sh.called("chown silke:silke"));
+        assert!(sh.called("chown -h silke:silke"));
+        let upsmon = std::fs::read_to_string(nut.join("upsmon.conf")).unwrap();
+        for want in [
+            "SHUTDOWNCMD \"/usr/local/bin/rackscreen power-final || /sbin/shutdown -h +0\"",
+            "HOSTSYNC 15",
+            "FINALDELAY 5",
+        ] {
+            assert!(upsmon.lines().any(|l| l == want), "{want}: {upsmon}");
+        }
         assert!(
             sh.called("systemctl restart nut-driver.target nut-server.service nut-monitor.service")
         );
