@@ -90,25 +90,51 @@ pub struct LogEntry {
 }
 
 pub fn append_log(dir: &Path, e: &LogEntry) -> Result<()> {
+    append_log_with(dir, e, LOG_MAX_BYTES, LOG_KEEP)
+}
+
+fn append_log_with(dir: &Path, e: &LogEntry, max_bytes: u64, keep: usize) -> Result<()> {
     let path = dir.join(LOG_FILE);
     if std::fs::metadata(&path)
-        .map(|m| m.len() > LOG_MAX_BYTES)
+        .map(|m| m.len() > max_bytes)
         .unwrap_or(false)
     {
-        let keep = read_log(dir, LOG_KEEP)?;
-        let mut text = String::new();
-        for k in &keep {
-            text.push_str(&serde_json::to_string(k)?);
-            text.push('\n');
+        // A failed trim only means a longer log; the entry still goes in.
+        if let Err(err) = trim_log(dir, &path, keep) {
+            tracing::warn!("power log trim failed: {err:#}");
         }
-        std::fs::write(&path, text).with_context(|| format!("trim {}", path.display()))?;
     }
+    // One write per line, so the service and a root helper appending at the
+    // same time never interleave inside a line.
+    let line = format!("{}\n", serde_json::to_string(e)?);
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
         .with_context(|| format!("open {}", path.display()))?;
-    writeln!(f, "{}", serde_json::to_string(e)?).context("append power log")
+    f.write_all(line.as_bytes()).context("append power log")
+}
+
+/// Rewrites the log with its newest `keep` entries through a temp file and a
+/// rename, keeping the original's owner and mode where we are allowed to.
+fn trim_log(dir: &Path, path: &Path, keep: usize) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let mut text = String::new();
+    for k in &read_log(dir, keep)? {
+        text.push_str(&serde_json::to_string(k)?);
+        text.push('\n');
+    }
+    let tmp = dir.join(format!("{LOG_FILE}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
+    if let Ok(m) = std::fs::metadata(path) {
+        // Only root can change owners; as the service user this is a no-op.
+        let _ = std::os::unix::fs::chown(&tmp, Some(m.uid()), Some(m.gid()));
+        let _ = std::fs::set_permissions(&tmp, m.permissions());
+    }
+    std::fs::rename(&tmp, path).with_context(|| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("rename to {}", path.display())
+    })
 }
 
 /// The newest `max` entries, oldest first; unreadable lines are skipped.
@@ -127,12 +153,12 @@ pub fn read_log(dir: &Path, max: usize) -> Result<Vec<LogEntry>> {
 }
 
 pub fn measured(entries: &[LogEntry]) -> Measured {
+    // The newest entry of the kind that carries a number.
     let newest = |kind: &str| {
         entries
             .iter()
             .rev()
-            .find(|e| e.kind == kind)
-            .and_then(|e| e.secs)
+            .find_map(|e| if e.kind == kind { e.secs } else { None })
     };
     Measured {
         app_stop_secs: newest("app_stop"),
@@ -203,6 +229,38 @@ mod tests {
                 pct_per_min: 4.0
             }]
         );
+    }
+
+    #[test]
+    fn log_is_trimmed_past_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..20 {
+            let mut e = entry("note", Some(i));
+            e.text = "x".repeat(40);
+            append_log_with(dir.path(), &e, 200, 3).unwrap();
+        }
+        let text = std::fs::read_to_string(dir.path().join(LOG_FILE)).unwrap();
+        let lines = text.lines().count();
+        assert!((3..=4).contains(&lines), "{lines} lines:\n{text}");
+        let all = read_log(dir.path(), 100).unwrap();
+        assert_eq!(all.len(), lines);
+        assert_eq!(all.last().unwrap().secs, Some(19));
+        let secs: Vec<_> = all.iter().map(|e| e.secs.unwrap()).collect();
+        assert!(secs.windows(2).all(|w| w[0] < w[1]), "{secs:?}");
+    }
+
+    #[test]
+    fn measured_skips_entries_without_secs() {
+        let log = vec![
+            entry("app_stop", Some(100)),
+            entry("hosts_off", Some(80)),
+            entry("app_stop", None),
+            entry("hosts_off", None),
+        ];
+        let m = measured(&log);
+        assert_eq!(m.app_stop_secs, Some(100));
+        assert_eq!(m.hosts_off_secs, Some(80));
+        assert_eq!(measured(&[entry("app_stop", None)]).app_stop_secs, None);
     }
 
     #[test]
