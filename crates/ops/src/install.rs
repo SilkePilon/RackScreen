@@ -46,7 +46,7 @@ impl StepId {
             StepId::Config => "Write config /etc/rackscreen/config.yaml",
             StepId::Owner => "Hand /etc/rackscreen to the service user",
             StepId::Sudoers => {
-                "Allow the service user to run rackscreen update and tailscale-setup"
+                "Allow the service user to run rackscreen update, tailscale-setup and nut-setup"
             }
             StepId::Groups => "Add user to spi and gpio groups",
             StepId::SpiTune => "Poll SPI1 instead of an interrupt per FIFO fill",
@@ -56,12 +56,14 @@ impl StepId {
     }
 }
 
-/// The sudoers drop-in: exactly `rackscreen update` and `rackscreen
-/// tailscale-setup` (no other arguments), as root, no password.
+/// The sudoers drop-in: exactly `rackscreen update`, `rackscreen
+/// tailscale-setup` and `rackscreen nut-setup` (no other arguments), as
+/// root, no password.
 pub fn sudoers_text(user: &str, binary: &str) -> String {
     format!(
         "{user} ALL=(root) NOPASSWD: {binary} update\n\
-         {user} ALL=(root) NOPASSWD: {binary} tailscale-setup\n"
+         {user} ALL=(root) NOPASSWD: {binary} tailscale-setup\n\
+         {user} ALL=(root) NOPASSWD: {binary} nut-setup\n"
     )
 }
 
@@ -514,7 +516,8 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "silke ALL=(root) NOPASSWD: /usr/local/bin/rackscreen update\n\
-             silke ALL=(root) NOPASSWD: /usr/local/bin/rackscreen tailscale-setup\n"
+             silke ALL=(root) NOPASSWD: /usr/local/bin/rackscreen tailscale-setup\n\
+             silke ALL=(root) NOPASSWD: /usr/local/bin/rackscreen nut-setup\n"
         );
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,

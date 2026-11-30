@@ -5,7 +5,9 @@
 pub mod boot;
 pub mod config_file;
 pub mod install;
+pub mod nut_setup;
 pub mod paths;
+pub mod power_final;
 pub mod shell;
 pub mod spi_tune;
 pub mod systemd;

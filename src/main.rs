@@ -67,6 +67,12 @@ enum Cmd {
     /// Install Tailscale if missing, start it and let the service user manage it
     /// (what the web UI's Tailscale page runs through sudo)
     TailscaleSetup,
+    /// Write the NUT users, upsmon and ups.conf settings the UPS shutdown
+    /// needs (what the web UI's Power page runs through sudo)
+    NutSetup,
+    /// NUT's SHUTDOWNCMD on this Pi: wait for the other machines on the UPS
+    /// to go dark, then power off (run by upsmon as root)
+    PowerFinal,
     /// Play a show now on every screen (not at night)
     Play {
         /// Show id (freight, ...) or `random`
@@ -338,6 +344,33 @@ fn main() -> Result<()> {
                 let _ = std::io::stdout().flush();
             })
         }
+        Some(Cmd::NutSetup) => {
+            ensure_root()?;
+            let cfg = Config::load_or_default(&Config::default_path())?;
+            let user = running_service_user(&RealShell).unwrap_or_else(service_user);
+            let setup = rackscreen_ops::nut_setup::NutSetup {
+                sh: &RealShell,
+                nut_dir: "/etc/nut".into(),
+                state_dir: rackscreen_app::power_files::STATE_DIR.into(),
+                user,
+                binary: rackscreen_ops::paths::Paths::system()
+                    .binary()
+                    .to_string_lossy()
+                    .into(),
+                ups: cfg.power.nut.ups.clone(),
+                failsafe_charge_pct: cfg.power.failsafe.charge_pct,
+                failsafe_runtime_secs: cfg.power.failsafe.runtime_secs,
+                offdelay_secs: cfg.power.ups_offdelay_secs,
+            };
+            setup.run(&mut |l| {
+                println!("{l}");
+                let _ = std::io::stdout().flush();
+            })
+        }
+        Some(Cmd::PowerFinal) => rackscreen_ops::power_final::run(
+            &RealShell,
+            std::path::Path::new(rackscreen_app::power_files::STATE_DIR),
+        ),
         Some(Cmd::Play { show }) => {
             let (_, warning) = rackscreen_app::play::write_for_service_user(&show)?;
             if let Some(w) = warning {
