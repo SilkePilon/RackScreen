@@ -7,6 +7,7 @@ pub mod logs;
 pub mod night;
 pub mod panels;
 pub mod play;
+pub mod power_files;
 pub mod run;
 pub mod runloop;
 pub mod spotify;

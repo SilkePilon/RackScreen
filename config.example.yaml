@@ -160,3 +160,27 @@ screens:
   - { roles: [mem],    cycle_secs: 15, spi: 0, cs: 1, dc: 13, rst: 26, rotate: 270, hflip: true,  hz: 50000000 }
   - { roles: [pods],   cycle_secs: 15, spi: 1, cs: 0, dc: 23, rst: 22, rotate: 270, hflip: true,  hz: 50000000 }
   - { roles: [health], cycle_secs: 15, spi: 1, cs: 1, dc: 4,  rst: 27, rotate: 270, hflip: true,  hz: 50000000 }
+
+# UPS safe shutdown (see the Power page). NUT on this Pi powers every machine
+# off; RackScreen stops the cluster's apps first and raises FSD.
+# power:
+#   mode: dry                      # off | dry | armed
+#   nut: { host: 127.0.0.1, port: 3493, ups: apc }
+#   triggers:
+#     runtime_left: { enabled: true, secs: 360 }
+#     on_battery:   { enabled: true, secs: 600 }
+#     charge:       { enabled: false, pct: 50 }
+#   failsafe: { charge_pct: 10, runtime_secs: 180 }
+#   ups_offdelay_secs: 20
+#   takeover_delay_secs: 5
+#   app_stop_timeout_secs: 180
+#   volume_detach_timeout_secs: 120
+#   final_wait_secs: 180
+#   keep_namespaces: [kube-system, longhorn-system, tailscale, kured, external-secrets, pihole]
+#   order: { first: [], last: [] }  # "ns/*" or "ns/Deployment/name"
+#   exclude: []
+#   restore: { auto: true, timeout_secs: 900 }
+#   extra_hosts:
+#     - { name: truenas-scale, ip: 100.113.227.66 }
+#   lan_address: 192.168.0.21       # the Pi, as the k3s nodes reach it
+#   tailnet_address: 100.125.40.71  # the Pi, as TrueNAS reaches it

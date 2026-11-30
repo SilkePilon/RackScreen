@@ -36,6 +36,9 @@ pub struct Config {
     pub sen: SenCfg,
     #[serde(default, skip_serializing_if = "PortWatchCfg::is_default")]
     pub portwatch: PortWatchCfg,
+    /// UPS safe shutdown (NUT + the cluster). See the Power page.
+    #[serde(default, skip_serializing_if = "PowerCfg::is_default")]
+    pub power: PowerCfg,
     #[serde(default)]
     pub github: GithubCfg,
     #[serde(default)]
@@ -406,6 +409,294 @@ impl PortWatchCfg {
     }
     pub fn effective_poll_secs(&self) -> u64 {
         self.poll_secs.max(PORTWATCH_MIN_POLL_SECS)
+    }
+}
+
+/// `power.nut`: where `upsd` listens and the UPS name in `ups.conf`.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct NutCfg {
+    pub host: String,
+    pub port: u16,
+    pub ups: String,
+}
+
+impl Default for NutCfg {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".into(),
+            port: 3493,
+            ups: "apc".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+pub struct SecsRule {
+    pub enabled: bool,
+    pub secs: u32,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+pub struct PctRule {
+    pub enabled: bool,
+    pub pct: f32,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct PowerTriggersCfg {
+    pub runtime_left: SecsRule,
+    pub on_battery: SecsRule,
+    pub charge: PctRule,
+}
+
+impl Default for PowerTriggersCfg {
+    fn default() -> Self {
+        Self {
+            runtime_left: SecsRule {
+                enabled: true,
+                secs: 360,
+            },
+            on_battery: SecsRule {
+                enabled: true,
+                secs: 600,
+            },
+            charge: PctRule {
+                enabled: false,
+                pct: 50.0,
+            },
+        }
+    }
+}
+
+/// NUT's own low-battery thresholds (`ups.conf` overrides), the failsafe
+/// that works without RackScreen.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct FailsafeCfg {
+    pub charge_pct: u32,
+    pub runtime_secs: u32,
+}
+
+impl Default for FailsafeCfg {
+    fn default() -> Self {
+        Self {
+            charge_pct: 10,
+            runtime_secs: 180,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct PowerOrderCfg {
+    pub first: Vec<String>,
+    pub last: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct PowerRestoreCfg {
+    pub auto: bool,
+    pub timeout_secs: u32,
+}
+
+impl Default for PowerRestoreCfg {
+    fn default() -> Self {
+        Self {
+            auto: true,
+            timeout_secs: 900,
+        }
+    }
+}
+
+/// A machine on the UPS that is not a k3s node (the NAS).
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct PowerHostCfg {
+    pub name: String,
+    pub ip: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct PowerCfg {
+    pub mode: rackscreen_core::power::Mode,
+    pub nut: NutCfg,
+    pub triggers: PowerTriggersCfg,
+    pub failsafe: FailsafeCfg,
+    pub ups_offdelay_secs: u32,
+    pub takeover_delay_secs: u32,
+    pub app_stop_timeout_secs: u32,
+    pub volume_detach_timeout_secs: u32,
+    pub final_wait_secs: u32,
+    pub keep_namespaces: Vec<String>,
+    pub order: PowerOrderCfg,
+    pub exclude: Vec<String>,
+    pub restore: PowerRestoreCfg,
+    pub extra_hosts: Vec<PowerHostCfg>,
+    /// The Pi address the k3s nodes' `upsmon` uses (setup snippets).
+    pub lan_address: String,
+    /// The Pi address TrueNAS uses over Tailscale (setup snippets).
+    pub tailnet_address: String,
+}
+
+impl Default for PowerCfg {
+    fn default() -> Self {
+        Self {
+            mode: rackscreen_core::power::Mode::Dry,
+            nut: NutCfg::default(),
+            triggers: PowerTriggersCfg::default(),
+            failsafe: FailsafeCfg::default(),
+            ups_offdelay_secs: 20,
+            takeover_delay_secs: 5,
+            app_stop_timeout_secs: 180,
+            volume_detach_timeout_secs: 120,
+            final_wait_secs: 180,
+            keep_namespaces: [
+                "kube-system",
+                "longhorn-system",
+                "tailscale",
+                "kured",
+                "external-secrets",
+                "pihole",
+            ]
+            .map(String::from)
+            .to_vec(),
+            order: PowerOrderCfg::default(),
+            exclude: Vec::new(),
+            restore: PowerRestoreCfg::default(),
+            extra_hosts: Vec::new(),
+            lan_address: String::new(),
+            tailnet_address: String::new(),
+        }
+    }
+}
+
+fn in_range(what: &str, v: u32, lo: u32, hi: u32) -> Result<()> {
+    anyhow::ensure!((lo..=hi).contains(&v), "{what}: {v} is outside {lo}..={hi}");
+    Ok(())
+}
+
+impl PowerCfg {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn settings(&self) -> rackscreen_core::power::Settings {
+        let t = &self.triggers;
+        rackscreen_core::power::Settings {
+            mode: self.mode,
+            triggers: rackscreen_core::power::Triggers {
+                runtime_left_secs: t.runtime_left.enabled.then_some(t.runtime_left.secs),
+                on_battery_secs: t.on_battery.enabled.then_some(t.on_battery.secs),
+                charge_pct: t.charge.enabled.then_some(t.charge.pct),
+            },
+            takeover_delay_secs: self.takeover_delay_secs,
+            app_stop_timeout_secs: self.app_stop_timeout_secs,
+            volume_detach_timeout_secs: self.volume_detach_timeout_secs,
+        }
+    }
+
+    pub fn rules(&self) -> rackscreen_core::power::plan::PlanRules {
+        rackscreen_core::power::plan::PlanRules {
+            keep_namespaces: self.keep_namespaces.clone(),
+            first: self.order.first.clone(),
+            last: self.order.last.clone(),
+            exclude: self.exclude.clone(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        use rackscreen_core::power::plan::valid_pattern;
+        let t = &self.triggers;
+        in_range(
+            "power.triggers.runtime_left.secs",
+            t.runtime_left.secs,
+            60,
+            3600,
+        )?;
+        in_range(
+            "power.triggers.on_battery.secs",
+            t.on_battery.secs,
+            30,
+            7200,
+        )?;
+        anyhow::ensure!(
+            (5.0..=95.0).contains(&t.charge.pct),
+            "power.triggers.charge.pct: {} is outside 5..=95",
+            t.charge.pct
+        );
+        in_range("power.failsafe.charge_pct", self.failsafe.charge_pct, 5, 50)?;
+        in_range(
+            "power.failsafe.runtime_secs",
+            self.failsafe.runtime_secs,
+            60,
+            900,
+        )?;
+        anyhow::ensure!(
+            !t.runtime_left.enabled || t.runtime_left.secs >= self.failsafe.runtime_secs,
+            "power.triggers.runtime_left.secs ({}) must be at least power.failsafe.runtime_secs ({})",
+            t.runtime_left.secs,
+            self.failsafe.runtime_secs
+        );
+        in_range("power.ups_offdelay_secs", self.ups_offdelay_secs, 10, 600)?;
+        in_range("power.takeover_delay_secs", self.takeover_delay_secs, 0, 60)?;
+        in_range(
+            "power.app_stop_timeout_secs",
+            self.app_stop_timeout_secs,
+            30,
+            1800,
+        )?;
+        in_range(
+            "power.volume_detach_timeout_secs",
+            self.volume_detach_timeout_secs,
+            30,
+            1800,
+        )?;
+        in_range("power.final_wait_secs", self.final_wait_secs, 30, 900)?;
+        in_range(
+            "power.restore.timeout_secs",
+            self.restore.timeout_secs,
+            60,
+            3600,
+        )?;
+        anyhow::ensure!(!self.nut.host.trim().is_empty(), "power.nut.host is empty");
+        anyhow::ensure!(!self.nut.ups.trim().is_empty(), "power.nut.ups is empty");
+        for (what, list) in [
+            ("power.order.first", &self.order.first),
+            ("power.order.last", &self.order.last),
+            ("power.exclude", &self.exclude),
+        ] {
+            for p in list {
+                anyhow::ensure!(
+                    valid_pattern(p),
+                    "{what}: '{p}' must be ns/* or ns/Deployment/name or ns/StatefulSet/name"
+                );
+            }
+        }
+        for h in &self.extra_hosts {
+            anyhow::ensure!(
+                !h.name.trim().is_empty(),
+                "power.extra_hosts: a host has no name"
+            );
+            anyhow::ensure!(
+                h.ip.parse::<std::net::IpAddr>().is_ok(),
+                "power.extra_hosts: '{}' is not an IP address (host {})",
+                h.ip,
+                h.name
+            );
+        }
+        for (what, v) in [
+            ("power.lan_address", &self.lan_address),
+            ("power.tailnet_address", &self.tailnet_address),
+        ] {
+            anyhow::ensure!(
+                v.is_empty() || v.parse::<std::net::IpAddr>().is_ok(),
+                "{what}: '{v}' is not an IP address"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -1310,6 +1601,7 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.power.validate()?;
         anyhow::ensure!(
             !self.screens.is_empty(),
             "config needs at least one [[screens]] entry"
@@ -2003,6 +2295,92 @@ mod tests {
         // the default is not written back to the file
         let yaml = serde_yaml_ng::to_string(&cfg).unwrap();
         assert!(!yaml.contains("portwatch"), "{yaml}");
+    }
+
+    #[test]
+    fn power_defaults_are_not_written_and_map_to_settings() {
+        let cfg = Config::default();
+        assert_eq!(cfg.power.mode, rackscreen_core::power::Mode::Dry);
+        assert_eq!(cfg.power.nut.port, 3493);
+        assert_eq!(cfg.power.nut.ups, "apc");
+        assert_eq!(cfg.power.failsafe.runtime_secs, 180);
+        assert!(cfg.power.keep_namespaces.contains(&"pihole".to_string()));
+        assert!(cfg.power.extra_hosts.is_empty());
+        let yaml = serde_yaml_ng::to_string(&cfg).unwrap();
+        assert!(!yaml.contains("power"), "{yaml}");
+
+        let s = cfg.power.settings();
+        assert_eq!(s.triggers.runtime_left_secs, Some(360));
+        assert_eq!(s.triggers.on_battery_secs, Some(600));
+        assert_eq!(s.triggers.charge_pct, None);
+        assert_eq!(s.takeover_delay_secs, 5);
+        let r = cfg.power.rules();
+        assert_eq!(r.keep_namespaces, cfg.power.keep_namespaces);
+    }
+
+    #[test]
+    fn power_round_trip_and_validation() {
+        let text = r#"
+screens:
+  - { roles: [cpu], spi: 0, cs: 0, dc: 24, rst: 25 }
+power:
+  mode: armed
+  triggers:
+    charge: { enabled: true, pct: 40 }
+  order: { first: ["arr-stack/*"], last: ["plane/StatefulSet/db"] }
+  extra_hosts:
+    - { name: truenas-scale, ip: 100.113.227.66 }
+  lan_address: 192.168.0.21
+"#;
+        let cfg = Config::from_yaml(text).unwrap();
+        assert_eq!(cfg.power.mode, rackscreen_core::power::Mode::Armed);
+        assert_eq!(cfg.power.settings().triggers.charge_pct, Some(40.0));
+        assert_eq!(
+            cfg.power.triggers.runtime_left.secs, 360,
+            "untouched defaults stay"
+        );
+        cfg.validate().unwrap();
+        let back = Config::from_yaml(&cfg.to_yaml().unwrap()).unwrap();
+        assert_eq!(back.power, cfg.power);
+
+        let bad = |f: &dyn Fn(&mut Config), want: &str| {
+            let mut c = cfg.clone();
+            f(&mut c);
+            let e = c.validate().unwrap_err().to_string();
+            assert!(e.contains(want), "{want}: {e}");
+        };
+        bad(
+            &|c| c.power.triggers.runtime_left.secs = 120,
+            "power.triggers.runtime_left",
+        );
+        bad(
+            &|c| c.power.triggers.charge.pct = 99.0,
+            "power.triggers.charge.pct",
+        );
+        bad(
+            &|c| c.power.order.first = vec!["plane".into()],
+            "power.order.first",
+        );
+        bad(
+            &|c| c.power.exclude = vec!["x/Pod/y".into()],
+            "power.exclude",
+        );
+        bad(
+            &|c| c.power.extra_hosts[0].ip = "nas".into(),
+            "power.extra_hosts",
+        );
+        bad(&|c| c.power.lan_address = "pi".into(), "power.lan_address");
+        bad(
+            &|c| c.power.app_stop_timeout_secs = 5,
+            "power.app_stop_timeout_secs",
+        );
+        // a switched-off runtime rule is not compared with the failsafe
+        let mut off = cfg.clone();
+        off.power.triggers.runtime_left = SecsRule {
+            enabled: false,
+            secs: 60,
+        };
+        off.validate().unwrap();
     }
 
     #[test]

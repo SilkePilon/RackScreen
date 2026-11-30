@@ -293,7 +293,11 @@ power:
   restore: { auto: true, timeout_secs: 900 }
   extra_hosts:
     - { name: truenas-scale, ip: 100.113.227.66 }
+  lan_address: 192.168.0.21       # the Pi, as the k3s nodes reach it
+  tailnet_address: 100.125.40.71  # the Pi, as TrueNAS reaches it
 ```
+
+`extra_hosts` and both addresses default to empty; the values above are this setup's.
 
 `argocd` is never in the scale plan: it is paused and resumed (section 2).
 `pihole` is kept by default because stopping it takes down DNS for the house
