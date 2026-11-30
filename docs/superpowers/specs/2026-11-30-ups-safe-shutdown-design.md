@@ -1,0 +1,357 @@
+# UPS safe shutdown: design
+
+Date: 2026-11-30. Status: approved in brainstorming, awaiting spec review.
+
+When mains power fails for longer than the UPS can carry, RackScreen stops the
+cluster's apps cleanly and then lets every machine on the UPS power itself off,
+so no data is lost and no SD card or Longhorn replica is corrupted. When mains
+returns, the UPS power-cycles, everything boots, and RackScreen puts the apps
+back. Users can change almost every setting; next to each setting the web UI
+shows a recommendation computed from the UPS's own numbers and from measured
+shutdown times.
+
+Background found while brainstorming:
+- UPS: APC Back-UPS BX1600MI (900 W nominal), USB into the RackScreen Pi 3B+.
+  The Pi already runs NUT 2.8.1 (`usbhid-ups`, `upsd` on 0.0.0.0:3493, `upsmon`
+  as primary with `/etc/killpower` and the `nutshutdown` systemd hook). UPS
+  name `apc`.
+- On the UPS: the 7 k3s nodes (3 HP EliteDesk control-plane/etcd on Fedora 44,
+  4 Pi 5 workers on Debian 13), the RackScreen Pi, the network gear and a
+  TrueNAS SCALE NAS (192.168.1.222, on the tailnet as `truenas-scale`,
+  100.113.227.66).
+- Pods mount the NAS live: `arr-stack-media-pv` uses `smb.csi.k8s.io`. Most
+  other app data lives on Longhorn.
+- Prometheus scrapes NUT through `nut-exporter` in the cluster, so it dies with
+  the cluster. The shutdown logic must not depend on it.
+- The Pi's addresses: eth0 192.168.0.21 (same subnet as the nodes, wired,
+  fixed), wlan0 192.168.1.172, tailscale 100.125.40.71 (`raspberrypi`).
+- On 2026-11-30 the Pi rebooted at 12:47 after an outage; afterwards the UPS sat
+  at 36 % charge, ~522 s runtime at 7 % load (~63 W).
+
+## 1. Who does what
+
+NUT does the actual power-offs; RackScreen decides when, stops the apps first,
+shows everything and helps with setup.
+
+| Machine | Role | How |
+|---|---|---|
+| RackScreen Pi | NUT primary (exists) | `upsd` + `upsmon` primary; `SHUTDOWNCMD` becomes `rackscreen power-final` (section 5) |
+| 7 k3s nodes | NUT secondary | `nut-client`, `upsmon` with `MONITOR apc@192.168.0.21 1 <user> <pass> secondary` |
+| TrueNAS SCALE | NUT secondary | built-in UPS service, Mode "Secondary", remote host `100.125.40.71`, port 3493 |
+| RackScreen service | brain | NUT client on `127.0.0.1:3493`; Kubernetes API with its own ServiceAccount |
+
+No SSH keys and no TrueNAS API key are used. Only the Pi's address needs to
+stay fixed; node and NAS addresses may change.
+
+## 2. Outage flow
+
+States (pure state machine in `core/power.rs`):
+`Idle → OnBattery → Triggered → StoppingApps → WaitingVolumes → Fsd`, plus
+`Cancelled` and `Restoring`.
+
+1. **On battery** (`ups.status` contains `OB`) for `takeover_delay_secs`
+   (default 5): state `OnBattery`, all four panels switch to the outage view
+   (section 7). Shorter flickers are ignored and only logged.
+2. **Trigger.** The first enabled trigger that hits wins (section 3). The
+   reason is recorded.
+3. **Stop apps** (`StoppingApps`), each step logged with its duration:
+   1. Pause ArgoCD: save the replica count of the
+      `argocd-application-controller` StatefulSet and scale it to 0, so
+      self-heal does not undo the next steps.
+   2. Cordon all nodes.
+   3. Suspend all CronJobs outside `keep_namespaces` (save their `suspend`
+      value).
+   4. Scale Deployments and StatefulSets outside `keep_namespaces` to 0 in
+      three groups, each group waiting until its pods are gone before the next:
+      - **first**: workloads whose pods mount a NAS volume (a PVC bound to a PV
+        with CSI driver `smb.csi.k8s.io` or `nfs.csi.k8s.io`, or an inline
+        `nfs` volume), plus anything the user put in `order.first`;
+      - **middle**: everything else;
+      - **last**: `order.last`.
+      Original replica counts go to the restore file before any change.
+      DaemonSets are not touched.
+   5. `WaitingVolumes`: wait until no Longhorn `volumes.longhorn.io` is
+      `attached` (except volumes used by pods in `keep_namespaces`).
+   The whole step has `app_stop_timeout_secs` (default 180) and the volume
+   wait has `volume_detach_timeout_secs` (default 120). When either runs out,
+   the run goes on to FSD anyway and the log says what was left.
+4. **FSD.** RackScreen sends `FSD apc` to `upsd`. Every secondary sees the FSD
+   flag and powers itself off. The Pi's primary `upsmon` also treats FSD as
+   critical and runs its `SHUTDOWNCMD` (section 5), which waits for the other
+   machines to go dark, then powers the Pi off. The `nutshutdown` hook tells
+   the UPS to cut its output after the off-delay and to switch back on when
+   mains returns.
+5. **Mains returns before FSD** (`OL` again while in `Triggered`,
+   `StoppingApps` or `WaitingVolumes`): the run is `Cancelled` and a restore
+   starts right away. After FSD there is no cancel; the UPS power-cycle brings
+   everything back.
+6. **Restore** (`Restoring`), after a cancel or on the first start after a
+   boot with a pending restore file: wait until every node is `Ready` and the
+   NAS is logged in to `upsd` (or `restore.timeout_secs`, default 900, runs
+   out: restore anyway and warn). Then, in reverse group order: scale back to
+   the saved counts, un-suspend CronJobs, uncordon nodes, scale the ArgoCD
+   controller back. The restore file is deleted only when every step
+   succeeded; a failed step stays listed in the web UI with a "Restore again"
+   button. `restore.auto: false` waits for that button instead.
+
+A second outage during a restore starts a new run from the current state; the
+restore file keeps the original counts (it is never overwritten with zeros).
+
+## 3. Triggers and failsafe
+
+RackScreen triggers (each can be switched off):
+
+| Trigger | Config | Default |
+|---|---|---|
+| Runtime left below | `triggers.runtime_left.secs` | recommendation (section 4), 360 until measured |
+| Time on battery above | `triggers.on_battery.secs` | recommendation, 600 until measured |
+| Charge below | `triggers.charge.pct` | off |
+
+The UPS low-battery flag (`LB`) is **not** a RackScreen trigger: at `LB` every
+`upsmon` (secondaries and the Pi) shuts down by itself. It is the failsafe that
+works even when the RackScreen service is dead. Its thresholds come from
+`power.failsafe` and are written into `ups.conf` by `rackscreen nut-setup`
+(`ignorelb` plus `override.battery.charge.low` and
+`override.battery.runtime.low`), so NUT raises LB itself. Defaults: 10 %,
+180 s.
+
+Master switch `power.mode`:
+- `off`: nothing runs; the UPS still shows on the panels' normal `ups` role.
+- `dry`: everything runs except the actions. The panels show a "DRY RUN" pill,
+  and the log lists each workload that *would* be scaled and the FSD that
+  *would* be sent. Default after install.
+- `armed`: real. The web UI allows `armed` only while the setup check
+  (section 6) passes; if it later fails, the mode stays armed but the page
+  shows a red warning.
+
+## 4. Recommendations
+
+Measured numbers (stored in `power-log.jsonl`, newest wins; defaults until a
+measurement exists):
+- `app_stop`: duration of step 3, from the App stop test or a real run. Default
+  120 s.
+- `hosts_off`: FSD until every expected host stops answering ping, measured by
+  `power-final` (section 5). Default 90 s.
+- `ups_offdelay`: `ups.delay.shutdown` (now 20 s).
+- `discharge`: charge drop per minute at load W, from every real outage.
+
+Recommendations:
+- **Shutdown needs** = `app_stop + hosts_off + ups_offdelay + 30 s` (the 30 s
+  covers the Pi's own power-off).
+- **Runtime trigger** = shutdown needs × 1.5, rounded up to a whole minute, and
+  never below the failsafe runtime + 60 s.
+- **Full-battery runtime at the current load** = `battery.runtime /
+  (battery.charge / 100)`, labelled as an estimate. When at least one real
+  outage was logged, the measured discharge rate at a similar load (±20 %)
+  replaces it.
+- **Time-on-battery trigger** = min(10 min, half the full-battery runtime).
+  Short outages ride through; long ones shut down early and keep charge for a
+  second outage, which is also easier on the battery.
+- **Charge trigger** = the charge at which the estimated runtime equals the
+  runtime trigger, plus 10 points.
+- **Failsafe runtime** ≥ `hosts_off + 30 s + ups_offdelay`.
+
+Every setting shows: current value, recommended value, an "Apply
+recommendation" button, and one line saying where the number comes from.
+
+Warnings on the page (and as a small badge on the Power nav item):
+- "Shutdown needs ~N min, the UPS has only M min now" (red).
+- "Battery at N %, still charging" while `CHRG` and charge < 90 %.
+- "N/M hosts protected: <names> not connected."
+- "Failsafe runtime (N s) is shorter than host power-off time (M s)."
+- "ServiceAccount cannot <verb> <resource>" from the setup check.
+
+## 5. Final step on the Pi: `rackscreen power-final`
+
+`rackscreen nut-setup` sets the Pi's `upsmon.conf`:
+
+```
+SHUTDOWNCMD "/usr/local/bin/rackscreen power-final || /sbin/shutdown -h +0"
+```
+
+`power-final` runs as root from `upsmon`, not from the service, so it also
+works when the service is dead. It:
+1. reads the expected hosts from `/etc/rackscreen/config.yaml` (node InternalIPs
+   cached by the service in `/var/lib/rackscreen/power-hosts.json`, plus
+   `power.extra_hosts`);
+2. pings them every 2 s until none answers or `final_wait_secs` (default 180)
+   runs out;
+3. appends `hosts_off` to the power log;
+4. runs `systemctl poweroff`.
+
+If the hosts file is missing or broken it waits `final_wait_secs` and powers
+off anyway.
+
+## 6. Setup
+
+**`rackscreen nut-setup`** (root helper, sudoers entry added by `rackscreen
+install`, same pattern as `tailscale-setup`; started from the web UI behind the
+web password). Idempotent; backs up each file it changes to `<file>.rackscreen.bak`
+once. It writes:
+- `upsd.users`: user `rackscreen` (`actions = FSD`) and user `secondary`
+  (`upsmon secondary`), both with random passwords. Passwords are stored in
+  `/var/lib/rackscreen/nut.json` (0600, service user).
+- `upsmon.conf`: `SHUTDOWNCMD` above, `HOSTSYNC 15`, `FINALDELAY 5`.
+- `ups.conf`: `ignorelb`, the two `override.battery.*.low` values, `offdelay`
+  from `power.ups_offdelay_secs` (default 20).
+- Then reloads `upsd`, restarts the driver and `upsmon`.
+
+**Kubernetes access.** The current kubeconfig is read-only, so the Power page
+shows a manifest for the GitOps repo: namespace-less ClusterRole
+`rackscreen-power` + ServiceAccount `rackscreen-power` in `kube-system` + a
+token Secret. Rights: get/list/patch on `deployments`, `statefulsets`,
+`cronjobs`, `nodes`; get/patch/update on `deployments/scale` and
+`statefulsets/scale`; get/list on `pods`, `persistentvolumes`,
+`persistentvolumeclaims`, `volumes.longhorn.io`. The user pastes the token on
+the Power page; RackScreen builds its own client from the existing kubeconfig's
+server and CA plus that token, and stores the token in
+`/var/lib/rackscreen/power-token` (0600).
+
+**Setup checklist** on the Power page, each with a live check:
+1. NUT users present (`nut-setup` ran).
+2. Each expected host connected to `upsd` (`LIST CLIENT apc`; IPs mapped to
+   node names via the API and to `extra_hosts`). For a host that is missing,
+   a copy-paste snippet: Fedora (`dnf install nut-client`) or Debian
+   (`apt install nut-client`), the `upsmon.conf` lines with the secondary
+   password filled in, `nut.conf` `MODE=netclient`, enable `nut-monitor`.
+   TrueNAS: the UPS service fields to fill in.
+3. ServiceAccount works (a `SelfSubjectRulesReview` covers every verb above).
+4. The Pi's `SHUTDOWNCMD` is `power-final`.
+
+## 7. Panels
+
+When `OnBattery` or later, all four panels leave their roles and show the
+outage view, like a show takes over the rack. It overrides night mode but
+keeps night brightness. Panel order follows `shows.order`.
+
+1. **Runtime**: large minutes left, ring drains with runtime / full-battery
+   runtime.
+2. **Next trigger**: countdown and rule ("Shutdown in 4:12", pill "runtime").
+   After a trigger: "Shutting down".
+3. **Progress**: "Apps 14/22 stopped", "Volumes 3 left", then
+   "Hosts 5/8 off".
+4. **Load**: watts (`ups.load` × 900 W / 100), charge %, hosts protected
+   ("8/8").
+
+`dry` adds a "DRY RUN" pill on every panel. When mains returns: "Power back"
+for 10 s, then normal cycling. While restoring after a boot, panel 3 shows
+"Restoring apps N/M" on top of normal cycling (that panel only). The look of
+these four views is picked from browser mockups before the build, in the P2
+style (Outfit, no gradients, no icons above numbers).
+
+The normal `ups` role reads from the NUT client when `power.nut` is reachable
+and falls back to Prometheus otherwise.
+
+## 8. Web UI: Power page
+
+New top-level nav item "Power".
+- **Status card**: UPS status, charge, runtime, load W, input voltage, mode
+  (off/dry/armed), current state and step, connected hosts with last-seen.
+- **Setup checklist** (section 6).
+- **Triggers & failsafe**: each setting with value, recommendation and
+  "Apply recommendation".
+- **Stop order**: namespaces and workloads in first / middle / last groups
+  (auto-detected NAS writers pre-filled in first), keep list, per-workload
+  exclude. Shows the plan as it would run now.
+- **Actions** (all need the web password; the real ones also need typing
+  `shutdown`):
+  - *Dry run*: runs the flow in `dry` with a simulated outage; shows each step
+    and what it would touch.
+  - *App stop test*: real steps 3.1–3.5 then an immediate restore, no FSD;
+    measures `app_stop`.
+  - *Shut down now*: the real flow from step 3 on, e.g. before maintenance.
+  - *Cancel*: allowed before FSD; restores.
+  - *Restore again*: only when a restore failed or `restore.auto` is false.
+- **History**: one row per outage or test: start, end, min charge, measured
+  discharge, trigger, steps with durations, result.
+
+API (crate `web`, module `power.rs`): `GET /api/power`,
+`GET /api/power/history`, `GET /api/power/setup` (passwords only after auth),
+`POST /api/power/{dry-run,app-stop-test,shutdown-now,cancel,restore,nut-setup,token}`.
+Settings go through the existing config API. `VITE_MOCK` gets power data
+including one outage in progress.
+
+## 9. Config
+
+```yaml
+power:
+  mode: dry                      # off | dry | armed
+  nut: { host: 127.0.0.1, port: 3493, ups: apc }
+  triggers:
+    runtime_left: { enabled: true, secs: 360 }
+    on_battery:   { enabled: true, secs: 600 }
+    charge:       { enabled: false, pct: 50 }
+  failsafe: { charge_pct: 10, runtime_secs: 180 }
+  ups_offdelay_secs: 20
+  takeover_delay_secs: 5
+  app_stop_timeout_secs: 180
+  volume_detach_timeout_secs: 120
+  final_wait_secs: 180
+  keep_namespaces: [kube-system, longhorn-system, tailscale, kured, external-secrets, pihole]
+  order: { first: [], last: [] }  # "ns/*" or "ns/Kind/name"
+  exclude: []                     # "ns/Kind/name"
+  restore: { auto: true, timeout_secs: 900 }
+  extra_hosts:
+    - { name: truenas-scale, ip: 100.113.227.66 }
+```
+
+`argocd` is never in the scale plan: it is paused and resumed (section 2).
+`pihole` is kept by default because stopping it takes down DNS for the house
+during the outage. Validation: secs/pct ranges, `runtime_left.secs` ≥
+`failsafe.runtime_secs`, known namespace names only warn (a namespace may not
+exist yet).
+
+## 10. Code layout
+
+- `crates/sources/src/nut.rs`: NUT network protocol over tokio TCP: `LIST VAR`,
+  `LIST CLIENT`, `USERNAME`/`PASSWORD`, `FSD`. Poller every 2 s emitting the
+  existing `Event::Ups` plus a new `Event::NutClients`. Reconnects with
+  backoff.
+- `crates/core/src/power.rs`: state machine (inputs: UPS snapshot, clock,
+  config, step results; outputs: actions to run and view state) and the
+  recommendation math. No I/O.
+- `crates/sources/src/k8s_power.rs`: executor behind a trait (`pause_argocd`,
+  `cordon`, `suspend_cronjobs`, `scale_group`, `volumes_attached`,
+  `restore`), real kube implementation plus a fake for tests. Restore file
+  `/var/lib/rackscreen/power-restore.json`, log
+  `/var/lib/rackscreen/power-log.jsonl`.
+- `crates/app`: power task wiring state machine, NUT poller, executor and the
+  panel takeover.
+- `crates/ops/src/nut_setup.rs` and `power_final.rs`; `src/main.rs` gets the
+  `nut-setup` and `power-final` subcommands; `install.rs` adds `nut-setup` to
+  the sudoers drop-in.
+- `crates/render`: the four outage views; goldens.
+- `crates/web/src/power.rs` and `web/src/pages/power` (+ mock data).
+
+## 11. Testing
+
+- Unit (`core/power.rs`): trigger precedence, takeover debounce, cancel on
+  mains return before FSD, no cancel after FSD, each timeout leading to FSD,
+  `dry` emitting no actions, second outage during restore keeps the original
+  counts, recommendation math against hand-computed numbers.
+- NUT client against a scripted fake `upsd` (tokio listener): var parsing,
+  client list, auth, FSD, reconnect.
+- Executor flow with the fake: group order, NAS-writer detection from PV
+  fixtures, restore file round trip, partial restore failure.
+- `power-final` with a fake pinger: all-dark, timeout, missing hosts file.
+- Goldens for the four outage views (dry and armed).
+- On the Pi, with Silke watching, in this order:
+  1. `nut-setup`, secondaries on all 8 hosts, checklist green.
+  2. Dry run.
+  3. App stop test (measures `app_stop`, checks restore).
+  4. Full drill: `armed`, UPS unplugged from the wall, *Shut down now* (or
+     wait for a trigger). Check that every host powers off before the UPS cuts
+     output, that the UPS switches back on when plugged in, that everything
+     boots and that apps come back.
+  5. Same drill but plug mains back in during the UPS off-delay: some Back-UPS
+     models stay off in that case. If the BX1600MI does, document it and add
+     the fix (e.g. `shutdown.reboot` when mains is present) as a follow-up.
+  BIOS "power on after AC loss" must be on for the EliteDesks and the
+  TrueNAS box before step 4.
+
+## 12. Out of scope
+
+- Notifications (Home Assistant, ntfy): later, if wanted.
+- Tailscale on the k3s nodes: they use the Pi's LAN address.
+- Shutting down machines that are not NUT secondaries (no SSH path).
+- Battery health or replacement prediction.
