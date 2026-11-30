@@ -196,11 +196,16 @@ struct Ctl {
     /// Bumped whenever `cluster` is thrown away: a refresh read with an
     /// older client is ignored.
     generation: u64,
+    /// The generation the running refresh reads with.
+    refresh_generation: u64,
     k8s_error: Option<String>,
     service_account: Option<Vec<(String, bool)>>,
     nodes: Vec<NodeInfo>,
     /// `nodes` came from the cluster since this process started.
     nodes_known: bool,
+    /// `extra_hosts` replaced since the nodes were last known: their entries
+    /// in the hosts file are extras, not nodes.
+    old_extras: Vec<PowerHostCfg>,
     /// The last failed write of the hosts file, to warn once.
     hosts_error: Option<String>,
     plan: Option<[Vec<String>; 3]>,
@@ -235,10 +240,12 @@ impl Ctl {
             clients_tx,
             cluster: None,
             generation: 0,
+            refresh_generation: 0,
             k8s_error: None,
             service_account: None,
             nodes: Vec::new(),
             nodes_known: false,
+            old_extras: Vec::new(),
             hosts_error: None,
             plan: None,
             progress_tx,
@@ -295,6 +302,10 @@ impl Ctl {
         }
         if init.power.nut != self.init.power.nut {
             self.nut = None;
+        }
+        if init.power.extra_hosts != self.init.power.extra_hosts {
+            self.old_extras
+                .extend(self.init.power.extra_hosts.iter().cloned());
         }
         self.machine.set_settings(init.power.settings());
         self.init = init;
@@ -363,21 +374,41 @@ impl Ctl {
     /// `power-final` (root, at the very end of a shutdown) waits for these.
     fn write_hosts_file(&mut self) {
         let on_disk = HostsFile::load(&self.dir).ok().flatten();
-        // Without a node list (no token, just started, API not answering) a
-        // file from an earlier run knows more than we do: a file without the
-        // nodes would let power-final cut the power without waiting for them.
-        if !self.nodes_known && on_disk.is_some() {
-            return;
-        }
-        let f = HostsFile {
-            hosts: self
-                .hosts()
+        let hosts = if self.nodes_known {
+            self.hosts()
                 .into_iter()
                 .map(|h| Host {
                     name: h.name,
                     ip: h.ip,
                 })
-                .collect(),
+                .collect()
+        } else {
+            // Without a node list (no token, just started, API not answering)
+            // a file without the nodes would let power-final cut the power
+            // without waiting for them; with no file it waits the full time.
+            // So keep the nodes of a file from an earlier run, else write none.
+            let Some(f) = &on_disk else { return };
+            let extras = &self.init.power.extra_hosts;
+            let is_extra = |h: &Host| {
+                extras
+                    .iter()
+                    .chain(&self.old_extras)
+                    .any(|e| e.name == h.name && e.ip == h.ip)
+            };
+            let nodes: Vec<Host> = f.hosts.iter().filter(|h| !is_extra(h)).cloned().collect();
+            if nodes.is_empty() {
+                return;
+            }
+            nodes
+                .into_iter()
+                .chain(extras.iter().map(|e| Host {
+                    name: e.name.clone(),
+                    ip: e.ip.clone(),
+                }))
+                .collect()
+        };
+        let f = HostsFile {
+            hosts,
             final_wait_secs: self.init.power.final_wait_secs,
         };
         if on_disk.as_ref() == Some(&f) {
@@ -397,9 +428,14 @@ impl Ctl {
     /// Starts the 60 s cluster read as a task: a slow API server must not
     /// hold up the UPS polls and the machine's ticks.
     async fn start_refresh(&mut self, task: &mut Option<JoinHandle<Refreshed>>) {
-        if task.is_some() {
-            // the last one is still reading; its timeouts bound it
-            return;
+        if let Some(old) = task.take() {
+            if self.refresh_generation == self.generation {
+                // still reading with the current client; its timeouts bound it
+                *task = Some(old);
+                return;
+            }
+            // read with a client since thrown away: its result would be dropped
+            old.abort();
         }
         let Ok(c) = self.cluster().await else {
             self.write_hosts_file();
@@ -407,6 +443,7 @@ impl Ctl {
         };
         let rules = self.init.power.rules();
         let generation = self.generation;
+        self.refresh_generation = generation;
         *task = Some(tokio::spawn(async move {
             let cluster = match tokio::time::timeout(CLUSTER_TIMEOUT, c.snapshot()).await {
                 Ok(Ok(snap)) => Ok((snap.nodes.clone(), plan(&snap, &rules).preview())),
@@ -441,6 +478,7 @@ impl Ctl {
             Ok((nodes, plan)) => {
                 self.nodes = nodes;
                 self.nodes_known = true;
+                self.old_extras.clear();
                 self.plan = Some(plan);
             }
             Err(e) => error = Some(e),
@@ -1302,6 +1340,267 @@ mod tests {
         assert!(s.hosts.iter().all(|h| !h.node), "{:?}", s.hosts);
         c.write_hosts_file();
         assert_eq!(HostsFile::load(dir.path()).unwrap(), Some(written));
+    }
+
+    fn host(name: &str, ip: &str) -> Host {
+        Host {
+            name: name.into(),
+            ip: ip.into(),
+        }
+    }
+
+    fn extra(name: &str, ip: &str) -> PowerHostCfg {
+        PowerHostCfg {
+            name: name.into(),
+            ip: ip.into(),
+        }
+    }
+
+    fn ctl_with_extras(dir: &std::path::Path, extras: Vec<PowerHostCfg>) -> Ctl {
+        let mut i = init(1, rackscreen_core::power::Mode::Armed);
+        i.power.extra_hosts = extras;
+        Ctl::new(dir.to_path_buf(), i)
+    }
+
+    fn one_node() -> Refreshed {
+        Refreshed {
+            generation: 0,
+            cluster: Ok((
+                vec![NodeInfo {
+                    name: "b".into(),
+                    ip: "192.168.0.98".into(),
+                    ready: true,
+                    unschedulable: false,
+                }],
+                Default::default(),
+            )),
+            checks: Ok(Vec::new()),
+        }
+    }
+
+    #[tokio::test]
+    async fn no_hosts_file_is_made_while_the_nodes_are_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = ctl_with_extras(dir.path(), vec![extra("nas", "100.0.0.1")]);
+        // no token
+        c.write_hosts_file();
+        assert_eq!(HostsFile::load(dir.path()).unwrap(), None);
+        // a token, but the first read failed
+        std::fs::write(dir.path().join(TOKEN_FILE), "tok\n").unwrap();
+        c.reload();
+        c.refreshed(Refreshed {
+            generation: c.generation,
+            cluster: Err("connection refused".into()),
+            checks: Err("permission check: connection refused".into()),
+        });
+        assert_eq!(HostsFile::load(dir.path()).unwrap(), None);
+        // no cluster at all (the kubeconfig cannot be read)
+        let mut task = None;
+        c.start_refresh(&mut task).await;
+        assert!(task.is_none());
+        assert_eq!(HostsFile::load(dir.path()).unwrap(), None);
+        // and at FSD
+        let mut step: Step = None;
+        c.execute(0.0, Action::Fsd { dry: false }, &mut step).await;
+        assert_eq!(HostsFile::load(dir.path()).unwrap(), None);
+    }
+
+    #[test]
+    fn unknown_nodes_keep_the_disk_nodes_and_take_the_new_extras_and_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        HostsFile {
+            hosts: vec![
+                host("a", "192.168.0.1"),
+                host("b", "192.168.0.2"),
+                host("nas", "100.0.0.1"),
+            ],
+            final_wait_secs: 180,
+        }
+        .save(dir.path())
+        .unwrap();
+        let mut c = ctl_with_extras(dir.path(), vec![extra("nas", "100.0.0.1")]);
+        assert!(!c.nodes_known);
+        let mut i = c.init.clone();
+        i.power.extra_hosts = vec![extra("nas", "100.0.0.2"), extra("pve", "100.0.0.3")];
+        i.power.final_wait_secs = 300;
+        c.set_init(i);
+        c.write_hosts_file();
+        let want = HostsFile {
+            hosts: vec![
+                host("a", "192.168.0.1"),
+                host("b", "192.168.0.2"),
+                host("nas", "100.0.0.2"),
+                host("pve", "100.0.0.3"),
+            ],
+            final_wait_secs: 300,
+        };
+        assert_eq!(HostsFile::load(dir.path()).unwrap(), Some(want.clone()));
+        // a second change drops the extras of the first one, never a node
+        let mut i = c.init.clone();
+        i.power.extra_hosts = Vec::new();
+        c.set_init(i);
+        c.write_hosts_file();
+        assert_eq!(
+            HostsFile::load(dir.path()).unwrap().unwrap().hosts,
+            vec![host("a", "192.168.0.1"), host("b", "192.168.0.2")]
+        );
+    }
+
+    #[test]
+    fn a_file_without_known_nodes_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let only_extras = HostsFile {
+            hosts: vec![host("nas", "100.0.0.1")],
+            final_wait_secs: 180,
+        };
+        only_extras.save(dir.path()).unwrap();
+        let mut c = ctl_with_extras(dir.path(), vec![extra("nas", "100.0.0.1")]);
+        c.init.power.final_wait_secs = 300;
+        c.write_hosts_file();
+        assert_eq!(HostsFile::load(dir.path()).unwrap(), Some(only_extras));
+    }
+
+    /// A server that accepts connections and never answers.
+    async fn silent_listener() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((s, _)) = listener.accept().await {
+                held.push(s);
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn a_new_client_restarts_a_running_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let port = silent_listener().await;
+        let kubeconfig = dir.path().join("kubeconfig");
+        std::fs::write(
+            &kubeconfig,
+            format!(
+                "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: http://127.0.0.1:{port}\ncontexts:\n- name: c\n  context:\n    cluster: c\n    user: u\ncurrent-context: c\nusers:\n- name: u\n  user: {{}}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join(TOKEN_FILE), "tok\n").unwrap();
+        let mut i = init(1, rackscreen_core::power::Mode::Armed);
+        i.kubeconfig = kubeconfig;
+        let mut c = Ctl::new(dir.path().to_path_buf(), i);
+        let mut task = None;
+        c.start_refresh(&mut task).await;
+        let first = task.as_ref().expect("a refresh runs").abort_handle();
+        // same client: the running read is kept
+        c.start_refresh(&mut task).await;
+        tokio::task::yield_now().await;
+        assert!(!first.is_finished());
+        // a new token: the running read is stale, a new one starts now
+        c.command(1.0, Command::Reload);
+        c.start_refresh(&mut task).await;
+        let second = task.as_ref().expect("a new refresh runs").abort_handle();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !first.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the stale refresh is aborted");
+        assert!(!second.is_finished());
+        second.abort();
+    }
+
+    #[tokio::test]
+    async fn no_app_stop_is_logged_after_an_aborted_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = ctl(dir.path());
+        c.machine.step(0.0, Input::Manual(Manual::ShutdownNow));
+        c.stop_started = Some(0.0);
+        c.timed_out = false;
+        let mut step: Step = None;
+        c.execute(180.0, Action::AbortStep, &mut step).await;
+        c.step_finished(200.0, Ok(()));
+        c.step_finished(210.0, Ok(()));
+        assert!(!c.log.iter().any(|e| e.kind == "app_stop"), "{:?}", c.log);
+        assert_eq!(measured(&c.log).app_stop_secs, None);
+    }
+
+    fn reading(on_battery: bool, charge: f32) -> UpsReading {
+        UpsReading {
+            on_battery,
+            charge_pct: Some(charge),
+            runtime_secs: Some(1500),
+            load_pct: 10.0,
+            nominal_w: 900.0,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_real_fsd_writes_the_hosts_file_and_logs_the_discharge() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(TOKEN_FILE), "tok\n").unwrap();
+        let mut c = ctl_with_extras(dir.path(), vec![extra("nas", "100.0.0.1")]);
+        c.refreshed(Refreshed {
+            generation: c.generation,
+            ..one_node()
+        });
+        std::fs::remove_file(dir.path().join(crate::power_files::HOSTS_FILE)).unwrap();
+        c.track_outage(0.0, &reading(true, 80.0));
+        c.machine.step(0.0, Input::Ups(reading(true, 80.0)));
+        c.track_outage(300.0, &reading(true, 60.0));
+        c.machine.step(300.0, Input::Ups(reading(true, 60.0)));
+        let mut step: Step = None;
+        c.execute(300.0, Action::Fsd { dry: false }, &mut step)
+            .await;
+        assert_eq!(
+            HostsFile::load(dir.path()).unwrap().unwrap().hosts,
+            vec![host("b", "192.168.0.98"), host("nas", "100.0.0.1")]
+        );
+        let d = c
+            .log
+            .iter()
+            .find(|e| e.kind == "discharge")
+            .and_then(|e| e.discharge)
+            .expect("a discharge entry");
+        assert_eq!(d.pct_per_min, 4.0);
+        assert_eq!(d.load_w, 90.0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fsd_to_a_silent_upsd_gives_up_within_the_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(NUT_FILE),
+            r#"{"rackscreen_password":"pw","secondary_password":"x"}"#,
+        )
+        .unwrap();
+        let port = silent_listener().await;
+        let mut c = Ctl::new(
+            dir.path().to_path_buf(),
+            init(port, rackscreen_core::power::Mode::Armed),
+        );
+        let real = Instant::now();
+        let t0 = tokio::time::Instant::now();
+        c.send_fsd().await;
+        let bound = NUT_TIMEOUT * FSD_TRIES + Duration::from_secs((FSD_TRIES - 1) as u64);
+        assert!(
+            t0.elapsed() <= bound + Duration::from_millis(100),
+            "{:?}",
+            t0.elapsed()
+        );
+        assert!(
+            real.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            real.elapsed()
+        );
+        let last = c.log.last().unwrap();
+        assert!(
+            last.text.starts_with("FSD failed (attempt 3:"),
+            "{}",
+            last.text
+        );
     }
 
     #[test]

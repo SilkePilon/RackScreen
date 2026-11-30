@@ -25,7 +25,7 @@ nix = { version = "0.31", features = ["user"] }
 [dev-dependencies]
 gif = "0.14"
 tempfile = "3"
-tokio = { workspace = true, features = ["net", "io-util"] }
+tokio = { workspace = true, features = ["net", "io-util", "test-util"] }
 
 [features]
 default = []
