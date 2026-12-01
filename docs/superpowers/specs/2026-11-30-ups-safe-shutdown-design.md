@@ -53,7 +53,9 @@ States (pure state machine in `core/power.rs`):
    (default 5): state `OnBattery`, all four panels switch to the outage view
    (section 7). Shorter flickers are ignored and only logged.
 2. **Trigger.** The first enabled trigger that hits wins (section 3). The
-   reason is recorded.
+   reason is recorded. Triggers are only checked once the UPS has been on
+   battery for `takeover_delay_secs`, so a flicker never starts a run, even
+   with a part-charged battery.
 3. **Stop apps** (`StoppingApps`), each step logged with its duration:
    1. Pause ArgoCD: save the replica count of the
       `argocd-application-controller` StatefulSet and scale it to 0, so
@@ -81,10 +83,22 @@ States (pure state machine in `core/power.rs`):
    machines to go dark, then powers the Pi off. The `nutshutdown` hook tells
    the UPS to cut its output after the off-delay and to switch back on when
    mains returns.
+   If the FSD does not reach `upsd` (three tries, e.g. a wrong password or no
+   `nut.json`), nothing powers off. While on battery it is sent again every
+   30 s (NUT's low-battery failsafe still works meanwhile); when mains is
+   back, or when it failed on mains (a manual *Shut down now*), the run ends
+   in `RestoreFailed` ("FSD failed: …") and the apps are restored right away
+   (with `restore.auto`) or with *Restore again*.
 5. **Mains returns before FSD** (`OL` again while in `Triggered`,
    `StoppingApps` or `WaitingVolumes`): the run is `Cancelled` and a restore
    starts right away. After FSD there is no cancel; the UPS power-cycle brings
    everything back.
+   **Leaving `armed` before FSD** (mode set to `dry` or `off`) does the same
+   for an automatic run: it is cancelled and the apps are restored. A manual
+   *Shut down now* goes on, and after FSD nothing stops it.
+   **Cancel** (web UI) also restores, but on battery a trigger that still
+   holds starts the shutdown again at once; to stop an automatic shutdown,
+   leave `armed`.
 6. **Restore** (`Restoring`), after a cancel or on the first start after a
    boot with a pending restore file: wait until every node is `Ready` and the
    NAS is logged in to `upsd` (or `restore.timeout_secs`, default 900, runs
@@ -92,7 +106,9 @@ States (pure state machine in `core/power.rs`):
    the saved counts, un-suspend CronJobs, uncordon nodes, scale the ArgoCD
    controller back. The restore file is deleted only when every step
    succeeded; a failed step stays listed in the web UI with a "Restore again"
-   button. `restore.auto: false` waits for that button instead.
+   button, panel 3 shows "Restore failed", and with `restore.auto` (and the
+   restore file still on disk) the restore is tried again every 5 minutes.
+   `restore.auto: false` waits for that button instead.
 
 A second outage during a restore starts a new run from the current state; the
 restore file keeps the original counts (it is never overwritten with zeros).
@@ -116,8 +132,10 @@ works even when the RackScreen service is dead. Its thresholds come from
 180 s.
 
 Master switch `power.mode`:
-- `off`: nothing runs; the UPS still shows on the panels' normal `ups` role.
-- `dry`: everything runs except the actions. The panels show a "DRY RUN" pill,
+- `off`: nothing runs (the App stop test is refused too); the UPS still shows
+  on the panels' normal `ups` role.
+- `dry` (shown as "Dry run"): everything runs except the actions. The panels
+  show a "DRY ·" pill prefix,
   and the log lists each workload that *would* be scaled and the FSD that
   *would* be sent. Default after install.
 - `armed`: real. The web UI allows `armed` only while the setup check
@@ -136,8 +154,9 @@ measurement exists):
 - `discharge`: charge drop per minute at load W, from every real outage.
 
 Recommendations:
-- **Shutdown needs** = `app_stop + hosts_off + ups_offdelay + 30 s` (the 30 s
-  covers the Pi's own power-off).
+- **Shutdown needs** = `app_stop + hosts_off + HOSTSYNC (15 s) + FINALDELAY
+  (5 s) + ups_offdelay + 30 s` (the 30 s covers the Pi's own power-off;
+  HOSTSYNC and FINALDELAY are upsmon's waits before `SHUTDOWNCMD`).
 - **Runtime trigger** = shutdown needs × 1.5, rounded up to a whole minute, and
   never below the failsafe runtime + 60 s.
 - **Full-battery runtime at the current load** = `battery.runtime /
@@ -149,7 +168,8 @@ Recommendations:
   second outage, which is also easier on the battery.
 - **Charge trigger** = the charge at which the estimated runtime equals the
   runtime trigger, plus 10 points.
-- **Failsafe runtime** ≥ `hosts_off + 30 s + ups_offdelay`.
+- **Failsafe runtime** ≥ `hosts_off + HOSTSYNC + FINALDELAY + 30 s +
+  ups_offdelay`.
 
 Every setting shows: current value, recommended value, an "Apply
 recommendation" button, and one line saying where the number comes from.
@@ -160,6 +180,11 @@ no badge slot); the ServiceAccount one shows in the setup checklist:
 - "Battery at N %, still charging" while `CHRG` and charge < 90 %.
 - "N/M hosts protected: <names> not connected."
 - "Failsafe runtime (N s) is shorter than host power-off time (M s)."
+- When `final_wait_secs + HOSTSYNC + FINALDELAY + 30 s + ups_offdelay`
+  exceeds `failsafe.runtime_secs` (true for the defaults: 250 s against
+  180 s): on the failsafe path the Pi may wait longer than the battery lasts;
+  `power-final` then stops waiting early (section 5), so a slow machine may
+  lose power. A warning, not an error.
 - "ServiceAccount cannot <verb> <resource>" from the setup check.
 
 ## 5. Final step on the Pi: `rackscreen power-final`
@@ -172,30 +197,47 @@ SHUTDOWNCMD "/usr/local/bin/rackscreen power-final || /sbin/shutdown -h +0"
 
 `power-final` runs as root from `upsmon`, not from the service, so it also
 works when the service is dead. It:
-1. reads the expected hosts from `/etc/rackscreen/config.yaml` (node InternalIPs
-   cached by the service in `/var/lib/rackscreen/power-hosts.json`, plus
-   `power.extra_hosts`);
-2. pings them every 2 s until none answers or `final_wait_secs` (default 180)
-   runs out;
-3. appends `hosts_off` to the power log;
+1. reads only `/var/lib/rackscreen/power-hosts.json`, written by the service:
+   the node InternalIPs and `power.extra_hosts` (only entries that parse as
+   IP addresses; the others are dropped and logged), `final_wait_secs` (held
+   to 30..=900 whatever the file says), the `upsc` target
+   (`ups@host:port`) and `power.ups_offdelay_secs`. It never reads
+   `config.yaml`;
+2. every 2 s reads the battery with `upsc` and pings the hosts (`ping -c 1
+   -W 1 -- <ip>`) until none answers or `final_wait_secs` (default 180) runs
+   out. It never waits past the battery: it stops at once when the UPS
+   reports no more runtime than the Pi's halt (30 s) + the off-delay (the
+   larger of the file's and `ups.delay.shutdown`) + 20 s margin (70 s by
+   default), when the UPS answers without a runtime while `LB` or `FSD` is
+   set, or when `upsd` does not answer twice in a row;
+3. appends `hosts_off` to the power log (only when every host went dark; a
+   timeout or an early stop is a note);
 4. runs `systemctl poweroff`.
 
-If the hosts file is missing or broken it waits `final_wait_secs` and powers
-off anyway.
+If the hosts file is missing or broken it waits `final_wait_secs` (watching
+the battery the same way) and powers off anyway.
 
 ## 6. Setup
 
 **`rackscreen nut-setup`** (root helper, sudoers entry added by `rackscreen
-install`, same pattern as `tailscale-setup`; started from the web UI behind the
-web password). Idempotent; backs up each file it changes to `<file>.rackscreen.bak`
-once. It writes:
+install`, same pattern as `tailscale-setup`; started from the web UI, which
+refuses it without a web password). Idempotent; backs up each file it changes
+to `<file>.rackscreen.bak` once. It holds an flock on
+`/run/rackscreen-nut-setup.lock` (a second run fails at once), refuses
+symlinked NUT files before changing anything, and replaces each file through
+a synced temp file with the old owner and mode, renamed over it. It writes:
 - `upsd.users`: user `rackscreen` (`actions = FSD`) and user `secondary`
   (`upsmon secondary`), both with random passwords. Passwords are stored in
   `/var/lib/rackscreen/nut.json` (0600, service user).
 - `upsmon.conf`: `SHUTDOWNCMD` above, `HOSTSYNC 15`, `FINALDELAY 5`.
 - `ups.conf`: `ignorelb`, the two `override.battery.*.low` values, `offdelay`
   from `power.ups_offdelay_secs` (default 20).
-- Then reloads `upsd`, restarts the driver and `upsmon`.
+- Then restarts the driver, `upsd` and `upsmon`, always (an earlier run may
+  have written the files and failed to restart).
+- Only after that restart succeeded: `/var/lib/rackscreen/nut-setup.ok` (0600,
+  service user) with the applied UPS name, failsafe values, off-delay and the
+  live `SHUTDOWNCMD` read back from `upsmon.conf`. A run removes the old one
+  first, so a failed run leaves none.
 
 **Kubernetes access.** The current kubeconfig is read-only, so the Power page
 shows a manifest for the GitOps repo: namespace-less ClusterRole
@@ -209,7 +251,10 @@ server and CA plus that token, and stores the token in
 `/var/lib/rackscreen/power-token` (0600).
 
 **Setup checklist** on the Power page, each with a live check:
-1. NUT users present (`nut-setup` ran).
+1. NUT set up: `nut.json` and the `nut-setup.ok` stamp exist. Shows the
+   applied values and flags drift when `power.failsafe` or
+   `power.ups_offdelay_secs` (or the UPS name) differ from the stamp ("run
+   nut-setup again").
 2. Each expected host connected to `upsd` (`LIST CLIENT apc`; IPs mapped to
    node names via the API and to `extra_hosts`). For a host that is missing,
    a copy-paste snippet: Fedora (`dnf install nut-client`) or Debian
@@ -217,7 +262,9 @@ server and CA plus that token, and stores the token in
    password filled in, `nut.conf` `MODE=netclient`, enable `nut-monitor`.
    TrueNAS: the UPS service fields to fill in.
 3. ServiceAccount works (a `SelfSubjectRulesReview` covers every verb above).
-4. The Pi's `SHUTDOWNCMD` is `power-final`.
+4. The Pi's `SHUTDOWNCMD` is `power-final` (from the stamp).
+
+Arming needs every item done and no drift.
 
 ## 7. Panels
 
@@ -234,9 +281,11 @@ keeps night brightness. Panel order follows `shows.order`.
 4. **Load**: watts (`ups.load` × 900 W / 100), charge %, hosts protected
    ("8/8").
 
-`dry` adds a "DRY RUN" pill on every panel. When mains returns: "Power back"
-for 10 s, then normal cycling. While restoring after a boot, panel 3 shows
-"Restoring apps N/M" on top of normal cycling (that panel only). The look of
+`dry` adds a "DRY ·" prefix to the pill on every panel. When mains returns:
+"Power back" for 10 s, then normal cycling. While restoring after a boot,
+panel 3 shows "Restoring apps N/M" on top of normal cycling (that panel
+only); after a failed restore it shows the apps put back so far with a red
+"Restore failed" pill until a restore succeeds. The look of
 these four views is picked from browser mockups before the build, in the P2
 style (Outfit, no gradients, no icons above numbers).
 
@@ -254,24 +303,28 @@ New top-level nav item "Power".
 - **Stop order**: namespaces and workloads in first / middle / last groups
   (auto-detected NAS writers pre-filled in first), keep list, per-workload
   exclude. Shows the plan as it would run now.
-- **Actions** (all need the web password; the real ones also need typing
-  `shutdown`):
+- **Actions** (all but Cancel need a web password to be set: without one the
+  API answers 403 "Set a web password first", the page says so and disables
+  them; the real ones also need typing `shutdown`):
   - *Dry run*: runs the flow in `dry` with a simulated outage; shows each step
     and what it would touch.
   - *App stop test*: real steps 3.1–3.5 then an immediate restore, no FSD;
-    measures `app_stop`.
+    measures `app_stop`. Refused in mode `off`.
   - *Shut down now*: the real flow from step 3 on, e.g. before maintenance.
-  - *Cancel*: allowed before FSD; restores.
+  - *Cancel*: allowed before FSD, even without a web password; restores (and
+    re-fires while a trigger holds, see section 2).
   - *Restore again*: only when a restore failed or `restore.auto` is false.
 - **History**: the power log as a list of events (outage start and end,
   trigger, FSD, restore, measurements), newest first, not one row per outage.
 
 API (crate `web`, module `power.rs`): `GET /api/power`,
-`GET /api/power/history`, `GET /api/power/setup` (passwords only after auth),
+`GET /api/power/history`, `GET /api/power/setup` (the secondary password and
+the snippets that carry it only while a web password is set),
 `POST /api/power/action` (`{ action: "dry-run" | "app-stop-test" |
 "shutdown-now" | "cancel" | "restore", confirm }`), `POST /api/power/nut-setup`,
-`POST /api/power/token`.
-Settings go through the existing config API. `VITE_MOCK` gets power data
+`POST /api/power/token` (token and nut-setup also need a web password).
+Settings go through the existing config API, which refuses a save that
+would set `power.mode: armed` without a web password. `VITE_MOCK` gets power data
 including one outage in progress.
 
 ## 9. Config
@@ -340,7 +393,9 @@ exist yet).
   client list, auth, FSD, reconnect.
 - Executor flow with the fake: group order, NAS-writer detection from PV
   fixtures, restore file round trip, partial restore failure.
-- `power-final` with a fake pinger: all-dark, timeout, missing hosts file.
+- `power-final` with a fake pinger and a fake battery: all-dark, timeout,
+  missing hosts file, a draining battery, a silent `upsd`, bad host entries,
+  the final-wait bounds.
 - Goldens for the four outage views (dry and armed).
 - On the Pi, with Silke watching, in this order:
   1. `nut-setup`, secondaries on all 8 hosts, checklist green.
@@ -354,7 +409,9 @@ exist yet).
      models stay off in that case. If the BX1600MI does, document it and add
      the fix (e.g. `shutdown.reboot` when mains is present) as a follow-up.
   BIOS "power on after AC loss" must be on for the EliteDesks and the
-  TrueNAS box before step 4.
+  TrueNAS box before step 4. The plan's Task 12 adds drills for a flicker
+  under 5 s with a low battery, a refused FSD, and the failsafe path with the
+  service stopped (time LB → HOSTSYNC → power-final → Pi halt).
 
 ## 12. Out of scope
 

@@ -7089,15 +7089,21 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 These steps change real machines. Ask Silke before each one; do not push or tag without being asked.
 
 1. Release: push `main`, tag `v0.22.0`, wait for the release workflow (see memory `deploy-via-release`). On the Pi: `sudo rackscreen update`, then `sudo rackscreen install` once.
-2. Power page → Run nut-setup. Check on the Pi: `sudo grep -A2 '\[rackscreen\]' /etc/nut/upsd.users`, `grep SHUTDOWNCMD /etc/nut/upsmon.conf`, `upsc apc@localhost | grep -E 'battery.(charge|runtime).low|delay'`.
-3. Silke installs `nut-client` on the 7 nodes with the snippets and enables the TrueNAS UPS service; the checklist shows 8/8 connected (`upsc -c apc@localhost` lists the clients).
+2. Set a web password (System → Web access) if there is none: the power controls refuse every change without one. Power page → Run nut-setup. Check on the Pi: `sudo grep -A2 '\[rackscreen\]' /etc/nut/upsd.users`, `grep SHUTDOWNCMD /etc/nut/upsmon.conf`, `upsc apc@localhost | grep -E 'battery.(charge|runtime).low|delay'`, `sudo cat /var/lib/rackscreen/nut-setup.ok` (the applied values; the checklist shows NUT and "powers off through power-final" done).
+3. Silke installs `nut-client` on the 7 nodes with the snippets and enables the TrueNAS UPS service; the checklist shows 8/8 connected (`upsc -c apc@localhost` lists the clients). While at it:
+   - enable kubelet graceful node shutdown on the k3s nodes (`shutdownGracePeriod` / `shutdownGracePeriodCriticalPods` in the kubelet config), so pods stop cleanly when upsmon powers a node off;
+   - check that the EliteDesks do not answer ping while powered off (Intel AMT can answer for a switched-off machine, and power-final would then wait the full `final_wait_secs` for them);
+   - check that the NAS answers ping reliably on its tailnet IP from the Pi during an outage (Tailscale up on both ends while the network gear runs on the UPS), else power-final cannot see it go dark.
 4. Commit the ServiceAccount manifest to the GitOps repo, let ArgoCD sync, paste the token; checklist shows every permission allowed and the stop-order preview lists the expected apps (arr-stack first).
-5. Dry run from the Power page: panels take over with `DRY RUN`, the history lists every workload it would stop, nothing in the cluster changes (`kubectl get deploy -A` unchanged).
+5. Dry run from the Power page: panels take over with `DRY ·`, the history lists every workload it would stop, nothing in the cluster changes (`kubectl get deploy -A` unchanged).
 6. App stop test: apps go to 0 and come back; ArgoCD resumes; the history logs `app_stop` seconds; the recommendations update.
 7. BIOS: "power on after AC loss" on for the three EliteDesks and the TrueNAS box.
-8. Full drill (Silke present): mode `armed`, unplug the UPS from the wall. Expect: takeover after 5 s; at the trigger, apps stop, FSD, nodes and NAS power off, the Pi waits for them (`power-final`), powers off, and the UPS cuts output ~20 s later. Plug back in: the UPS switches on, everything boots, apps come back. Check the history for `hosts_off` seconds.
-9. Repeat the drill but plug mains back in during the UPS off-delay. If the BX1600MI stays off, note it in the spec as a known limitation and plan the follow-up (`shutdown.reboot` when mains is present).
-10. Leave mode as Silke chooses (armed after a good drill).
+8. Flicker under 5 s with a low battery does nothing: mode `armed`, with the battery below the runtime trigger (or the trigger raised above the current runtime for the test), unplug the UPS from the wall for 2–3 s and plug it back. Expect: "on battery" and "mains back" in the history, no trigger, no app stopped.
+9. FSD refused leaves a recoverable state: temporarily change the `rackscreen` password in `/etc/nut/upsd.users` (or remove its `actions = FSD`) and restart `nut-server`; mode `armed`, Shut down now on mains. Expect: apps stop, the FSD fails (history: "FSD failed"), the state ends in "Restore failed: FSD failed: …" and the apps come back on their own (or with Restore again). Nothing powers off. Run nut-setup again afterwards to put the password back.
+10. Full drill (Silke present): mode `armed`, unplug the UPS from the wall. Expect: takeover after 5 s; at the trigger, apps stop, FSD, nodes and NAS power off, the Pi waits for them (`power-final`), powers off, and the UPS cuts output ~20 s later. Plug back in: the UPS switches on, everything boots, apps come back. Check the history for `hosts_off` seconds.
+11. Repeat the drill but plug mains back in during the UPS off-delay. If the BX1600MI stays off, note it in the spec as a known limitation and plan the follow-up (`shutdown.reboot` when mains is present).
+12. Failsafe path: stop the RackScreen service (`sudo systemctl stop rackscreen`), unplug the UPS and let the battery run down to the failsafe (NUT raises LB at `failsafe.runtime_secs`). Time LB → HOSTSYNC → power-final → Pi halt (upsmon's syslog, the power log's `hosts_off` or battery note, and a stopwatch), and check that the Pi is off well before the battery is empty. Plug back in; start the service; the apps were never stopped, so nothing needs restoring.
+13. Leave mode as Silke chooses (armed after a good drill).
 
 ---
 ## Spec coverage
