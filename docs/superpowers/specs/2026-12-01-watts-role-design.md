@@ -97,8 +97,10 @@ roles use them).
 ## 5. Wiring
 
 - `Role::Watts` in `crates/core/src/theme.rs`: name `watts`, title `WATTS`,
-  icon `ms-bolt`, in the Hardware group next to `mains`, counted with the
-  cluster-independent roles like `ups` (no `is_cluster`).
+  icon `ms-bolt`, listed with `mains` in the web gallery, appended last in
+  `Role::ALL`. Not a cluster role (`is_cluster` false, unlike `ups` and
+  `mains`): upsd feeds it without the cluster, so it never shows the
+  "connecting" screen.
 - No-data rule in `scene_model.rs`: needs live watts.
 - Role builder `watts()` in `crates/core/src/p2/roles/rack.rs` next to `mains`.
 - Fake source: demo history and live watts, also on the `u` UPS toggle.
