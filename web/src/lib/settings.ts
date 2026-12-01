@@ -541,7 +541,8 @@ export const SETTINGS: Record<string, SettingMeta> = {
 
   "power.mode": {
     title: "Mode",
-    description: "Off does nothing; Dry runs every step without acting; Armed shuts down for real.",
+    description:
+      "Off does nothing; Dry runs every step without acting; Armed shuts down for real. Leaving Armed before FSD stops an automatic shutdown and puts the apps back.",
     page: P,
     section: "Triggers",
     def: "dry",

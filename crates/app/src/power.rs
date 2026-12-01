@@ -296,7 +296,7 @@ impl Ctl {
         }
     }
 
-    fn set_init(&mut self, init: PowerInit) {
+    fn set_init(&mut self, now: f64, init: PowerInit) -> Vec<Action> {
         if init.kubeconfig != self.init.kubeconfig {
             self.drop_cluster();
         }
@@ -307,8 +307,13 @@ impl Ctl {
             self.old_extras
                 .extend(self.init.power.extra_hosts.iter().cloned());
         }
-        self.machine.set_settings(init.power.settings());
+        let actions = self.machine.set_settings(now, init.power.settings());
+        if actions.contains(&Action::Restore) {
+            // leaving armed is a choice made on the web UI, like Cancel
+            self.restore_pressed = true;
+        }
         self.init = init;
+        actions
     }
 
     fn note(&mut self, kind: &str, text: String, secs: Option<u32>, d: Option<Discharge>) {
@@ -883,10 +888,9 @@ async fn run(
             }
             Ok(()) = cfg_rx.changed() => {
                 let i = cfg_rx.borrow_and_update().clone();
-                ctl.set_init(i);
                 // hosts, plan rules or the final wait may have changed
                 cluster_poll.reset_immediately();
-                Vec::new()
+                ctl.set_init(now(), i)
             }
             r = wait_task(&mut step) => {
                 step = None;
@@ -1423,7 +1427,7 @@ mod tests {
         let mut i = c.init.clone();
         i.power.extra_hosts = vec![extra("nas", "100.0.0.2"), extra("pve", "100.0.0.3")];
         i.power.final_wait_secs = 300;
-        c.set_init(i);
+        c.set_init(0.0, i);
         c.write_hosts_file();
         let want = HostsFile {
             hosts: vec![
@@ -1438,7 +1442,7 @@ mod tests {
         // a second change drops the extras of the first one, never a node
         let mut i = c.init.clone();
         i.power.extra_hosts = Vec::new();
-        c.set_init(i);
+        c.set_init(0.0, i);
         c.write_hosts_file();
         assert_eq!(
             HostsFile::load(dir.path()).unwrap().unwrap().hosts,
@@ -1601,6 +1605,36 @@ mod tests {
             "{}",
             last.text
         );
+    }
+
+    #[tokio::test]
+    async fn disarming_before_fsd_puts_the_apps_back_even_with_auto_restore_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = ctl(dir.path());
+        c.init.power.restore.auto = false;
+        c.machine.step(0.0, Input::Ups(reading(true, 80.0)));
+        c.machine.step(
+            0.0,
+            Input::Ups(UpsReading {
+                runtime_secs: Some(100),
+                ..reading(true, 80.0)
+            }),
+        );
+        c.machine.step(5.0, Input::Tick);
+        assert!(matches!(c.machine.state(), State::StoppingApps { .. }));
+        let mut i = c.init.clone();
+        i.power.mode = rackscreen_core::power::Mode::Dry;
+        let actions = c.set_init(6.0, i);
+        assert!(actions.contains(&Action::Restore), "{actions:?}");
+        let mut step: Step = None;
+        for a in actions {
+            c.execute(6.0, a, &mut step).await;
+        }
+        assert!(matches!(c.machine.state(), State::Restoring { .. }));
+        // the restore really runs (and fails here: no cluster), it does not
+        // wait for the button
+        let r = wait_task(&mut step).await.unwrap();
+        assert!(r.unwrap_err().contains("no cluster access"));
     }
 
     #[test]

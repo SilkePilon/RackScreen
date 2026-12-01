@@ -152,8 +152,36 @@ impl Machine {
         &self.settings
     }
 
-    pub fn set_settings(&mut self, settings: Settings) {
+    /// New settings. Leaving `Armed` before FSD stops an automatic real run
+    /// and puts the apps back; a manual "Shut down now" and anything after
+    /// FSD go on.
+    pub fn set_settings(&mut self, now: f64, settings: Settings) -> Vec<Action> {
+        let disarmed = self.settings.mode == Mode::Armed && settings.mode != Mode::Armed;
         self.settings = settings;
+        let mut out = Vec::new();
+        if disarmed {
+            if let State::StoppingApps {
+                kind: RunKind::Real,
+                trigger,
+                ..
+            }
+            | State::WaitingVolumes {
+                kind: RunKind::Real,
+                trigger,
+                ..
+            } = self.state
+            {
+                if trigger != Trigger::Manual {
+                    out.push(Action::AbortStep);
+                    out.push(Action::Log(
+                        "cancelled: power.mode is no longer armed; restoring".into(),
+                    ));
+                    self.state = State::Restoring { started: now };
+                    out.push(Action::Restore);
+                }
+            }
+        }
+        out
     }
 
     pub fn ups(&self) -> Option<&UpsReading> {
@@ -196,6 +224,9 @@ impl Machine {
             }
             Manual::ShutdownNow | Manual::DryRun if idle => Ok(()),
             Manual::ShutdownNow | Manual::DryRun => Err("a run is already going"),
+            Manual::AppStopTest if self.settings.mode == Mode::Off => {
+                Err("power.mode is off; set it to Dry run or Armed first")
+            }
             Manual::AppStopTest if self.on_battery() => Err("not while on battery"),
             Manual::AppStopTest if self.state == State::Idle => Ok(()),
             Manual::AppStopTest => Err("a run is already going"),
@@ -722,7 +753,7 @@ mod tests {
             m.allowed(Manual::ShutdownNow),
             Err("arm the shutdown first (power.mode: armed)")
         );
-        m.set_settings(settings(Mode::Armed));
+        m.set_settings(0.5, settings(Mode::Armed));
         assert_eq!(
             acts(m.step(1.0, Input::Manual(Manual::ShutdownNow))),
             vec![Action::StopApps { dry: false }]
@@ -926,6 +957,84 @@ mod tests {
             acts(m.step(25.0, Input::Tick)),
             vec![Action::StopApps { dry: false }]
         );
+    }
+
+    #[test]
+    fn leaving_armed_before_fsd_cancels_an_automatic_run() {
+        for to in [Mode::Dry, Mode::Off] {
+            // while stopping apps
+            let mut m = Machine::new(settings(Mode::Armed));
+            m.step(0.0, ups(true, 100));
+            m.step(5.0, Input::Tick);
+            assert!(matches!(m.state(), State::StoppingApps { .. }));
+            assert_eq!(
+                acts(m.set_settings(6.0, settings(to))),
+                vec![Action::AbortStep, Action::Restore]
+            );
+            assert!(matches!(m.state(), State::Restoring { .. }));
+            // while waiting for volumes
+            let mut m = Machine::new(settings(Mode::Armed));
+            m.step(0.0, ups(true, 100));
+            m.step(5.0, Input::Tick);
+            done(&mut m, 10.0);
+            assert!(matches!(m.state(), State::WaitingVolumes { .. }));
+            assert_eq!(
+                acts(m.set_settings(11.0, settings(to))),
+                vec![Action::AbortStep, Action::Restore]
+            );
+            assert!(matches!(m.state(), State::Restoring { .. }));
+        }
+        // in dry mode the trigger still holds: once the apps are back the dry run starts
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(true, 100));
+        m.step(5.0, Input::Tick);
+        m.set_settings(6.0, settings(Mode::Dry));
+        assert_eq!(done(&mut m, 30.0), vec![Action::StopApps { dry: true }]);
+    }
+
+    #[test]
+    fn leaving_armed_keeps_a_manual_shutdown_and_anything_after_fsd() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(false, 1500));
+        m.step(1.0, Input::Manual(Manual::ShutdownNow));
+        assert_eq!(acts(m.set_settings(2.0, settings(Mode::Dry))), vec![]);
+        assert!(matches!(
+            m.state(),
+            State::StoppingApps {
+                kind: RunKind::Real,
+                ..
+            }
+        ));
+        // after FSD nothing stops it
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(true, 100));
+        m.step(5.0, Input::Tick);
+        done(&mut m, 10.0);
+        done(&mut m, 20.0);
+        assert!(matches!(m.state(), State::Fsd { .. }));
+        assert_eq!(acts(m.set_settings(21.0, settings(Mode::Off))), vec![]);
+        assert!(matches!(m.state(), State::Fsd { .. }));
+        // staying armed changes nothing
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(true, 100));
+        m.step(5.0, Input::Tick);
+        assert_eq!(acts(m.set_settings(6.0, settings(Mode::Armed))), vec![]);
+        assert!(matches!(m.state(), State::StoppingApps { .. }));
+    }
+
+    #[test]
+    fn app_stop_test_is_refused_in_mode_off() {
+        let mut m = Machine::new(settings(Mode::Off));
+        m.step(0.0, ups(false, 1500));
+        assert_eq!(
+            m.allowed(Manual::AppStopTest),
+            Err("power.mode is off; set it to Dry run or Armed first")
+        );
+        assert_eq!(
+            acts(m.step(1.0, Input::Manual(Manual::AppStopTest))),
+            vec![]
+        );
+        assert_eq!(m.state(), &State::Idle);
     }
 
     #[test]

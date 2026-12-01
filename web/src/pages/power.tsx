@@ -179,7 +179,7 @@ function Actions({ s }: { s: PowerStatus }) {
   return (
     <Section
       title="Actions"
-      description="Dry run touches nothing. The app stop test really stops the apps and puts them back, without powering anything off."
+      description="Dry run touches nothing. The app stop test really stops the apps and puts them back, without powering anything off. Cancel puts the apps back, but on battery a trigger that still holds starts the shutdown again: set the mode to Off or Dry run to stop an automatic shutdown before FSD."
     >
       <SettingsCard>
         <div className="flex flex-wrap gap-2 px-5 py-4">
@@ -188,7 +188,8 @@ function Actions({ s }: { s: PowerStatus }) {
           </Button>
           <Button
             variant="outline"
-            disabled={s.state.state !== "idle" || busy}
+            disabled={s.state.state !== "idle" || s.mode === "off" || busy}
+            title={s.mode === "off" ? "Set the mode to Dry run or Armed first" : undefined}
             onClick={() => setConfirm("app-stop-test")}
           >
             App stop test
