@@ -654,8 +654,8 @@ transitions:
 # entry like `{ role: iss, secs: 30 }` keeps its own time (3 to 300 s).
 # Roles: cpu, mem, pods, health, thermal, storage, power-mix, renewable, gh-activity,
 #        weather, wind, aqi, rain, sun, moon, iss, ups, net, deploys, media,
-#        traffic, restarts, uptime, fans, mains, load, ci, jellyfin, music,
-#        printer, sen (live video of Earth from the ISS),
+#        traffic, restarts, uptime, fans, mains, load, watts, ci, jellyfin,
+#        music, printer, sen (live video of Earth from the ISS),
 #        portwatch (the leading GTA VI PC port on portwatch-vi.xyz),
 #        gif:<name> (a GIF from the gifs: list),
 #        ha:<name> (an entity from homeassistant.entities)

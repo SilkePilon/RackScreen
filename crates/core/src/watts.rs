@@ -7,6 +7,8 @@ pub const FLAT_W: f32 = 10.0;
 /// After local midnight, avg W shows the live watts for this long.
 pub const EARLY_SECS: i64 = 300;
 /// Live samples before the current hour's own mean replaces the history value.
+/// Samples arrive at about 1.5 Hz from upsd (≈20 s for 30) and every 5 s from
+/// the Prometheus fallback (≈150 s).
 pub const MIN_SAMPLES: u32 = 30;
 /// Alpha of yesterday's hours on the ring.
 pub const YESTERDAY_ALPHA: f32 = 0.45;

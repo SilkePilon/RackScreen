@@ -1,5 +1,6 @@
-//! The six hardware roles read from Prometheus: traffic, restarts, uptime,
-//! fans, mains and load.
+//! The hardware roles: traffic, restarts, uptime, fans, mains and load read
+//! from Prometheus, and watts (rack power draw from upsd, with a Prometheus
+//! fallback).
 
 use crate::anim::Secs;
 use crate::format::{fmt_ago, fmt_days};
