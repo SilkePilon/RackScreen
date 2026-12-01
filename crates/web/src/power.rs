@@ -17,7 +17,6 @@ use rackscreen_core::power::machine::Manual;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::update::BINARY;
 use crate::{ApiError, ApiResult, AppState};
 
 const NO_CONTROLLER: &str = "the power controller is not running (simulator or fake source)";
@@ -38,7 +37,7 @@ fn require_password(state: &AppState) -> Result<(), ApiError> {
         ))
     }
 }
-const NUT_SETUP_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const NUT_SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 const ACTION_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_TOKEN_LEN: usize = 8192;
 
@@ -277,13 +276,15 @@ pub async fn token(
     Ok(Json(json!({ "ok": true })))
 }
 
-/// Runs `cmd` while holding `lock`. The lock goes with the child, not with
-/// the request: when the wait runs out the child keeps it until it exits,
-/// so a second run cannot start next to one still going.
+/// Runs `cmd` while holding `lock`, then `on_exit` once it exits. The lock
+/// and `on_exit` go with the child, not with the request: when the wait
+/// runs out the child keeps the lock until it exits, so a second run cannot
+/// start next to one still going, and `on_exit` still runs when it is done.
 async fn run_locked(
     lock: Arc<tokio::sync::Mutex<()>>,
     mut cmd: tokio::process::Command,
     timeout: Duration,
+    on_exit: impl FnOnce() + Send + 'static,
 ) -> Result<std::process::Output, ApiError> {
     let held = lock
         .try_lock_owned()
@@ -297,12 +298,13 @@ async fn run_locked(
         .map_err(|e| ApiError::internal(format!("cannot run sudo: {e}")))?;
     let run = tokio::spawn(async move {
         let out = child.wait_with_output().await;
+        on_exit();
         drop(held);
         out
     });
     match tokio::time::timeout(timeout, run).await {
         Err(_) => Err(ApiError::unavailable(format!(
-            "nut-setup is taking longer than {} s; it keeps running, look again in a minute",
+            "nut-setup is still running after {} s; the checklist updates when it finishes",
             timeout.as_secs()
         ))),
         Ok(Err(e)) => Err(ApiError::internal(format!("nut-setup: {e}"))),
@@ -312,12 +314,16 @@ async fn run_locked(
 
 pub async fn nut_setup(State(state): State<Arc<AppState>>) -> ApiResult<Value> {
     require_password(&state)?;
-    let mut cmd = tokio::process::Command::new("sudo");
-    cmd.args(["-n", BINARY, "nut-setup"]);
-    let out = run_locked(state.nut_setup_lock.clone(), cmd, NUT_SETUP_TIMEOUT).await;
-    // what nut-setup changed (if anything) is read again either way
-    state.hub.power_send(Command::Reload);
-    let out = out?;
+    let (program, args, timeout) = &state.nut_setup_cmd;
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args);
+    // what nut-setup changed (if anything) is read again once it exits,
+    // also when this request stopped waiting for it
+    let hub = state.hub.clone();
+    let reload = move || {
+        hub.power_send(Command::Reload);
+    };
+    let out = run_locked(state.nut_setup_lock.clone(), cmd, *timeout, reload).await?;
     let mut log: Vec<String> = String::from_utf8_lossy(&out.stdout)
         .lines()
         .map(String::from)
@@ -352,7 +358,7 @@ mod tests {
         let lock = Arc::new(tokio::sync::Mutex::new(()));
         let mut cmd = tokio::process::Command::new("sleep");
         cmd.arg("0.5");
-        let r = run_locked(lock.clone(), cmd, Duration::from_millis(50)).await;
+        let r = run_locked(lock.clone(), cmd, Duration::from_millis(50), || {}).await;
         assert_eq!(
             r.unwrap_err().0,
             axum::http::StatusCode::SERVICE_UNAVAILABLE
@@ -363,6 +369,7 @@ mod tests {
             lock.clone(),
             tokio::process::Command::new("true"),
             Duration::from_secs(5),
+            || {},
         )
         .await;
         assert_eq!(again.unwrap_err().0, axum::http::StatusCode::CONFLICT);
@@ -375,7 +382,7 @@ mod tests {
         .expect("the lock is free once the child exited");
         let mut echo = tokio::process::Command::new("echo");
         echo.arg("done");
-        let out = run_locked(lock.clone(), echo, Duration::from_secs(5))
+        let out = run_locked(lock.clone(), echo, Duration::from_secs(5), || {})
             .await
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "done\n");

@@ -1864,3 +1864,55 @@ async fn power_actions_reach_the_controller() {
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     assert_eq!(*seen.lock().unwrap(), ["ShutdownNow", "Cancel", "reload"]);
 }
+
+#[tokio::test]
+async fn a_slow_nut_setup_still_reloads_the_controller_when_it_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let mut cfg = Config::default();
+    cfg.web.password = "hunter2".into();
+    cfg.save(&path).unwrap();
+    let hub = Arc::new(Hub::new(path, true, "9.9.9", LogSink::new(50), 8));
+    let seen = fake_power(&hub);
+    let state = Arc::new(
+        AppState::with_update_file(hub.clone(), "hunter2".into(), 8740, None)
+            .with_power_dir(dir.path().join("power"))
+            .with_nut_setup("sleep", &["1"], std::time::Duration::from_millis(100)),
+    );
+    let app = router(state.clone());
+    let cookie = state.new_session();
+    let post = || {
+        post_json(
+            "POST",
+            "/api/power/nut-setup",
+            json!({}),
+            true,
+            Some(&cookie),
+        )
+    };
+
+    let (st, _, body) = send(&app, post()).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let msg = body["error"].as_str().unwrap();
+    assert!(msg.contains("still running"), "{body}");
+    assert!(msg.contains("checklist"), "{body}");
+    // the child still runs: a second run is refused and nothing was reloaded yet
+    let (st, _, body) = send(&app, post()).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "{:?}",
+        seen.lock().unwrap()
+    );
+    // once it exits, the controller reads the setup again and the guard is free
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while seen.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Reload is sent when the slow nut-setup exits");
+    assert_eq!(*seen.lock().unwrap(), ["reload"]);
+    assert!(state.nut_setup_lock.try_lock().is_ok());
+}

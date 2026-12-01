@@ -57,6 +57,9 @@ pub struct AppState {
     /// One `nut-setup` run at a time; held until the child exits, even when
     /// the request stopped waiting for it.
     pub nut_setup_lock: Arc<tokio::sync::Mutex<()>>,
+    /// How `nut-setup` is run: program, arguments, and how long a request
+    /// waits for it (tests use a fake command and a short wait).
+    pub nut_setup_cmd: (String, Vec<String>, std::time::Duration),
 }
 
 impl AppState {
@@ -93,6 +96,13 @@ impl AppState {
             tailscale: crate::tailscale::TsState::real(),
             power_dir: std::path::PathBuf::from(rackscreen_app::power_files::STATE_DIR),
             nut_setup_lock: Arc::new(tokio::sync::Mutex::new(())),
+            nut_setup_cmd: (
+                "sudo".into(),
+                ["-n", crate::update::BINARY, "nut-setup"]
+                    .map(String::from)
+                    .to_vec(),
+                crate::power::NUT_SETUP_TIMEOUT,
+            ),
         }
     }
 
@@ -120,6 +130,22 @@ impl AppState {
     /// Tests point the power files at a temp dir.
     pub fn with_power_dir(mut self, dir: std::path::PathBuf) -> AppState {
         self.power_dir = dir;
+        self
+    }
+
+    /// Run `program args` instead of `sudo -n rackscreen nut-setup`, and
+    /// wait `timeout` for it (tests).
+    pub fn with_nut_setup(
+        mut self,
+        program: &str,
+        args: &[&str],
+        timeout: std::time::Duration,
+    ) -> AppState {
+        self.nut_setup_cmd = (
+            program.into(),
+            args.iter().map(|a| a.to_string()).collect(),
+            timeout,
+        );
         self
     }
 
