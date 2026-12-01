@@ -725,6 +725,15 @@ impl FakeState {
         }
     }
 
+    fn watts_history(&self) -> Event {
+        let hour = self.unix_now().div_euclid(3600);
+        Event::WattsHistory {
+            hourly: (0..23)
+                .map(|i| (hour - 23 + i, 100.0 + 30.0 * ((i as f32) / 4.0).sin().abs()))
+                .collect(),
+        }
+    }
+
     fn load(&self) -> Event {
         Event::Load(
             NODES
@@ -911,6 +920,8 @@ impl FakeState {
             self.uptime(),
             self.fans(),
             self.mains_history(),
+            Event::UpsNominal(900.0),
+            self.watts_history(),
             self.mains(),
             self.load(),
             self.ci_runs(),
@@ -1585,6 +1596,10 @@ mod tests {
         assert!(evs
             .iter()
             .any(|e| matches!(e, Event::Mains { volts, .. } if (*volts - 234.0).abs() < 1e-3)));
+        assert!(evs.iter().any(|e| matches!(e, Event::WattsHistory { .. })));
+        assert!(evs
+            .iter()
+            .any(|e| matches!(e, Event::UpsNominal(n) if (*n - 900.0).abs() < 1e-3)));
         assert!(evs
             .iter()
             .any(|e| matches!(e, Event::Load(n) if n.len() == 7)));

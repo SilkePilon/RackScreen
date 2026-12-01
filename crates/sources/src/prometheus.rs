@@ -212,6 +212,28 @@ async fn hourly_prefill(t: &mut Tunnel) -> Result<Vec<Event>> {
     if !mains.is_empty() {
         out.push(Event::MainsHistory { hourly: mains });
     }
+    if let Some(nominal) = parse_scalar(&query(t, Q_UPS_NOMINAL).await?) {
+        let hour_end = end.div_euclid(3600) * 3600;
+        let mut watts = watts_hourly(
+            &parse_matrix_ts(
+                &query_range(t, Q_LOAD_HOURLY, hour_end - 23 * 3600, hour_end, 3600).await?,
+            ),
+            nominal,
+        );
+        // the current hour so far, once it has a minute of samples
+        let elapsed = end - hour_end;
+        if elapsed >= 60 {
+            let q = format!("avg(avg_over_time(nut_load[{elapsed}s]))");
+            if let Some(v) = parse_scalar(&query(t, &q).await?) {
+                if let Some(w) = watts_hourly(&[(hour_end + 3600, v)], nominal).first() {
+                    watts.push(*w);
+                }
+            }
+        }
+        if !watts.is_empty() {
+            out.push(Event::WattsHistory { hourly: watts });
+        }
+    }
     Ok(out)
 }
 
@@ -317,6 +339,21 @@ pub fn hourly_from(m: &[(i64, f64)]) -> Vec<(i64, f32)> {
     m.iter()
         .filter(|(_, v)| v.is_finite())
         .map(|(ts, v)| (ts.div_euclid(3600), *v as f32))
+        .collect()
+}
+
+/// Hourly rack watts from `avg_over_time(nut_load[1h])` samples taken at
+/// whole hours: a sample at `T` is the hour ending at `T`.
+pub fn watts_hourly(load: &[(i64, f64)], nominal_w: f64) -> Vec<(i64, f32)> {
+    if !(nominal_w.is_finite() && nominal_w > 0.0) {
+        return Vec::new();
+    }
+    load.iter()
+        .filter(|(_, v)| v.is_finite() && *v >= 0.0)
+        .map(|(ts, v)| {
+            let frac = if *v > 1.0 { v / 100.0 } else { *v };
+            (ts.div_euclid(3600) - 1, (frac * nominal_w) as f32)
+        })
         .collect()
 }
 
@@ -445,6 +482,8 @@ const Q_UPTIME: &str = "time() - node_boot_time_seconds";
 const Q_FANS: &str = "node_hwmon_pwm / 255 * 100";
 const Q_MAINS_V: &str = "nut_input_voltage_volts";
 const Q_MAINS_HOURLY: &str = "avg(nut_input_voltage_volts)";
+const Q_UPS_NOMINAL: &str = "max(nut_real_power_nominal_watts)";
+const Q_LOAD_HOURLY: &str = "avg(avg_over_time(nut_load[1h]))";
 const Q_LOAD1: &str = "node_load1";
 const Q_LOAD5: &str = "node_load5";
 const Q_LOAD15: &str = "node_load15";
@@ -774,6 +813,9 @@ async fn poll(
         },
         None => Event::NoExporter { role: Role::Mains },
     });
+    if let Some(n) = parse_scalar(&query(t, Q_UPS_NOMINAL).await?) {
+        out.push(Event::UpsNominal(n as f32));
+    }
     // load
     let l1 = parse_vector(&query(t, Q_LOAD1).await?);
     let l5 = parse_vector(&query(t, Q_LOAD5).await?);
@@ -1230,6 +1272,19 @@ mod tests {
         let h = hourly_from(&[(3_600_000, 1.0), (3_603_600, 2.5), (3_607_200, f64::NAN)]);
         assert_eq!(h, vec![(1000, 1.0), (1001, 2.5)], "NaN hours are dropped");
         assert!(parse_matrix_ts("nope").is_empty());
+    }
+
+    #[test]
+    fn watts_hourly_labels_the_hour_that_ended_and_scales() {
+        let h = 1_788_782_400 / 3600;
+        let m = vec![
+            (h * 3600, 0.12),
+            ((h + 1) * 3600, 12.0),
+            ((h + 2) * 3600, f64::NAN),
+            ((h + 3) * 3600, -0.5),
+        ];
+        assert_eq!(watts_hourly(&m, 900.0), vec![(h - 1, 108.0), (h, 108.0)]);
+        assert!(watts_hourly(&m, 0.0).is_empty(), "no nominal, no watts");
     }
 
     fn labelled(pairs: &[(&[(&str, &str)], f64)]) -> Vec<(HashMap<String, String>, f64)> {
