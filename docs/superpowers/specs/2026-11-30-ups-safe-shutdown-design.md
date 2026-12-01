@@ -82,7 +82,9 @@ States (pure state machine in `core/power.rs`):
    critical and runs its `SHUTDOWNCMD` (section 5), which waits for the other
    machines to go dark, then powers the Pi off. The `nutshutdown` hook tells
    the UPS to cut its output after the off-delay and to switch back on when
-   mains returns.
+   mains returns (expected, not guaranteed: some Back-UPS models stay off
+   when mains returns during the off-delay; the drills in section 11 check
+   it).
    If the FSD does not reach `upsd` (three tries, e.g. a wrong password or no
    `nut.json`), nothing powers off. While on battery it is sent again every
    30 s until mains returns, with no give-up and also after the mode left
@@ -94,8 +96,8 @@ States (pure state machine in `core/power.rs`):
    again*.
 5. **Mains returns before FSD** (`OL` again while in `Triggered`,
    `StoppingApps` or `WaitingVolumes`): the run is `Cancelled` and a restore
-   starts right away. After FSD there is no cancel; the UPS power-cycle brings
-   everything back.
+   starts right away. After FSD there is no cancel; the UPS power-cycle is
+   expected to bring everything back.
    **Leaving `armed` before FSD** (mode set to `dry` or `off`) does the same
    for an automatic run: it is cancelled and the apps are restored. A manual
    *Shut down now* goes on, and after FSD nothing stops it.
@@ -141,8 +143,7 @@ Master switch `power.mode`:
 - `off`: nothing runs (the App stop test is refused too); the UPS still shows
   on the panels' normal `ups` role.
 - `dry` (shown as "Dry run"): everything runs except the actions. The panels
-  show a "DRY ·" pill prefix,
-  and the log lists each workload that *would* be scaled and the FSD that
+  show the pill as `DRY · …` (e.g. `DRY · Stopping apps`), and the log lists each workload that *would* be scaled and the FSD that
   *would* be sent. Default after install.
 - `armed`: real. The web UI allows `armed` only while the setup check
   (section 6) passes; if it later fails, the mode stays armed but the page
@@ -310,7 +311,8 @@ keeps night brightness. Panel order follows `shows.order`.
 4. **Load**: watts (`ups.load` × 900 W / 100), charge %, hosts protected
    ("8/8").
 
-`dry` adds a "DRY ·" prefix to the pill on every panel. When mains returns:
+`dry` shows the pill on every panel as `DRY · …` (e.g.
+`DRY · Stopping apps`). When mains returns:
 "Power back" for 10 s, then normal cycling. While restoring after a boot,
 panel 3 shows "Restoring apps N/M" on top of normal cycling (that panel
 only); after a failed restore it shows the apps put back so far with a red

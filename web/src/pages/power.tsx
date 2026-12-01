@@ -105,7 +105,8 @@ export default function Power() {
       <RestoreDefaults page={PAGE} />
       <PageIntro title="Power">
         When mains fails for longer than the UPS can carry, RackScreen stops the cluster's apps, then NUT
-        powers every machine off and the UPS switches them back on when power returns.
+        powers every machine off. The UPS is expected to switch them back on when power returns, but some
+        UPS models stay off if power returns during their off-delay.
       </PageIntro>
       {status.isError ? <p className="px-1 text-sm text-muted-foreground">{errorMessage(status.error)}</p> : null}
       {locked ? <NeedsPassword /> : null}

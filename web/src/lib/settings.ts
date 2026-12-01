@@ -542,7 +542,7 @@ export const SETTINGS: Record<string, SettingMeta> = {
   "power.mode": {
     title: "Mode",
     description:
-      "Off does nothing; Dry runs every step without acting; Armed shuts down for real. Leaving Armed before FSD stops an automatic shutdown and puts the apps back.",
+      "Off does nothing; Dry runs every step without acting (the panels read DRY · …); Armed shuts down for real. Leaving Armed before FSD stops an automatic shutdown and puts the apps back.",
     page: P,
     section: "Triggers",
     def: "dry",
@@ -556,7 +556,7 @@ export const SETTINGS: Record<string, SettingMeta> = {
   },
   "power.triggers.runtime_left.secs": {
     title: "Runtime left below",
-    description: "Seconds of UPS runtime.",
+    description: "Seconds of UPS runtime; 480 by default, leaving time to stop the apps before the failsafe.",
     page: P,
     section: "Triggers",
     def: 480,
@@ -598,7 +598,7 @@ export const SETTINGS: Record<string, SettingMeta> = {
   },
   "power.failsafe.runtime_secs": {
     title: "Failsafe runtime",
-    description: "NUT's own low-battery runtime in seconds.",
+    description: "NUT's own low-battery runtime in seconds; 300 by default, enough for the Pi to wait for the other machines.",
     page: P,
     section: "Failsafe",
     def: 300,

@@ -700,19 +700,24 @@ rack down cleanly when mains fails for too long, and bring it back after.
   apps to 0 (apps on the NAS first), waits for Longhorn volumes to detach and
   then raises NUT's forced shutdown. Every machine powers itself off; this Pi
   goes last (it stops waiting for the others when the battery runs low) and
-  tells the UPS to cut its output. The UPS should switch everything back on
-  when mains returns; whether the BX1600MI does so in every case (mains back
-  during the off-delay) is not verified yet.
+  tells the UPS to cut its output. The UPS is expected to switch everything
+  back on when mains returns, but that is not guaranteed: some Back-UPS
+  models stay off when mains comes back during the off-delay (a drill checks
+  the BX1600MI).
 - After the boot, RackScreen puts the apps back and resumes ArgoCD; a failed
   restore is tried again every 5 minutes.
 - On battery, all four panels show the outage 5 seconds in (`power.takeover_delay_secs`):
   runtime, the next trigger, progress, and load.
+- Defaults: the runtime trigger fires at 480 s of runtime left (until a
+  measurement recommends otherwise), time on battery at 600 s, charge is off;
+  NUT's own failsafe (low battery, works without RackScreen) is at 300 s
+  runtime or 10 % charge.
 
 Set it up on the **Power** page in the web UI: run nut-setup, add `upsmon` to
 each machine with the snippets shown there, commit the ServiceAccount manifest
 and paste its token. The power controls need a web password. New installs
 start in `dry` mode (shown as "Dry run" on the Power page): a real outage plays
-through on the panels (marked `DRY ·`) and in the history, but no app is stopped
+through on the panels (the pill reads `DRY · …`) and in the history, but no app is stopped
 and no shutdown is sent. Arm it once the setup checklist is complete, and test
 with Dry run and App stop test first; the simulator's `x` key shows the panels.
 
