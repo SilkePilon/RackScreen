@@ -1541,20 +1541,147 @@ async fn bambu_login_status_and_guards() {
     assert!(!token_path.exists());
 }
 
+/// A web password and a logged-in session: the power endpoints need both.
+fn power_fixture() -> Fixture {
+    let mut f = fixture("hunter2");
+    f.session = f.state.new_session();
+    f
+}
+
+fn ppost(f: &Fixture, path: &str, body: Value) -> Request<Body> {
+    let cookie = (!f.session.is_empty()).then_some(f.session.as_str());
+    post_json("POST", path, body, true, cookie)
+}
+
+fn pget(f: &Fixture, path: &str) -> Request<Body> {
+    let mut b = Request::get(path);
+    if !f.session.is_empty() {
+        b = b.header(header::COOKIE, format!("rs_session={}", f.session));
+    }
+    b.body(Body::empty()).unwrap()
+}
+
 #[tokio::test]
-async fn power_without_a_controller_is_unavailable() {
+async fn power_changes_need_a_web_password() {
     let f = fixture("");
-    let (st, _, body) = send(&f.app, get("/api/power")).await;
-    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    let (st, _, _) = send(
+    let seen = fake_power(&f.hub);
+    for action in ["dry-run", "app-stop-test", "shutdown-now", "restore"] {
+        let (st, _, body) = send(
+            &f.app,
+            post_json(
+                "POST",
+                "/api/power/action",
+                json!({ "action": action, "confirm": "shutdown" }),
+                true,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{action}: {body}");
+        assert!(
+            body["error"].as_str().unwrap().contains("web password"),
+            "{body}"
+        );
+    }
+    // Cancel always works: it only ever puts the apps back
+    let (st, _, body) = send(
         &f.app,
         post_json(
             "POST",
             "/api/power/action",
-            json!({ "action": "dry-run" }),
+            json!({ "action": "cancel" }),
             true,
             None,
         ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "reaches the controller: {body}");
+    for (path, body) in [
+        ("/api/power/token", json!({ "token": "eyJ.a.b" })),
+        ("/api/power/nut-setup", json!({})),
+    ] {
+        let (st, _, resp) = send(&f.app, post_json("POST", path, body, true, None)).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{path}: {resp}");
+    }
+    assert!(!f._dir.path().join("power").join("power-token").exists());
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(*seen.lock().unwrap(), ["Cancel"]);
+    // reading stays open
+    let (st, _, _) = send(&f.app, get("/api/power")).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = send(&f.app, get("/api/power/history")).await;
+    assert_eq!(st, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_secondary_password_needs_a_web_password() {
+    let f = fixture("");
+    let dir = f._dir.path().join("power");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("nut.json"),
+        r#"{"rackscreen_password":"a","secondary_password":"sec"}"#,
+    )
+    .unwrap();
+    let (st, _, body) = send(&f.app, get("/api/power/setup")).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains("sec\""), "{body}");
+    assert!(body["password"].is_null());
+    assert!(body["upsmon_conf"].is_null() && body["fedora"].is_null() && body["truenas"].is_null());
+    assert_eq!(body["password_set"], false);
+    assert!(body["manifest"]
+        .as_str()
+        .unwrap()
+        .contains("rackscreen-power"));
+}
+
+#[tokio::test]
+async fn arming_needs_a_web_password() {
+    let f = fixture("");
+    let (_, _, body) = send(&f.app, get("/api/config")).await;
+    let mut config = body["config"].clone();
+    config["power"]["mode"] = json!("armed");
+    let (st, _, body) = send(
+        &f.app,
+        post_json(
+            "PUT",
+            "/api/config",
+            json!({ "config": config.clone() }),
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("web password"),
+        "{body}"
+    );
+    // the same save with a password set in it goes through
+    config["web"]["password"] = json!("hunter2");
+    let (st, _, body) = send(
+        &f.app,
+        post_json(
+            "PUT",
+            "/api/config",
+            json!({ "config": config }),
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["config"]["power"]["mode"], "armed");
+}
+
+#[tokio::test]
+async fn power_without_a_controller_is_unavailable() {
+    let f = power_fixture();
+    let (st, _, body) = send(&f.app, pget(&f, "/api/power")).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let (st, _, _) = send(
+        &f.app,
+        ppost(&f, "/api/power/action", json!({ "action": "dry-run" })),
     )
     .await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
@@ -1562,28 +1689,16 @@ async fn power_without_a_controller_is_unavailable() {
 
 #[tokio::test]
 async fn power_action_validation() {
-    let f = fixture("");
+    let f = power_fixture();
     let (st, _, body) = send(
         &f.app,
-        post_json(
-            "POST",
-            "/api/power/action",
-            json!({ "action": "explode" }),
-            true,
-            None,
-        ),
+        ppost(&f, "/api/power/action", json!({ "action": "explode" })),
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     let (st, _, body) = send(
         &f.app,
-        post_json(
-            "POST",
-            "/api/power/action",
-            json!({ "action": "shutdown-now" }),
-            true,
-            None,
-        ),
+        ppost(&f, "/api/power/action", json!({ "action": "shutdown-now" })),
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
@@ -1595,7 +1710,7 @@ async fn power_action_validation() {
 
 #[tokio::test]
 async fn power_history_and_setup_read_the_power_dir() {
-    let f = fixture("");
+    let f = power_fixture();
     let dir = f._dir.path().join("power");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -1603,11 +1718,12 @@ async fn power_history_and_setup_read_the_power_dir() {
         "{\"unix\":1,\"kind\":\"outage_start\",\"text\":\"on battery\"}\n{\"unix\":2,\"kind\":\"outage_end\",\"text\":\"mains back\"}\n",
     )
     .unwrap();
-    let (st, _, body) = send(&f.app, get("/api/power/history?limit=10")).await;
+    let (st, _, body) = send(&f.app, pget(&f, "/api/power/history?limit=10")).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["entries"][0]["kind"], "outage_end", "newest first");
 
-    let (_, _, body) = send(&f.app, get("/api/power/setup")).await;
+    let (_, _, body) = send(&f.app, pget(&f, "/api/power/setup")).await;
+    assert_eq!(body["password_set"], true);
     assert_eq!(body["nut_setup"], false);
     assert!(body["password"].is_null());
     assert!(body["manifest"]
@@ -1620,7 +1736,7 @@ async fn power_history_and_setup_read_the_power_dir() {
         r#"{"rackscreen_password":"a","secondary_password":"sec"}"#,
     )
     .unwrap();
-    let (_, _, body) = send(&f.app, get("/api/power/setup")).await;
+    let (_, _, body) = send(&f.app, pget(&f, "/api/power/setup")).await;
     assert_eq!(body["password"], "sec");
     assert!(
         body["upsmon_conf"]
@@ -1639,15 +1755,13 @@ async fn power_history_and_setup_read_the_power_dir() {
 #[tokio::test]
 async fn power_token_is_written_private() {
     use std::os::unix::fs::PermissionsExt;
-    let f = fixture("");
+    let f = power_fixture();
     let (st, _, body) = send(
         &f.app,
-        post_json(
-            "POST",
+        ppost(
+            &f,
             "/api/power/token",
             json!({ "token": " eyJ.abc.def \n" }),
-            true,
-            None,
         ),
     )
     .await;
@@ -1660,13 +1774,7 @@ async fn power_token_is_written_private() {
     );
     let (st, _, _) = send(
         &f.app,
-        post_json(
-            "POST",
-            "/api/power/token",
-            json!({ "token": "a b" }),
-            true,
-            None,
-        ),
+        ppost(&f, "/api/power/token", json!({ "token": "a b" })),
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
@@ -1717,20 +1825,18 @@ fn fake_power(hub: &Hub) -> Arc<std::sync::Mutex<Vec<String>>> {
 
 #[tokio::test]
 async fn power_actions_reach_the_controller() {
-    let f = fixture("");
+    let f = power_fixture();
     let seen = fake_power(&f.hub);
-    let (st, _, body) = send(&f.app, get("/api/power")).await;
+    let (st, _, body) = send(&f.app, pget(&f, "/api/power")).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["running"], true);
 
     let (st, _, body) = send(
         &f.app,
-        post_json(
-            "POST",
+        ppost(
+            &f,
             "/api/power/action",
             json!({ "action": "shutdown-now", "confirm": "shutdown" }),
-            true,
-            None,
         ),
     )
     .await;
@@ -1739,13 +1845,7 @@ async fn power_actions_reach_the_controller() {
 
     let (st, _, body) = send(
         &f.app,
-        post_json(
-            "POST",
-            "/api/power/action",
-            json!({ "action": "cancel" }),
-            true,
-            None,
-        ),
+        ppost(&f, "/api/power/action", json!({ "action": "cancel" })),
     )
     .await;
     assert_eq!(st, StatusCode::CONFLICT, "{body}");
@@ -1753,13 +1853,7 @@ async fn power_actions_reach_the_controller() {
 
     let (st, _, body) = send(
         &f.app,
-        post_json(
-            "POST",
-            "/api/power/token",
-            json!({ "token": "eyJ.a.b" }),
-            true,
-            None,
-        ),
+        ppost(&f, "/api/power/token", json!({ "token": "eyJ.a.b" })),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{body}");

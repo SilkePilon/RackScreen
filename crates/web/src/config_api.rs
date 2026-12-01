@@ -168,11 +168,28 @@ pub fn check_bind(old: &Config, new: &Config, listening_port: u16) -> Result<(),
     }
 }
 
+/// `power.mode: armed` lets the Power page power every machine off, so it
+/// needs a web password: refused when a save would arm without one (or drop
+/// the password while armed). A config that already was that way can still
+/// be saved for other changes.
+fn check_armed(stored: &Config, cfg: &Config) -> Result<(), ApiError> {
+    use rackscreen_core::power::Mode;
+    let unguarded = |c: &Config| c.power.mode == Mode::Armed && c.web.password.is_empty();
+    if unguarded(cfg) && !unguarded(stored) {
+        return Err(ApiError(
+            axum::http::StatusCode::FORBIDDEN,
+            crate::power::NEEDS_PASSWORD.into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Every candidate config, from the form or the YAML editor, goes through
 /// here before it is called valid or saved: validation plus the bind check.
 /// Returns the restart a save would need.
 fn check(state: &AppState, stored: &Config, cfg: &Config) -> Result<&'static str, ApiError> {
     cfg.validate()?;
+    check_armed(stored, cfg)?;
     check_bind(stored, cfg, state.port)?;
     Ok(restart_kind(stored, cfg))
 }

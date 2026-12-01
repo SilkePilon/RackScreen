@@ -646,6 +646,8 @@ export interface PowerLogEntry {
 
 export interface PowerSetup {
   nut_setup: boolean
+  /** A web password is set; without one the NUT password and snippets are left out. */
+  password_set: boolean
   ups: string
   lan_address: string
   tailnet_address: string

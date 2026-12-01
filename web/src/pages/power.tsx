@@ -1,5 +1,7 @@
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
+import { LockKeyholeIcon } from "lucide-react"
+import { Link } from "react-router"
 import { toast } from "sonner"
 
 import { CopyButton } from "@/components/copy-button"
@@ -16,6 +18,7 @@ import {
   TextRow,
   useEnabled,
 } from "@/components/settings"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -67,9 +70,35 @@ const STARTED: Record<PowerAction, string> = {
   restore: "Restoring the apps",
 }
 
+/** No web password: everything that can stop apps or power machines off is refused. */
+function useLocked(): boolean {
+  const setup = usePowerSetup()
+  return setup.data ? !setup.data.password_set : false
+}
+
+function NeedsPassword() {
+  return (
+    <Alert>
+      <LockKeyholeIcon />
+      <AlertTitle>Set a web password first</AlertTitle>
+      <AlertDescription>
+        <p>
+          These controls can stop every app and power off every machine on the UPS, so RackScreen only allows
+          them once this page asks for a password. Until then you can watch the status and cancel a run. Set
+          one under System → Web access, then come back here.
+        </p>
+        <Button asChild size="sm" className="mt-2 no-underline!">
+          <Link to="/system#web.password">Set a password</Link>
+        </Button>
+      </AlertDescription>
+    </Alert>
+  )
+}
+
 export default function Power() {
   const { ready } = useDraft()
   const status = usePower()
+  const locked = useLocked()
   const s = status.data
   return (
     <PageBody>
@@ -79,10 +108,11 @@ export default function Power() {
         powers every machine off and the UPS switches them back on when power returns.
       </PageIntro>
       {status.isError ? <p className="px-1 text-sm text-muted-foreground">{errorMessage(status.error)}</p> : null}
+      {locked ? <NeedsPassword /> : null}
       {s ? <StatusCard s={s} /> : status.isPending ? <RowSkeleton count={3} /> : null}
-      {s ? <Actions s={s} /> : null}
-      {s ? <Checklist s={s} /> : null}
-      {ready ? <Settings s={s ?? null} /> : <RowSkeleton count={6} />}
+      {s ? <Actions s={s} locked={locked} /> : null}
+      {s ? <Checklist s={s} locked={locked} /> : null}
+      {ready ? <Settings s={s ?? null} locked={locked} /> : <RowSkeleton count={6} />}
       {ready ? <StopOrder s={s ?? null} /> : null}
       <History />
     </PageBody>
@@ -153,7 +183,7 @@ function StatusCard({ s }: { s: PowerStatus }) {
 // ---------------------------------------------------------------------------
 // Actions
 
-function Actions({ s }: { s: PowerStatus }) {
+function Actions({ s, locked }: { s: PowerStatus; locked: boolean }) {
   const qc = useQueryClient()
   const [confirm, setConfirm] = React.useState<PowerAction | null>(null)
   const [typed, setTyped] = React.useState("")
@@ -189,12 +219,12 @@ function Actions({ s }: { s: PowerStatus }) {
     >
       <SettingsCard>
         <div className="flex flex-wrap gap-2 px-5 py-4">
-          <Button variant="outline" disabled={!idle || busy} onClick={() => run("dry-run")}>
+          <Button variant="outline" disabled={!idle || locked || busy} onClick={() => run("dry-run")}>
             Dry run
           </Button>
           <Button
             variant="outline"
-            disabled={s.state.state !== "idle" || s.mode === "off" || busy}
+            disabled={s.state.state !== "idle" || s.mode === "off" || locked || busy}
             title={s.mode === "off" ? "Set the mode to Dry run or Armed first" : undefined}
             onClick={() => setConfirm("app-stop-test")}
           >
@@ -202,7 +232,7 @@ function Actions({ s }: { s: PowerStatus }) {
           </Button>
           <Button
             variant="destructive"
-            disabled={!idle || s.mode !== "armed" || busy}
+            disabled={!idle || s.mode !== "armed" || locked || busy}
             onClick={() => setConfirm("shutdown-now")}
           >
             Shut down now
@@ -211,7 +241,7 @@ function Actions({ s }: { s: PowerStatus }) {
             Cancel
           </Button>
           {showRestore ? (
-            <Button variant="outline" disabled={busy} onClick={() => run("restore")}>
+            <Button variant="outline" disabled={locked || busy} onClick={() => run("restore")}>
               Restore again
             </Button>
           ) : null}
@@ -307,7 +337,7 @@ function HostList({ hosts }: { hosts: PowerHost[] }) {
   )
 }
 
-function Checklist({ s }: { s: PowerStatus }) {
+function Checklist({ s, locked }: { s: PowerStatus; locked: boolean }) {
   const qc = useQueryClient()
   const setup = usePowerSetup()
   const [token, setToken] = React.useState("")
@@ -362,7 +392,7 @@ function Checklist({ s }: { s: PowerStatus }) {
             </span>
           ) : null}
           <div>
-            <Button variant="outline" size="sm" disabled={busy} onClick={runNutSetup}>
+            <Button variant="outline" size="sm" disabled={locked || busy} onClick={runNutSetup}>
               {busy && <Spinner data-icon="inline-start" />}
               {s.setup.nut_setup ? "Run nut-setup again" : "Run nut-setup"}
             </Button>
@@ -387,7 +417,7 @@ function Checklist({ s }: { s: PowerStatus }) {
             </>
           ) : (
             <span className="text-[13px] text-muted-foreground">
-              Run nut-setup first to get the snippets.
+              {locked ? "Set a web password to see the snippets." : "Run nut-setup first to get the snippets."}
             </span>
           )}
         </Check>
@@ -426,13 +456,14 @@ function Checklist({ s }: { s: PowerStatus }) {
               s.setup.token ? "A token is saved; paste a new one to replace it" : "Paste the token"
             }
             aria-label="ServiceAccount token"
+            disabled={locked}
             autoComplete="off"
             spellCheck={false}
             className="font-mono text-[13px] break-all"
             rows={3}
           />
           <div>
-            <Button size="sm" disabled={!token.trim()} onClick={saveToken}>
+            <Button size="sm" disabled={locked || !token.trim()} onClick={saveToken}>
               Save token
             </Button>
           </div>
@@ -460,7 +491,7 @@ function setupComplete(s: PowerStatus): boolean {
 }
 
 /** `power.mode`, refusing Armed until the setup checklist is done. */
-function ModeRow({ s }: { s: PowerStatus | null }) {
+function ModeRow({ s, locked }: { s: PowerStatus | null; locked: boolean }) {
   const id = "power.mode"
   const f = useField<PowerMode>(id)
   const ok = !!s && setupComplete(s)
@@ -484,6 +515,10 @@ function ModeRow({ s }: { s: PowerStatus | null }) {
       <Select
         value={f.value}
         onValueChange={(v) => {
+          if (v === "armed" && locked) {
+            toast.error("Set a web password before arming.")
+            return
+          }
           if (v === "armed" && !ok) {
             toast.error("Finish the setup checklist before arming.")
             return
@@ -545,7 +580,7 @@ function Rec({
   )
 }
 
-function Settings({ s }: { s: PowerStatus | null }) {
+function Settings({ s, locked }: { s: PowerStatus | null; locked: boolean }) {
   const r = s?.recs ?? undefined
   const m = s?.measured
   const stopNote =
@@ -568,7 +603,7 @@ function Settings({ s }: { s: PowerStatus | null }) {
         }
       >
         <SettingsCard>
-          <ModeRow s={s} />
+          <ModeRow s={s} locked={locked} />
           <SwitchRow id="power.triggers.runtime_left.enabled" />
           <NumberRow
             id="power.triggers.runtime_left.secs"

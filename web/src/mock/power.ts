@@ -131,6 +131,7 @@ export function powerRoute(
       200,
       {
         nut_setup: true,
+        password_set: true,
         ups: "apc",
         lan_address: "192.168.0.21",
         tailnet_address: "100.125.40.71",

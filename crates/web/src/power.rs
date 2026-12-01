@@ -21,6 +21,23 @@ use crate::update::BINARY;
 use crate::{ApiError, ApiResult, AppState};
 
 const NO_CONTROLLER: &str = "the power controller is not running (simulator or fake source)";
+
+/// Why a power change is refused while `web.password` is empty.
+pub const NEEDS_PASSWORD: &str =
+    "Set a web password first (System → Web access): these controls can power off every machine on the UPS.";
+
+/// Anything that can stop the apps, power machines off, or hand out the
+/// NUT password needs a password guarding the UI. Cancel never does.
+fn require_password(state: &AppState) -> Result<(), ApiError> {
+    if state.login_required() {
+        Ok(())
+    } else {
+        Err(ApiError(
+            axum::http::StatusCode::FORBIDDEN,
+            NEEDS_PASSWORD.into(),
+        ))
+    }
+}
 const NUT_SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 const ACTION_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_TOKEN_LEN: usize = 8192;
@@ -142,10 +159,16 @@ pub async fn setup(State(state): State<Arc<AppState>>) -> ApiResult<Value> {
     let ups = snippet_value(&p.nut.ups, "<ups-name>");
     let lan = snippet_value(&p.lan_address, "<pi-address>");
     let tailnet = snippet_value(&p.tailnet_address, "<pi-tailscale-address>");
-    let pw = secrets.as_ref().map(|s| s.secondary_password.clone());
+    let password_set = state.login_required();
+    // the secondary password lets any machine log in to upsd: not without a web password
+    let pw = secrets
+        .as_ref()
+        .filter(|_| password_set)
+        .map(|s| s.secondary_password.clone());
     let upsmon = pw.as_deref().map(|pw| upsmon_lines(ups, lan, pw));
     Ok(Json(json!({
         "nut_setup": secrets.is_some(),
+        "password_set": password_set,
         "ups": p.nut.ups,
         "lan_address": p.lan_address,
         "tailnet_address": p.tailnet_address,
@@ -186,6 +209,9 @@ pub async fn action(
         "restore" => Manual::Restore,
         _ => return Err(ApiError::bad_request("unknown action")),
     };
+    if m != Manual::Cancel {
+        require_password(&state)?;
+    }
     if matches!(m, Manual::ShutdownNow | Manual::AppStopTest) && b.confirm.trim() != "shutdown" {
         return Err(ApiError::bad_request("type shutdown to confirm"));
     }
@@ -234,6 +260,7 @@ pub async fn token(
     State(state): State<Arc<AppState>>,
     Json(b): Json<TokenBody>,
 ) -> ApiResult<Value> {
+    require_password(&state)?;
     let t = b.token.trim();
     // a ServiceAccount token is a JWT: printable ASCII, no spaces
     if t.is_empty() || t.len() > MAX_TOKEN_LEN || !t.chars().all(|c| c.is_ascii_graphic()) {
@@ -281,6 +308,7 @@ async fn run_locked(
 }
 
 pub async fn nut_setup(State(state): State<Arc<AppState>>) -> ApiResult<Value> {
+    require_password(&state)?;
     let mut cmd = tokio::process::Command::new("sudo");
     cmd.args(["-n", BINARY, "nut-setup"]);
     let out = run_locked(state.nut_setup_lock.clone(), cmd, NUT_SETUP_TIMEOUT).await;
