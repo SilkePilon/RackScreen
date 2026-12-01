@@ -40,6 +40,8 @@ impl UpsReading {
     pub fn from_vars(vars: &[(String, String)]) -> UpsReading {
         let get = |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         let num = |k: &str| get(k).and_then(|v| v.trim().parse::<f32>().ok());
+        // A negative, NaN or infinite value is impossible: unknown, never 0.
+        let real = |k: &str| num(k).filter(|v| v.is_finite() && *v >= 0.0);
         let status: Vec<&str> = get("ups.status").unwrap_or("").split_whitespace().collect();
         let flag = |f: &str| status.contains(&f);
         UpsReading {
@@ -47,13 +49,13 @@ impl UpsReading {
             low_battery: flag("LB"),
             fsd: flag("FSD"),
             charging: flag("CHRG"),
-            charge_pct: num("battery.charge"),
-            runtime_secs: num("battery.runtime").map(|v| v.max(0.0) as u32),
+            charge_pct: real("battery.charge"),
+            runtime_secs: real("battery.runtime").map(|v| v as u32),
             load_pct: num("ups.load").unwrap_or(0.0),
             input_v: num("input.voltage").unwrap_or(0.0),
             nominal_w: num("ups.realpower.nominal").unwrap_or(0.0),
-            offdelay_secs: num("ups.delay.shutdown")
-                .map(|v| v.max(0.0) as u32)
+            offdelay_secs: real("ups.delay.shutdown")
+                .map(|v| v as u32)
                 .unwrap_or(DEFAULT_OFFDELAY_SECS),
         }
     }
@@ -448,6 +450,21 @@ mod tests {
         assert_eq!(r.offdelay_secs, 20);
         assert!((r.load_w() - 63.0).abs() < 0.01);
 
+        // an impossible runtime or charge is unknown, never 0 (which would fire a trigger)
+        let odd = UpsReading::from_vars(&vars(&[
+            ("ups.status", "OB"),
+            ("battery.runtime", "-1"),
+            ("battery.charge", "-3"),
+            ("ups.delay.shutdown", "-5"),
+        ]));
+        assert_eq!((odd.runtime_secs, odd.charge_pct), (None, None));
+        assert_eq!(odd.offdelay_secs, 20);
+        let t = Triggers {
+            runtime_left_secs: Some(360),
+            on_battery_secs: None,
+            charge_pct: Some(50.0),
+        };
+        assert_eq!(t.fired(&odd, 10.0), None);
         let online = UpsReading::from_vars(&vars(&[("ups.status", "OL CHRG")]));
         assert!(!online.on_battery && online.charging);
         assert_eq!(online.charge_pct, None);

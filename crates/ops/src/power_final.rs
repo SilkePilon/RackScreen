@@ -43,8 +43,9 @@ pub fn parse_upsc(text: &str) -> Battery {
     let secs = |k: &str| {
         get(k)
             .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| v.is_finite())
-            .map(|v| v.max(0.0) as u32)
+            // negative, NaN or infinite is impossible: no value, never 0
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| v as u32)
     };
     let status: Vec<&str> = get("ups.status").unwrap_or("").split_whitespace().collect();
     Battery {
@@ -549,6 +550,15 @@ mod tests {
         assert_eq!(b, Battery::default());
         let b = parse_upsc("ups.status: FSD OB\n");
         assert!(b.fsd && !b.low_battery);
+        // an impossible runtime is no runtime, not 0 (which would stop the wait)
+        for bad in ["-1", "-0.5", "nan", "inf", "lots"] {
+            let b = parse_upsc(&format!("battery.runtime: {bad}\nups.status: OB FSD\n"));
+            assert_eq!(b.runtime_secs, None, "{bad}");
+            let mut w = BatteryWatch::new(20);
+            assert_eq!(w.check(Ok(b)), None, "{bad}");
+        }
+        assert_eq!(parse_upsc("ups.delay.shutdown: -20\n").offdelay_secs, None);
+        assert_eq!(parse_upsc("battery.runtime: 0\n").runtime_secs, Some(0));
     }
 
     fn hosts(dir: &Path, ips: &[&str], wait: u32) {
