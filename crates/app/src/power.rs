@@ -27,8 +27,8 @@ use tokio::task::JoinHandle;
 use crate::config::{PowerCfg, PowerHostCfg};
 use crate::hub::Hub;
 use crate::power_files::{
-    append_log, measured, read_log, unix_now, upsc_target, Host, HostsFile, LogEntry, NutSecrets,
-    NutStamp, NUT_USER, RESTORE_FILE, TOKEN_FILE,
+    append_log, measured, nut_setup_done, read_log, unix_now, upsc_target, Host, HostsFile,
+    LogEntry, NutSecrets, NutStamp, NUT_USER, RESTORE_FILE, TOKEN_FILE,
 };
 
 const NUT_POLL: Duration = Duration::from_secs(2);
@@ -258,6 +258,8 @@ struct Ctl {
     token: Option<String>,
     secrets: Option<NutSecrets>,
     stamp: Option<NutStamp>,
+    /// `nut_setup_done` as of the last reload.
+    nut_setup: bool,
     version: u64,
 }
 
@@ -295,6 +297,7 @@ impl Ctl {
             token: None,
             secrets: None,
             stamp: None,
+            nut_setup: false,
             version: 0,
         };
         c.reload();
@@ -331,6 +334,7 @@ impl Ctl {
                 None
             }
         };
+        self.nut_setup = nut_setup_done(&self.dir);
         self.drop_cluster();
         self.service_account = None;
         if self.token.is_none() {
@@ -910,7 +914,7 @@ impl Ctl {
             plan: self.plan.clone(),
             restore_pending: self.dir.join(RESTORE_FILE).exists(),
             setup: SetupStatus {
-                nut_setup: self.secrets.is_some() && self.stamp.is_some(),
+                nut_setup: self.nut_setup,
                 nut_applied: self.stamp.clone(),
                 nut_drift: self
                     .stamp
@@ -1897,6 +1901,9 @@ mod tests {
     #[test]
     fn the_checklist_reads_the_nut_setup_stamp() {
         let dir = tempfile::tempdir().unwrap();
+        // no files: not run, by the same rule as GET /api/power/setup
+        let s = ctl(dir.path()).status(0.0).setup;
+        assert!(!s.nut_setup && !nut_setup_done(dir.path()));
         std::fs::write(
             dir.path().join(NUT_FILE),
             r#"{"rackscreen_password":"pw","secondary_password":"x"}"#,
@@ -1906,6 +1913,7 @@ mod tests {
         // nut.json alone: the run did not finish (no restart, no stamp)
         let s = c.status(0.0).setup;
         assert!(!s.nut_setup && !s.shutdowncmd && s.nut_applied.is_none());
+        assert_eq!(s.nut_setup, nut_setup_done(dir.path()));
         let stamp = NutStamp {
             unix: 1,
             ups: "apc".into(),
@@ -1922,6 +1930,7 @@ mod tests {
         c.command(0.0, Command::Reload);
         let s = c.status(0.0).setup;
         assert!(s.nut_setup && s.shutdowncmd, "{s:?}");
+        assert_eq!(s.nut_setup, nut_setup_done(dir.path()));
         assert!(s.nut_drift.is_empty(), "{:?}", s.nut_drift);
         // the config moved on since
         c.init.power.failsafe.runtime_secs = 360;

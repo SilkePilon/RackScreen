@@ -1916,3 +1916,31 @@ async fn a_slow_nut_setup_still_reloads_the_controller_when_it_exits() {
     assert_eq!(*seen.lock().unwrap(), ["reload"]);
     assert!(state.nut_setup_lock.try_lock().is_ok());
 }
+
+#[tokio::test]
+async fn setup_says_nut_setup_ran_only_with_secrets_and_stamp() {
+    let f = power_fixture();
+    let dir = f._dir.path().join("power");
+    std::fs::create_dir_all(&dir).unwrap();
+    let nut_setup =
+        || async { send(&f.app, pget(&f, "/api/power/setup")).await.2["nut_setup"].clone() };
+    // no files
+    assert_eq!(nut_setup().await, false);
+    assert!(!rackscreen_app::power_files::nut_setup_done(&dir));
+    // nut.json alone: the run did not finish
+    std::fs::write(
+        dir.join("nut.json"),
+        r#"{"rackscreen_password":"a","secondary_password":"sec"}"#,
+    )
+    .unwrap();
+    assert_eq!(nut_setup().await, false);
+    assert!(!rackscreen_app::power_files::nut_setup_done(&dir));
+    // nut.json and the stamp of a finished run
+    std::fs::write(
+        dir.join("nut-setup.ok"),
+        r#"{"unix":1,"ups":"apc","failsafe_charge_pct":10,"failsafe_runtime_secs":300,"offdelay_secs":20,"shutdowncmd":"/usr/local/bin/rackscreen power-final"}"#,
+    )
+    .unwrap();
+    assert_eq!(nut_setup().await, true);
+    assert!(rackscreen_app::power_files::nut_setup_done(&dir));
+}

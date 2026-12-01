@@ -84,6 +84,13 @@ impl NutStamp {
     }
 }
 
+/// The one rule for "nut-setup has run" (the controller's checklist and
+/// `GET /api/power/setup`): its secrets and the stamp it writes last, once
+/// everything else succeeded, can both be read.
+pub fn nut_setup_done(dir: &Path) -> bool {
+    matches!(NutSecrets::load(dir), Ok(Some(_))) && matches!(NutStamp::load(dir), Ok(Some(_)))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Host {
     pub name: String,
@@ -267,6 +274,28 @@ mod tests {
             secs,
             discharge: None,
         }
+    }
+
+    #[test]
+    fn nut_setup_is_done_with_secrets_and_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!nut_setup_done(dir.path()));
+        std::fs::write(
+            dir.path().join(NUT_FILE),
+            r#"{"rackscreen_password":"a","secondary_password":"b"}"#,
+        )
+        .unwrap();
+        assert!(!nut_setup_done(dir.path()), "secrets alone");
+        std::fs::write(dir.path().join(NUT_STAMP_FILE), "not json").unwrap();
+        assert!(!nut_setup_done(dir.path()), "a broken stamp");
+        std::fs::write(
+            dir.path().join(NUT_STAMP_FILE),
+            serde_json::to_vec(&NutStamp::default()).unwrap(),
+        )
+        .unwrap();
+        assert!(nut_setup_done(dir.path()));
+        std::fs::remove_file(dir.path().join(NUT_FILE)).unwrap();
+        assert!(!nut_setup_done(dir.path()), "stamp alone");
     }
 
     #[test]

@@ -12,7 +12,9 @@ use axum::extract::{Query, State};
 use axum::Json;
 use rackscreen_app::config::Config;
 use rackscreen_app::power::Command;
-use rackscreen_app::power_files::{read_log, NutSecrets, SECONDARY_USER, TOKEN_FILE};
+use rackscreen_app::power_files::{
+    nut_setup_done, read_log, NutSecrets, SECONDARY_USER, TOKEN_FILE,
+};
 use rackscreen_core::power::machine::Manual;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -166,7 +168,7 @@ pub async fn setup(State(state): State<Arc<AppState>>) -> ApiResult<Value> {
         .map(|s| s.secondary_password.clone());
     let upsmon = pw.as_deref().map(|pw| upsmon_lines(ups, lan, pw));
     Ok(Json(json!({
-        "nut_setup": secrets.is_some(),
+        "nut_setup": nut_setup_done(&state.power_dir),
         "password_set": password_set,
         "ups": p.nut.ups,
         "lan_address": p.lan_address,
