@@ -167,10 +167,10 @@ screens:
 #   mode: dry                      # off | dry | armed
 #   nut: { host: 127.0.0.1, port: 3493, ups: apc }
 #   triggers:
-#     runtime_left: { enabled: true, secs: 360 }
+#     runtime_left: { enabled: true, secs: 420 }
 #     on_battery:   { enabled: true, secs: 600 }
 #     charge:       { enabled: false, pct: 50 }
-#   failsafe: { charge_pct: 10, runtime_secs: 180 }
+#   failsafe: { charge_pct: 10, runtime_secs: 300 }
 #   ups_offdelay_secs: 20
 #   takeover_delay_secs: 5
 #   app_stop_timeout_secs: 180

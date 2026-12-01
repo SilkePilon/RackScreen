@@ -85,10 +85,13 @@ States (pure state machine in `core/power.rs`):
    mains returns.
    If the FSD does not reach `upsd` (three tries, e.g. a wrong password or no
    `nut.json`), nothing powers off. While on battery it is sent again every
-   30 s (NUT's low-battery failsafe still works meanwhile); when mains is
-   back, or when it failed on mains (a manual *Shut down now*), the run ends
-   in `RestoreFailed` ("FSD failed: …") and the apps are restored right away
-   (with `restore.auto`) or with *Restore again*.
+   30 s until mains returns, with no give-up and also after the mode left
+   `armed` (it counts as "after FSD"; NUT's low-battery failsafe still works
+   meanwhile). When mains is back, or when it failed on mains (a manual *Shut
+   down now*), the run ends in `RestoreFailed` ("FSD failed: …"); with
+   `restore.auto` the restore is tried at the next tick (about a second
+   later, not after the usual 5 minutes), otherwise it waits for *Restore
+   again*.
 5. **Mains returns before FSD** (`OL` again while in `Triggered`,
    `StoppingApps` or `WaitingVolumes`): the run is `Cancelled` and a restore
    starts right away. After FSD there is no cancel; the UPS power-cycle brings
@@ -119,7 +122,7 @@ RackScreen triggers (each can be switched off):
 
 | Trigger | Config | Default |
 |---|---|---|
-| Runtime left below | `triggers.runtime_left.secs` | recommendation (section 4), 360 until measured |
+| Runtime left below | `triggers.runtime_left.secs` | recommendation (section 4), 420 until measured |
 | Time on battery above | `triggers.on_battery.secs` | recommendation, 600 until measured |
 | Charge below | `triggers.charge.pct` | off |
 
@@ -129,7 +132,9 @@ works even when the RackScreen service is dead. Its thresholds come from
 `power.failsafe` and are written into `ups.conf` by `rackscreen nut-setup`
 (`ignorelb` plus `override.battery.charge.low` and
 `override.battery.runtime.low`), so NUT raises LB itself. Defaults: 10 %,
-180 s.
+300 s. 300 s covers the failsafe path with the default `final_wait_secs`:
+180 s wait + HOSTSYNC 15 s + FINALDELAY 5 s + the Pi's halt 30 s + off-delay
+20 s = 250 s.
 
 Master switch `power.mode`:
 - `off`: nothing runs (the App stop test is refused too); the UPS still shows
@@ -158,7 +163,9 @@ Recommendations:
   (5 s) + ups_offdelay + 30 s` (the 30 s covers the Pi's own power-off;
   HOSTSYNC and FINALDELAY are upsmon's waits before `SHUTDOWNCMD`).
 - **Runtime trigger** = shutdown needs × 1.5, rounded up to a whole minute, and
-  never below the failsafe runtime + 60 s.
+  never below the failsafe runtime + `app_stop` (rounded up), so NUT's LB
+  does not come while the apps are still stopping. With the defaults both
+  give 420 s, the default.
 - **Full-battery runtime at the current load** = `battery.runtime /
   (battery.charge / 100)`, labelled as an estimate. When at least one real
   outage was logged, the measured discharge rate at a similar load (±20 %)
@@ -168,8 +175,11 @@ Recommendations:
   second outage, which is also easier on the battery.
 - **Charge trigger** = the charge at which the estimated runtime equals the
   runtime trigger, plus 10 points.
-- **Failsafe runtime** ≥ `hosts_off + HOSTSYNC + FINALDELAY + 30 s +
-  ups_offdelay`.
+- **Failsafe runtime** = `max(hosts_off, final_wait_secs) + HOSTSYNC +
+  FINALDELAY + 30 s + ups_offdelay` (the larger of the UPS's and the config's
+  off-delay): on LB the Pi waits for the hosts up to `final_wait_secs`, so
+  the recommendation never asks for less than the final-wait warning below.
+  250 s with the defaults, under the 300 s default.
 
 Every setting shows: current value, recommended value, an "Apply
 recommendation" button, and one line saying where the number comes from.
@@ -179,12 +189,15 @@ no badge slot); the ServiceAccount one shows in the setup checklist:
 - "Shutdown needs ~N min, the UPS has only M min now" (red).
 - "Battery at N %, still charging" while `CHRG` and charge < 90 %.
 - "N/M hosts protected: <names> not connected."
-- "Failsafe runtime (N s) is shorter than host power-off time (M s)."
+- "Failsafe runtime (N s) is shorter than the machines need (M s)", against
+  the failsafe recommendation above.
 - When `final_wait_secs + HOSTSYNC + FINALDELAY + 30 s + ups_offdelay`
-  exceeds `failsafe.runtime_secs` (true for the defaults: 250 s against
-  180 s): on the failsafe path the Pi may wait longer than the battery lasts;
-  `power-final` then stops waiting early (section 5), so a slow machine may
-  lose power. A warning, not an error.
+  exceeds `failsafe.runtime_secs`: on the failsafe path the Pi may wait
+  longer than the battery lasts; `power-final` then stops waiting once the
+  battery is down to its reserve (section 5), so a slow machine may lose
+  power. A warning, not an error; never shown with the defaults (250 s
+  against 300 s), and left out when the failsafe warning above already
+  shows.
 - "ServiceAccount cannot <verb> <resource>" from the setup check.
 
 ## 5. Final step on the Pi: `rackscreen power-final`
@@ -205,11 +218,20 @@ works when the service is dead. It:
    `config.yaml`;
 2. every 2 s reads the battery with `upsc` and pings the hosts (`ping -c 1
    -W 1 -- <ip>`) until none answers or `final_wait_secs` (default 180) runs
-   out. It never waits past the battery: it stops at once when the UPS
-   reports no more runtime than the Pi's halt (30 s) + the off-delay (the
-   larger of the file's and `ups.delay.shutdown`) + 20 s margin (70 s by
-   default), when the UPS answers without a runtime while `LB` or `FSD` is
-   set, or when `upsd` does not answer twice in a row;
+   out. `upsc` is run by absolute path (`/usr/bin/upsc`, else `/bin/upsc` on
+   Debian 12), never via PATH, and killed after 5 s. Only a reading that
+   says the battery is going stops the wait early:
+   - `battery.runtime` at or below the Pi's halt (30 s) + the off-delay (the
+     larger of the file's and `ups.delay.shutdown`) + 20 s margin (70 s by
+     default);
+   - no `battery.runtime`, but `ups.status` holds `LB` (the UPS itself says
+     the battery is low).
+   Anything else keeps waiting, bounded by `final_wait_secs` as without a
+   battery check: `FSD` alone without a runtime, `upsc` missing, `upsd` down
+   or silent. Stopping early on a guess would be the data loss this avoids:
+   the UPS cuts every machine about `ups_offdelay` seconds after the Pi is
+   off. The first reason the battery could not be read is logged once
+   (stderr and the power-log note);
 3. appends `hosts_off` to the power log (only when every host went dark; a
    timeout or an early stop is a note);
 4. runs `systemctl poweroff`.
@@ -324,7 +346,10 @@ the snippets that carry it only while a web password is set),
 "shutdown-now" | "cancel" | "restore", confirm }`), `POST /api/power/nut-setup`,
 `POST /api/power/token` (token and nut-setup also need a web password).
 Settings go through the existing config API, which refuses a save that
-would set `power.mode: armed` without a web password. `VITE_MOCK` gets power data
+would make the config armed without a web password (arming, or clearing the
+password while armed). A config that already was armed without a password
+(e.g. edited by hand) can still be saved for other changes, so nothing gets
+locked out; the power actions stay refused until a password is set. `VITE_MOCK` gets power data
 including one outage in progress.
 
 ## 9. Config
@@ -334,10 +359,10 @@ power:
   mode: dry                      # off | dry | armed
   nut: { host: 127.0.0.1, port: 3493, ups: apc }
   triggers:
-    runtime_left: { enabled: true, secs: 360 }
+    runtime_left: { enabled: true, secs: 420 }
     on_battery:   { enabled: true, secs: 600 }
     charge:       { enabled: false, pct: 50 }
-  failsafe: { charge_pct: 10, runtime_secs: 180 }
+  failsafe: { charge_pct: 10, runtime_secs: 300 }
   ups_offdelay_secs: 20
   takeover_delay_secs: 5
   app_stop_timeout_secs: 180

@@ -456,7 +456,7 @@ impl Default for PowerTriggersCfg {
         Self {
             runtime_left: SecsRule {
                 enabled: true,
-                secs: 360,
+                secs: rackscreen_core::power::DEFAULT_RUNTIME_LEFT_SECS,
             },
             on_battery: SecsRule {
                 enabled: true,
@@ -483,7 +483,7 @@ impl Default for FailsafeCfg {
     fn default() -> Self {
         Self {
             charge_pct: 10,
-            runtime_secs: 180,
+            runtime_secs: rackscreen_core::power::DEFAULT_FAILSAFE_RUNTIME_SECS,
         }
     }
 }
@@ -552,7 +552,7 @@ impl Default for PowerCfg {
             takeover_delay_secs: 5,
             app_stop_timeout_secs: 180,
             volume_detach_timeout_secs: 120,
-            final_wait_secs: 180,
+            final_wait_secs: rackscreen_core::power::DEFAULT_FINAL_WAIT_SECS,
             keep_namespaces: [
                 "kube-system",
                 "longhorn-system",
@@ -596,6 +596,15 @@ impl PowerCfg {
             app_stop_timeout_secs: self.app_stop_timeout_secs,
             volume_detach_timeout_secs: self.volume_detach_timeout_secs,
             restore_auto: self.restore.auto,
+        }
+    }
+
+    /// What the recommendations depend on.
+    pub fn rec_cfg(&self) -> rackscreen_core::power::RecCfg {
+        rackscreen_core::power::RecCfg {
+            failsafe_runtime_secs: self.failsafe.runtime_secs,
+            final_wait_secs: self.final_wait_secs,
+            offdelay_secs: self.ups_offdelay_secs,
         }
     }
 
@@ -2304,14 +2313,29 @@ mod tests {
         assert_eq!(cfg.power.mode, rackscreen_core::power::Mode::Dry);
         assert_eq!(cfg.power.nut.port, 3493);
         assert_eq!(cfg.power.nut.ups, "apc");
-        assert_eq!(cfg.power.failsafe.runtime_secs, 180);
+        assert_eq!(cfg.power.failsafe.runtime_secs, 300);
+        assert_eq!(cfg.power.triggers.runtime_left.secs, 420);
+        assert_eq!(cfg.power.final_wait_secs, 180);
+        // the defaults never warn about themselves
+        assert_eq!(
+            rackscreen_core::power::final_wait_warning(
+                cfg.power.final_wait_secs,
+                cfg.power.ups_offdelay_secs,
+                cfg.power.failsafe.runtime_secs
+            ),
+            None
+        );
+        assert_eq!(
+            cfg.power.rec_cfg(),
+            rackscreen_core::power::RecCfg::default()
+        );
         assert!(cfg.power.keep_namespaces.contains(&"pihole".to_string()));
         assert!(cfg.power.extra_hosts.is_empty());
         let yaml = serde_yaml_ng::to_string(&cfg).unwrap();
         assert!(!yaml.contains("power"), "{yaml}");
 
         let s = cfg.power.settings();
-        assert_eq!(s.triggers.runtime_left_secs, Some(360));
+        assert_eq!(s.triggers.runtime_left_secs, Some(420));
         assert_eq!(s.triggers.on_battery_secs, Some(600));
         assert_eq!(s.triggers.charge_pct, None);
         assert_eq!(s.takeover_delay_secs, 5);
@@ -2337,7 +2361,7 @@ power:
         assert_eq!(cfg.power.mode, rackscreen_core::power::Mode::Armed);
         assert_eq!(cfg.power.settings().triggers.charge_pct, Some(40.0));
         assert_eq!(
-            cfg.power.triggers.runtime_left.secs, 360,
+            cfg.power.triggers.runtime_left.secs, 420,
             "untouched defaults stay"
         );
         cfg.validate().unwrap();

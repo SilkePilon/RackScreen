@@ -861,7 +861,9 @@ impl Ctl {
         let m = measured(&self.log);
         let ups = self.machine.ups().cloned();
         let failsafe = self.init.power.failsafe.runtime_secs;
-        let recs = ups.as_ref().map(|u| recommend(&m, u, failsafe));
+        let recs = ups
+            .as_ref()
+            .map(|u| recommend(&m, u, &self.init.power.rec_cfg()));
         let hosts = self.hosts();
         let missing: Vec<String> = hosts
             .iter()
@@ -872,11 +874,17 @@ impl Ctl {
             (Some(r), Some(u)) => warnings(r, u, failsafe, &missing),
             _ => Vec::new(),
         };
-        warns.extend(final_wait_warning(
-            self.init.power.final_wait_secs,
-            self.init.power.ups_offdelay_secs,
-            failsafe,
-        ));
+        // FailsafeShort already covers the final wait when there are recommendations
+        if !warns
+            .iter()
+            .any(|w| matches!(w, Warning::FailsafeShort { .. }))
+        {
+            warns.extend(final_wait_warning(
+                self.init.power.final_wait_secs,
+                self.init.power.ups_offdelay_secs,
+                failsafe,
+            ));
+        }
         let p = *self.progress_tx.borrow();
         let progress = Progress {
             apps_stopped: p.apps_stopped,
@@ -1857,19 +1865,32 @@ mod tests {
     }
 
     #[test]
-    fn the_default_final_wait_warns_against_the_default_failsafe() {
+    fn the_final_wait_warning_is_quiet_on_the_defaults_and_shown_once() {
         let dir = tempfile::tempdir().unwrap();
         let mut c = ctl(dir.path());
-        let s = c.status(0.0);
-        assert!(
-            s.warnings.contains(&Warning::FinalWaitLong {
+        assert!(c.status(0.0).warnings.is_empty());
+        // a short failsafe: warned, without a UPS reading
+        c.init.power.failsafe.runtime_secs = 180;
+        assert_eq!(
+            c.status(0.0).warnings,
+            vec![Warning::FinalWaitLong {
                 wait_secs: 250,
                 failsafe_secs: 180
-            }),
-            "{:?}",
-            s.warnings
+            }]
         );
-        c.init.power.final_wait_secs = 60;
+        // with a reading the failsafe warning says it, and only once
+        c.machine.step(0.0, Input::Ups(reading(false, 100.0)));
+        let w = c.status(0.0).warnings;
+        assert_eq!(
+            w,
+            vec![Warning::FailsafeShort {
+                failsafe_secs: 180,
+                needs_secs: 250
+            }]
+        );
+        // the recommendation, applied, is quiet again
+        let rec = c.status(0.0).recs.unwrap().failsafe_runtime_secs;
+        c.init.power.failsafe.runtime_secs = rec;
         assert!(c.status(0.0).warnings.is_empty());
     }
 
@@ -1889,7 +1910,7 @@ mod tests {
             unix: 1,
             ups: "apc".into(),
             failsafe_charge_pct: 10,
-            failsafe_runtime_secs: 180,
+            failsafe_runtime_secs: 300,
             offdelay_secs: 20,
             shutdowncmd: "/usr/local/bin/rackscreen power-final || /sbin/shutdown -h +0".into(),
         };
@@ -1903,12 +1924,12 @@ mod tests {
         assert!(s.nut_setup && s.shutdowncmd, "{s:?}");
         assert!(s.nut_drift.is_empty(), "{:?}", s.nut_drift);
         // the config moved on since
-        c.init.power.failsafe.runtime_secs = 240;
+        c.init.power.failsafe.runtime_secs = 360;
         c.init.power.ups_offdelay_secs = 30;
         assert_eq!(
             c.status(0.0).setup.nut_drift,
             vec![
-                "failsafe runtime: 180 s → 240 s".to_string(),
+                "failsafe runtime: 300 s → 360 s".to_string(),
                 "UPS off-delay: 20 s → 30 s".to_string()
             ]
         );

@@ -72,13 +72,12 @@ function status(mode: PowerStatus["mode"]): PowerStatus {
       runtime_left_secs: 420,
       on_battery_secs: 600,
       charge_pct: 38.6,
-      failsafe_runtime_secs: 160,
+      failsafe_runtime_secs: 250,
       full_runtime_secs: 1470,
     },
     warnings: [
       ...(outage ? [] : [{ kind: "charging" as const, pct: 64 }]),
       { kind: "hosts_missing", names: ["raspberrypi-5-16gb-1"] },
-      { kind: "final_wait_long", wait_secs: 250, failsafe_secs: 180 },
     ],
     measured: { app_stop_secs: null, hosts_off_secs: null, discharge: [] },
     plan: [
@@ -93,7 +92,7 @@ function status(mode: PowerStatus["mode"]): PowerStatus {
         unix: 1796100000,
         ups: "apc",
         failsafe_charge_pct: 10,
-        failsafe_runtime_secs: 180,
+        failsafe_runtime_secs: 300,
         offdelay_secs: 20,
         shutdowncmd: "/usr/local/bin/rackscreen power-final || /sbin/shutdown -h +0",
       },

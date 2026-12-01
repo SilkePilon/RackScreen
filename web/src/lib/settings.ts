@@ -559,7 +559,7 @@ export const SETTINGS: Record<string, SettingMeta> = {
     description: "Seconds of UPS runtime.",
     page: P,
     section: "Triggers",
-    def: 360,
+    def: 420,
   },
   "power.triggers.on_battery.enabled": {
     title: "Time on battery",
@@ -601,7 +601,7 @@ export const SETTINGS: Record<string, SettingMeta> = {
     description: "NUT's own low-battery runtime in seconds.",
     page: P,
     section: "Failsafe",
-    def: 180,
+    def: 300,
   },
   "power.ups_offdelay_secs": {
     title: "UPS off-delay",

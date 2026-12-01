@@ -158,7 +158,7 @@ impl Default for Settings {
         Settings {
             mode: Mode::Dry,
             triggers: Triggers {
-                runtime_left_secs: Some(360),
+                runtime_left_secs: Some(DEFAULT_RUNTIME_LEFT_SECS),
                 on_battery_secs: Some(600),
                 charge_pct: None,
             },
@@ -246,11 +246,46 @@ pub fn full_runtime(m: &Measured, ups: &UpsReading) -> Option<u32> {
     }
 }
 
-pub fn recommend(m: &Measured, ups: &UpsReading, failsafe_runtime_secs: u32) -> Recs {
+/// `power.failsafe.runtime_secs` by default.
+pub const DEFAULT_FAILSAFE_RUNTIME_SECS: u32 = 300;
+/// `power.triggers.runtime_left.secs` by default.
+pub const DEFAULT_RUNTIME_LEFT_SECS: u32 = 420;
+/// `power.final_wait_secs` by default.
+pub const DEFAULT_FINAL_WAIT_SECS: u32 = 180;
+
+/// The config values the recommendations depend on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RecCfg {
+    pub failsafe_runtime_secs: u32,
+    pub final_wait_secs: u32,
+    /// `power.ups_offdelay_secs`: what nut-setup gives the UPS.
+    pub offdelay_secs: u32,
+}
+
+impl Default for RecCfg {
+    fn default() -> Self {
+        RecCfg {
+            failsafe_runtime_secs: DEFAULT_FAILSAFE_RUNTIME_SECS,
+            final_wait_secs: DEFAULT_FINAL_WAIT_SECS,
+            offdelay_secs: DEFAULT_OFFDELAY_SECS,
+        }
+    }
+}
+
+/// - Runtime trigger: 1.5 x what a shutdown needs, and never so close to
+///   the failsafe that NUT's LB comes before the apps are stopped
+///   (failsafe + app stop), in whole minutes.
+/// - Failsafe runtime: on LB the Pi waits for the hosts (up to
+///   `final_wait_secs`), then halts and the UPS waits its off-delay, so it
+///   covers the longer of `hosts_off` and the final wait plus that; it never
+///   asks for less than the final-wait warning does.
+pub fn recommend(m: &Measured, ups: &UpsReading, cfg: &RecCfg) -> Recs {
     let app = m.app_stop_secs.unwrap_or(DEFAULT_APP_STOP_SECS);
     let hosts = m.hosts_off_secs.unwrap_or(DEFAULT_HOSTS_OFF_SECS);
     let needs = app + hosts + primary_overhead(ups.offdelay_secs);
-    let runtime_left = ceil_min(needs * 3 / 2).max(failsafe_runtime_secs + 60);
+    let runtime_left = ceil_min(needs * 3 / 2).max(ceil_min(cfg.failsafe_runtime_secs + app));
+    let offdelay = ups.offdelay_secs.max(cfg.offdelay_secs);
+    let failsafe = hosts.max(cfg.final_wait_secs) + primary_overhead(offdelay);
     let full = full_runtime(m, ups);
     let on_battery = match full {
         Some(f) => (f / 2 / 60 * 60).clamp(60, 600),
@@ -265,7 +300,7 @@ pub fn recommend(m: &Measured, ups: &UpsReading, failsafe_runtime_secs: u32) -> 
         runtime_left_secs: runtime_left,
         on_battery_secs: on_battery,
         charge_pct: charge,
-        failsafe_runtime_secs: hosts + primary_overhead(ups.offdelay_secs),
+        failsafe_runtime_secs: failsafe,
         full_runtime_secs: full,
     }
 }
@@ -456,10 +491,10 @@ mod tests {
     #[test]
     fn recommendations_from_defaults() {
         let ups = reading(false, 36.0, 522, 7.0);
-        let r = recommend(&Measured::default(), &ups, 180);
+        let r = recommend(&Measured::default(), &ups, &RecCfg::default());
         // 120 + 90 + 15 (HOSTSYNC) + 5 (FINALDELAY) + 20 + 30
         assert_eq!(r.shutdown_needs_secs, 280);
-        // 420, already a whole minute; 180 + 60 = 240 is lower
+        // 280 x 1.5 = 420; failsafe 300 + app stop 120 = 420
         assert_eq!(r.runtime_left_secs, 420);
         // 522 / 0.36
         assert_eq!(r.full_runtime_secs, Some(1450));
@@ -467,8 +502,64 @@ mod tests {
         assert_eq!(r.on_battery_secs, 600);
         // 420 / 1450 = 29 % + 10
         assert!((r.charge_pct - 38.97).abs() < 0.1, "{}", r.charge_pct);
-        // 90 + 15 + 5 + 30 + 20
-        assert_eq!(r.failsafe_runtime_secs, 160);
+        // the final wait (180) outlasts hosts_off (90): 180 + 15 + 5 + 30 + 20
+        assert_eq!(r.failsafe_runtime_secs, 250);
+        // the defaults agree with their own recommendations
+        let d = RecCfg::default();
+        assert_eq!(d.failsafe_runtime_secs, DEFAULT_FAILSAFE_RUNTIME_SECS);
+        assert!(d.failsafe_runtime_secs >= r.failsafe_runtime_secs);
+        assert_eq!(DEFAULT_RUNTIME_LEFT_SECS, r.runtime_left_secs);
+        assert_eq!(
+            final_wait_warning(d.final_wait_secs, d.offdelay_secs, d.failsafe_runtime_secs),
+            None
+        );
+    }
+
+    #[test]
+    fn the_recommended_failsafe_never_triggers_the_final_wait_warning() {
+        for final_wait in [30, 90, 180, 300, 600, 900] {
+            for offdelay in [10, 20, 60, 600] {
+                for hosts in [None, Some(60), Some(400)] {
+                    let m = Measured {
+                        hosts_off_secs: hosts,
+                        ..Measured::default()
+                    };
+                    let mut ups = reading(false, 80.0, 1500, 7.0);
+                    // the UPS may report another off-delay than the config
+                    ups.offdelay_secs = 20;
+                    let cfg = RecCfg {
+                        failsafe_runtime_secs: 300,
+                        final_wait_secs: final_wait,
+                        offdelay_secs: offdelay,
+                    };
+                    let r = recommend(&m, &ups, &cfg);
+                    assert_eq!(
+                        final_wait_warning(final_wait, offdelay, r.failsafe_runtime_secs),
+                        None,
+                        "final wait {final_wait}, off-delay {offdelay}, hosts {hosts:?}"
+                    );
+                    // and it covers the hosts
+                    let hosts = hosts.unwrap_or(DEFAULT_HOSTS_OFF_SECS);
+                    assert!(r.failsafe_runtime_secs >= hosts + 70);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_runtime_trigger_leaves_room_to_stop_the_apps_before_lb() {
+        let ups = reading(false, 80.0, 1500, 7.0);
+        let m = Measured {
+            app_stop_secs: Some(300),
+            hosts_off_secs: Some(30),
+            ..Measured::default()
+        };
+        let cfg = RecCfg {
+            failsafe_runtime_secs: 600,
+            ..RecCfg::default()
+        };
+        // needs 300 + 30 + 70 = 400, x 1.5 = 600; failsafe 600 + 300 = 900 wins
+        assert_eq!(recommend(&m, &ups, &cfg).runtime_left_secs, 900);
     }
 
     #[test]
@@ -488,18 +579,23 @@ mod tests {
                 },
             ],
         };
-        let r = recommend(&m, &ups, 600);
+        let cfg = RecCfg {
+            failsafe_runtime_secs: 600,
+            ..RecCfg::default()
+        };
+        let r = recommend(&m, &ups, &cfg);
         assert_eq!(r.shutdown_needs_secs, 420);
-        // 600 rounded is 600, but failsafe 600 + 60 wins
-        assert_eq!(r.runtime_left_secs, 660);
+        // 420 x 1.5 = 630 -> 660, but failsafe 600 + app stop 200 = 800 -> 840 wins
+        assert_eq!(r.runtime_left_secs, 840);
         // the 95 W measurement is within 20 % of 90 W: 100 / 5 = 20 min
         assert_eq!(r.full_runtime_secs, Some(1200));
         assert_eq!(r.on_battery_secs, 600);
-        assert_eq!(r.failsafe_runtime_secs, 220);
+        // max(150 hosts, 180 final wait) + 70
+        assert_eq!(r.failsafe_runtime_secs, 250);
         // no full runtime at all: fixed fallbacks
         let mut blind = ups.clone();
         blind.charge_pct = None;
-        let r = recommend(&Measured::default(), &blind, 180);
+        let r = recommend(&Measured::default(), &blind, &RecCfg::default());
         assert_eq!(r.full_runtime_secs, None);
         assert_eq!(r.on_battery_secs, 600);
         assert_eq!(r.charge_pct, 50.0);
@@ -531,7 +627,11 @@ mod tests {
     fn warnings_list() {
         let mut ups = reading(true, 36.0, 200, 7.0);
         ups.charging = true;
-        let r = recommend(&Measured::default(), &ups, 120);
+        let cfg = RecCfg {
+            failsafe_runtime_secs: 120,
+            ..RecCfg::default()
+        };
+        let r = recommend(&Measured::default(), &ups, &cfg);
         let w = warnings(&r, &ups, 120, &["truenas-scale".to_string()]);
         assert_eq!(
             w,
@@ -546,12 +646,12 @@ mod tests {
                 },
                 Warning::FailsafeShort {
                     failsafe_secs: 120,
-                    needs_secs: 160
+                    needs_secs: 250
                 },
             ]
         );
         let calm = reading(false, 100.0, 1500, 7.0);
-        let r = recommend(&Measured::default(), &calm, 180);
-        assert!(warnings(&r, &calm, 180, &[]).is_empty());
+        let r = recommend(&Measured::default(), &calm, &RecCfg::default());
+        assert!(warnings(&r, &calm, 300, &[]).is_empty());
     }
 }
