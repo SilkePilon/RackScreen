@@ -54,8 +54,9 @@ pub struct AppState {
     pub tailscale: crate::tailscale::TsState,
     /// Where the power files live (`/var/lib/rackscreen`).
     pub power_dir: std::path::PathBuf,
-    /// One `nut-setup` run at a time.
-    pub nut_setup_lock: tokio::sync::Mutex<()>,
+    /// One `nut-setup` run at a time; held until the child exits, even when
+    /// the request stopped waiting for it.
+    pub nut_setup_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AppState {
@@ -91,7 +92,7 @@ impl AppState {
             cpu_sampler: Mutex::new(cpu),
             tailscale: crate::tailscale::TsState::real(),
             power_dir: std::path::PathBuf::from(rackscreen_app::power_files::STATE_DIR),
-            nut_setup_lock: tokio::sync::Mutex::new(()),
+            nut_setup_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 

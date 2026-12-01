@@ -365,6 +365,7 @@ fn main() -> Result<()> {
             let setup = rackscreen_ops::nut_setup::NutSetup {
                 sh: &RealShell,
                 nut_dir: "/etc/nut".into(),
+                lock: rackscreen_ops::nut_setup::LOCK_FILE.into(),
                 state_dir: rackscreen_app::power_files::STATE_DIR.into(),
                 user,
                 binary: rackscreen_ops::paths::Paths::system()

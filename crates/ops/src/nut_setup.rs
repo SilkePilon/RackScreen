@@ -146,10 +146,18 @@ fn backup(src: &Path, bak: &Path, text: &str) -> Result<()> {
         .with_context(|| format!("chmod {}", bak.display()))
 }
 
+/// Held for the whole run, so two runs never edit `/etc/nut` at once.
+pub const LOCK_FILE: &str = "/run/rackscreen-nut-setup.lock";
+
+/// The three files nut-setup edits in `/etc/nut`.
+const NUT_FILES: [&str; 3] = ["upsd.users", "upsmon.conf", "ups.conf"];
+
 pub struct NutSetup<'a> {
     pub sh: &'a dyn Shell,
     /// `/etc/nut`
     pub nut_dir: PathBuf,
+    /// [`LOCK_FILE`]
+    pub lock: PathBuf,
     /// `/var/lib/rackscreen`
     pub state_dir: PathBuf,
     /// The service user that owns the state directory.
@@ -199,6 +207,65 @@ fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// An exclusive lock on `path`, or an error right away when another run
+/// holds it. Never follows a symlink.
+fn lock(path: &Path) -> Result<nix::fcntl::Flock<std::fs::File>> {
+    use nix::fcntl::{Flock, FlockArg};
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(path)
+        .with_context(|| format!("open {}", path.display()))?;
+    Flock::lock(f, FlockArg::LockExclusiveNonblock).map_err(|(_, e)| match e {
+        nix::errno::Errno::EWOULDBLOCK => {
+            anyhow::anyhow!("another nut-setup is running; try again when it is done")
+        }
+        e => anyhow::anyhow!("lock {}: {e}", path.display()),
+    })
+}
+
+/// Replace `path` with `data` in one step: a temp file next to it with the
+/// same owner and mode, synced, then renamed over it. A reader (or a power
+/// cut) sees the old file or the new one, never half of it.
+fn replace_file(path: &Path, data: &[u8]) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    refuse_symlink(path)?;
+    let meta = std::fs::metadata(path).with_context(|| format!("stat {}", path.display()))?;
+    let name = path.file_name().context("file name")?.to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.rackscreen.tmp"));
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(e).with_context(|| format!("remove {}", tmp.display()))
+        }
+        _ => {}
+    }
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(data)?;
+            // Only root can change owners; elsewhere (tests) the error is ignored.
+            let _ = std::os::unix::fs::fchown(&f, Some(meta.uid()), Some(meta.gid()));
+            f.set_permissions(std::fs::Permissions::from_mode(meta.mode() & 0o7777))?;
+            f.sync_all()
+        });
+    if let Err(e) = written.and_then(|_| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("write {}", path.display()));
+    }
+    if let Some(dir) = path.parent() {
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
+}
+
 impl NutSetup<'_> {
     /// Hand `path` to the service user (never through a symlink), then set
     /// `mode` if given.
@@ -233,13 +300,18 @@ impl NutSetup<'_> {
         if std::fs::symlink_metadata(&bak).is_err() {
             backup(&path, &bak, &text)?;
         }
-        // write in place: the file keeps its owner (root:nut) and mode
-        std::fs::write(&path, new).with_context(|| format!("write {}", path.display()))?;
+        // the new file keeps the owner (root:nut) and mode of the old one
+        replace_file(&path, new.as_bytes())?;
         out(format!("{name}: updated (backup {name}.rackscreen.bak)"));
         Ok(true)
     }
 
     pub fn run(&self, out: &mut dyn FnMut(String)) -> Result<()> {
+        let _lock = lock(&self.lock)?;
+        // refuse before anything changes, not halfway through
+        for name in NUT_FILES {
+            refuse_symlink(&self.nut_dir.join(name))?;
+        }
         std::fs::create_dir_all(&self.state_dir)
             .with_context(|| format!("create {}", self.state_dir.display()))?;
         self.own(&self.state_dir, Some(0o750))?;
@@ -430,6 +502,7 @@ mod tests {
             sh,
             nut_dir: nut,
             state_dir: root.join("state"),
+            lock: root.join("nut-setup.lock"),
             user: "silke".into(),
             binary: "/usr/local/bin/rackscreen".into(),
             ups: "apc".into(),
@@ -511,6 +584,69 @@ mod tests {
     }
 
     #[test]
+    fn a_second_nut_setup_at_the_same_time_fails_fast() {
+        let root = tempfile::tempdir().unwrap();
+        let sh = FakeShell::new();
+        let setup = fixture(&sh, root.path());
+        let held = std::fs::File::create(&setup.lock).unwrap();
+        let _held = nix::fcntl::Flock::lock(held, nix::fcntl::FlockArg::LockExclusiveNonblock)
+            .map_err(|(_, e)| e)
+            .unwrap();
+        let err = setup.run(&mut |_| {}).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("another nut-setup is running"),
+            "{err:#}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(setup.nut_dir.join("ups.conf")).unwrap(),
+            UPS
+        );
+        assert!(!sh.called("systemctl"));
+        drop(_held);
+        setup.run(&mut |_| {}).unwrap();
+    }
+
+    #[test]
+    fn nut_files_are_replaced_whole_and_keep_their_mode() {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let sh = FakeShell::new();
+        let setup = fixture(&sh, root.path());
+        let ups = setup.nut_dir.join("ups.conf");
+        std::fs::set_permissions(&ups, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let before = std::fs::metadata(&ups).unwrap().ino();
+        setup.run(&mut |_| {}).unwrap();
+        let after = std::fs::metadata(&ups).unwrap();
+        // a new inode: written next to it and renamed over, never truncated in place
+        assert_ne!(after.ino(), before);
+        assert_eq!(after.mode() & 0o777, 0o640);
+        assert!(std::fs::read_to_string(&ups)
+            .unwrap()
+            .contains("offdelay = 20"));
+        let left: Vec<_> = std::fs::read_dir(&setup.nut_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn a_symlinked_nut_file_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let sh = FakeShell::new();
+        let setup = fixture(&sh, root.path());
+        let target = root.path().join("elsewhere");
+        std::fs::write(&target, UPS).unwrap();
+        let ups = setup.nut_dir.join("ups.conf");
+        std::fs::remove_file(&ups).unwrap();
+        std::os::unix::fs::symlink(&target, &ups).unwrap();
+        let err = setup.run(&mut |_| {}).unwrap_err();
+        assert!(format!("{err:#}").contains("symlink"), "{err:#}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), UPS);
+    }
+
+    #[test]
     fn run_writes_files_once_and_keeps_passwords() {
         let root = tempfile::tempdir().unwrap();
         let nut = root.path().join("nut");
@@ -524,6 +660,7 @@ mod tests {
             sh: &sh,
             nut_dir: nut.clone(),
             state_dir: state.clone(),
+            lock: root.path().join("nut-setup.lock"),
             user: "silke".into(),
             binary: "/usr/local/bin/rackscreen".into(),
             ups: "apc".into(),
