@@ -1,4 +1,4 @@
-//! `rackscreen power-final`: NUT's SHUTDOWNCMD on the RackScreen Pi. Waits until every other machine on the UPS stops answering ping, logs how long that took, then powers the Pi off. It never waits past the battery: once the UPS reports only the Pi's halt plus the off-delay (and a margin) of runtime, it powers off at once.
+//! `rackscreen power-final`: NUT's SHUTDOWNCMD on the RackScreen Pi. Waits until every other machine on the UPS stops answering ping, logs how long that took, then powers the Pi off. It never waits past the battery: once the UPS reports only the Pi's halt plus the off-delay (and a margin) of runtime, or says LB without a runtime, it powers off at once. Without a battery reading it waits for the hosts, bounded by `final_wait_secs`.
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -20,16 +20,14 @@ const MIN_WAIT_SECS: u32 = 30;
 const MAX_WAIT_SECS: u32 = 900;
 /// Failed pings in a row before a host counts as dark.
 const MISSES: u32 = 2;
-/// Reads in a row without an answer from upsd before power-final assumes
-/// the worst about the battery.
-const BATTERY_MISSES: u32 = 2;
-
 /// What `upsc` said about the battery.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Battery {
     pub runtime_secs: Option<u32>,
-    /// `ups.status` holds `LB` or `FSD`.
-    pub low_or_fsd: bool,
+    /// `ups.status` holds `LB`: the UPS itself says the battery is low.
+    pub low_battery: bool,
+    /// `ups.status` holds `FSD`.
+    pub fsd: bool,
     /// `ups.delay.shutdown`, when the UPS reports it.
     pub offdelay_secs: Option<u32>,
 }
@@ -51,7 +49,8 @@ pub fn parse_upsc(text: &str) -> Battery {
     let status: Vec<&str> = get("ups.status").unwrap_or("").split_whitespace().collect();
     Battery {
         runtime_secs: secs("battery.runtime"),
-        low_or_fsd: status.contains(&"LB") || status.contains(&"FSD"),
+        low_battery: status.contains(&"LB"),
+        fsd: status.contains(&"FSD"),
         offdelay_secs: secs("ups.delay.shutdown"),
     }
 }
@@ -75,43 +74,67 @@ fn upsc_target(file: Option<&HostsFile>) -> String {
 }
 
 /// Decides, read by read, when the battery no longer allows waiting.
+/// Only a reading that says so stops the wait: when the Pi powers off, the
+/// UPS cuts every machine about `offdelay` seconds later, so stopping early
+/// on a guess would cut nodes that are still shutting down.
 pub struct BatteryWatch {
     /// `power.ups_offdelay_secs` from the hosts file.
     offdelay_secs: u32,
-    misses: u32,
+    /// Why the battery could not be read, the first time.
+    unavailable: Option<String>,
 }
 
 impl BatteryWatch {
     pub fn new(offdelay_secs: u32) -> BatteryWatch {
         BatteryWatch {
             offdelay_secs,
-            misses: 0,
+            unavailable: None,
         }
     }
 
-    /// `Some(why)` when the Pi must power off now. `None` = upsd did not
-    /// answer.
-    pub fn check(&mut self, reading: Option<Battery>) -> Option<String> {
+    /// Why the battery could not be read, the first time it could not.
+    pub fn unavailable(&self) -> Option<&str> {
+        self.unavailable.as_deref()
+    }
+
+    fn note_unavailable(&mut self, why: String) {
+        if self.unavailable.is_none() {
+            eprintln!(
+                "power-final: battery check unavailable ({why}); waiting for the hosts up to final_wait_secs"
+            );
+            self.unavailable = Some(why);
+        }
+    }
+
+    /// `Some(why)` when the Pi must power off now:
+    /// - a runtime at or below the Pi's reserve;
+    /// - no runtime, but the UPS itself says `LB`.
+    ///
+    /// Anything else (no runtime with only `FSD`, upsc missing, upsd down
+    /// or silent) keeps waiting, bounded by `final_wait_secs`.
+    pub fn check(&mut self, reading: Result<Battery, String>) -> Option<String> {
         match reading {
-            Some(b) => {
-                if let Some(r) = b.runtime_secs {
-                    self.misses = 0;
-                    let offdelay = self.offdelay_secs.max(b.offdelay_secs.unwrap_or(0));
-                    let reserve = battery_reserve_secs(offdelay);
-                    return (r <= reserve).then(|| {
-                        format!("battery runtime {r} s is down to the Pi's reserve ({reserve} s)")
-                    });
-                }
-                // the UPS answered without a runtime: nothing to wait on
-                // while it says the battery is low or shutting down
-                self.misses = 0;
-                b.low_or_fsd
-                    .then(|| "the UPS reports no battery runtime while LB/FSD is set".into())
+            Ok(Battery {
+                runtime_secs: Some(r),
+                offdelay_secs,
+                ..
+            }) => {
+                let offdelay = self.offdelay_secs.max(offdelay_secs.unwrap_or(0));
+                let reserve = battery_reserve_secs(offdelay);
+                (r <= reserve).then(|| {
+                    format!("battery runtime {r} s is down to the Pi's reserve ({reserve} s)")
+                })
             }
-            None => {
-                self.misses += 1;
-                (self.misses >= BATTERY_MISSES)
-                    .then(|| "no battery reading from upsd; assuming the worst".into())
+            Ok(b) if b.low_battery => {
+                Some("the UPS says battery low (LB) and reports no runtime".into())
+            }
+            Ok(_) => {
+                self.note_unavailable("the UPS reports no battery.runtime".into());
+                None
+            }
+            Err(e) => {
+                self.note_unavailable(e);
+                None
             }
         }
     }
@@ -224,20 +247,69 @@ fn max_wait(file: Option<&HostsFile>) -> Duration {
     })
 }
 
+/// Where the distributions put `upsc`: Debian 13, Fedora and Raspberry Pi
+/// OS on trixie in /usr/bin, Debian 12 in /bin. Never looked up on PATH:
+/// upsmon's SHUTDOWNCMD runs with whatever environment upsmon has.
+pub const UPSC_PATHS: [&str; 2] = ["/usr/bin/upsc", "/bin/upsc"];
+/// One `upsc` call; a hung upsd must not hold power-final up.
+const UPSC_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The first of [`UPSC_PATHS`] that exists.
+pub fn find_upsc(exists: &dyn Fn(&Path) -> bool) -> Option<&'static str> {
+    UPSC_PATHS.into_iter().find(|p| exists(Path::new(p)))
+}
+
+/// Runs `program args` and parses its output as `upsc`'s, or says why
+/// there is no reading. Killed after `timeout`.
+pub fn read_upsc_with(program: &str, args: &[&str], timeout: Duration) -> Result<Battery, String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if start.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{program} did not answer within {} s",
+                    timeout.as_secs_f32()
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => return Err(format!("wait for {program}: {e}")),
+        }
+    };
+    let mut out = String::new();
+    if let Some(mut o) = child.stdout.take() {
+        let _ = o.read_to_string(&mut out);
+    }
+    if !status.success() {
+        return Err(format!("{program} failed ({status})"));
+    }
+    Ok(parse_upsc(&out))
+}
+
 pub fn run(sh: &dyn Shell, state_dir: &Path) -> Result<()> {
     let start = Instant::now();
     let file = HostsFile::load(state_dir).ok().flatten();
     let target = upsc_target(file.as_ref());
+    let upsc = find_upsc(&|p| p.exists());
     run_with(
         sh,
         state_dir,
         &mut |d| std::thread::sleep(d),
         &mut || start.elapsed(),
-        &mut || {
-            sh.run("upsc", &[&target])
-                .ok()
-                .filter(|o| o.success())
-                .map(|o| parse_upsc(&o.stdout))
+        &mut || match upsc {
+            Some(p) => read_upsc_with(p, &[&target], UPSC_TIMEOUT),
+            None => Err(format!("upsc not found ({})", UPSC_PATHS.join(", "))),
         },
     )
 }
@@ -249,7 +321,7 @@ pub fn run_with(
     state_dir: &Path,
     sleep: &mut dyn FnMut(Duration),
     elapsed: &mut dyn FnMut() -> Duration,
-    read_battery: &mut dyn FnMut() -> Option<Battery>,
+    read_battery: &mut dyn FnMut() -> Result<Battery, String>,
 ) -> Result<()> {
     let file = HostsFile::load(state_dir).ok().flatten();
     let max = max_wait(file.as_ref());
@@ -299,6 +371,10 @@ pub fn run_with(
             None,
         ),
     };
+    let text = match watch.unavailable() {
+        Some(why) => format!("{text} (battery check unavailable: {why})"),
+        None => text,
+    };
     // The log is best effort: never block the power-off on it, and never
     // write through a symlink as root.
     if !is_symlink(&state_dir.join(LOG_FILE)) {
@@ -325,11 +401,22 @@ mod tests {
     use rackscreen_app::power_files::Host;
     use std::cell::Cell;
 
-    fn full() -> Option<Battery> {
-        Some(Battery {
+    fn full() -> Result<Battery, String> {
+        Ok(Battery {
             runtime_secs: Some(1500),
-            low_or_fsd: true,
+            fsd: true,
             offdelay_secs: Some(20),
+            ..Battery::default()
+        })
+    }
+
+    /// The UPS on battery with `runtime` left, FSD set (the armed path).
+    fn at(runtime: u32) -> Result<Battery, String> {
+        Ok(Battery {
+            runtime_secs: Some(runtime),
+            fsd: true,
+            offdelay_secs: Some(20),
+            ..Battery::default()
         })
     }
 
@@ -392,48 +479,56 @@ mod tests {
     #[test]
     fn the_battery_watch_keeps_the_pis_reserve() {
         let mut w = BatteryWatch::new(20);
-        let at = |r: u32| {
-            Some(Battery {
-                runtime_secs: Some(r),
-                low_or_fsd: true,
-                offdelay_secs: Some(20),
-            })
-        };
         // reserve: 30 s halt + 20 s off-delay + 20 s margin = 70 s
         assert_eq!(w.check(at(71)), None);
         assert!(w.check(at(70)).unwrap().contains("reserve (70 s)"));
         // the larger off-delay wins: the UPS says 60 s
         let mut w = BatteryWatch::new(20);
-        let b = Some(Battery {
+        let b = Ok(Battery {
             runtime_secs: Some(100),
-            low_or_fsd: true,
             offdelay_secs: Some(60),
+            ..Battery::default()
         });
         assert!(w.check(b).is_some());
+        assert_eq!(w.unavailable(), None);
     }
 
     #[test]
-    fn the_battery_watch_assumes_the_worst_without_a_reading() {
-        // the UPS answers but has no runtime while LB/FSD is set: stop now
+    fn low_battery_without_a_runtime_stops_the_wait() {
         let mut w = BatteryWatch::new(20);
-        let no_runtime = |low_or_fsd| {
-            Some(Battery {
-                runtime_secs: None,
-                low_or_fsd,
-                offdelay_secs: None,
+        let lb = Ok(Battery {
+            low_battery: true,
+            fsd: true,
+            ..Battery::default()
+        });
+        assert!(w.check(lb).unwrap().contains("LB"));
+    }
+
+    #[test]
+    fn fsd_alone_without_a_runtime_keeps_waiting() {
+        let mut w = BatteryWatch::new(20);
+        let fsd = || {
+            Ok(Battery {
+                fsd: true,
+                ..Battery::default()
             })
         };
-        assert!(w.check(no_runtime(true)).is_some());
-        // no runtime, but no LB/FSD either (e.g. on mains): keep waiting
-        assert_eq!(w.check(no_runtime(false)), None);
-        // upsd silent: one miss is a hiccup, two in a row stop the wait
-        assert_eq!(w.check(None), None);
-        assert!(w.check(None).is_some());
-        // a good reading in between resets the count
+        for _ in 0..10 {
+            assert_eq!(w.check(fsd()), None);
+        }
+        assert_eq!(w.unavailable(), Some("the UPS reports no battery.runtime"));
+    }
+
+    #[test]
+    fn a_failed_read_keeps_waiting_and_remembers_the_first_reason() {
         let mut w = BatteryWatch::new(20);
-        assert_eq!(w.check(None), None);
-        assert_eq!(w.check(full()), None);
-        assert_eq!(w.check(None), None);
+        for _ in 0..10 {
+            assert_eq!(w.check(Err("upsc not found".into())), None);
+        }
+        assert_eq!(w.check(Err("upsd down".into())), None);
+        assert_eq!(w.unavailable(), Some("upsc not found"));
+        // a good reading later still counts
+        assert!(w.check(at(10)).is_some());
     }
 
     #[test]
@@ -445,13 +540,15 @@ mod tests {
             b,
             Battery {
                 runtime_secs: Some(522),
-                low_or_fsd: true,
+                low_battery: true,
+                fsd: false,
                 offdelay_secs: Some(20),
             }
         );
         let b = parse_upsc("ups.status: OL CHRG\n");
         assert_eq!(b, Battery::default());
-        assert!(parse_upsc("ups.status: FSD OB\n").low_or_fsd);
+        let b = parse_upsc("ups.status: FSD OB\n");
+        assert!(b.fsd && !b.low_battery);
     }
 
     fn hosts(dir: &Path, ips: &[&str], wait: u32) {
@@ -474,7 +571,7 @@ mod tests {
     fn run_fake(
         sh: &FakeShell,
         dir: &Path,
-        battery: &mut dyn FnMut(u64) -> Option<Battery>,
+        battery: &mut dyn FnMut(u64) -> Result<Battery, String>,
     ) -> u64 {
         let t = Cell::new(0u64);
         run_with(
@@ -518,11 +615,7 @@ mod tests {
         // the host never goes dark; the battery loses 5 s of runtime a second
         sh.respond("ping", Output::ok(""));
         let waited = run_fake(&sh, dir.path(), &mut |t| {
-            Some(Battery {
-                runtime_secs: Some(200u64.saturating_sub(5 * t) as u32),
-                low_or_fsd: true,
-                offdelay_secs: Some(20),
-            })
+            at(200u64.saturating_sub(5 * t) as u32)
         });
         // 200 - 5 t <= 70 from t = 26 s; checked every 2 s
         assert_eq!(waited, 26);
@@ -538,33 +631,97 @@ mod tests {
     }
 
     #[test]
-    fn a_silent_upsd_on_a_shutdown_does_not_hold_the_pi_up() {
+    fn without_a_battery_reading_power_final_waits_for_the_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        hosts(dir.path(), &["192.168.0.9"], 180);
+        let sh = FakeShell::new();
+        // the host keeps answering; upsc cannot be run at all
+        let waited = run_fake(&sh, dir.path(), &mut |_| {
+            Err("upsc not found (/usr/bin/upsc, /bin/upsc)".into())
+        });
+        assert_eq!(waited, 180, "bounded by final_wait_secs only");
+        let log = last_log(dir.path());
+        assert!(
+            log.text
+                .contains("battery check unavailable: upsc not found"),
+            "{}",
+            log.text
+        );
+        assert_eq!(log.text.matches("unavailable").count(), 1, "{}", log.text);
+        // the same with FSD set and no runtime: the hosts still get their time
+        let sh = FakeShell::new();
+        sh.respond("ping", Output::fail(1, ""));
+        let waited = run_fake(&sh, dir.path(), &mut |_| {
+            Ok(Battery {
+                fsd: true,
+                ..Battery::default()
+            })
+        });
+        assert_eq!(waited, 2, "stops when the hosts are dark, not before");
+        assert_eq!(last_log(dir.path()).kind, "hosts_off");
+    }
+
+    #[test]
+    fn low_battery_without_a_runtime_powers_the_pi_off() {
         let dir = tempfile::tempdir().unwrap();
         hosts(dir.path(), &["192.168.0.9"], 180);
         let sh = FakeShell::new();
         sh.respond("ping", Output::ok(""));
-        let waited = run_fake(&sh, dir.path(), &mut |_| None);
-        assert_eq!(waited, 2);
-        assert!(last_log(dir.path()).text.contains("no battery reading"));
+        let waited = run_fake(&sh, dir.path(), &mut |t| {
+            Ok(Battery {
+                low_battery: t >= 30,
+                fsd: true,
+                ..Battery::default()
+            })
+        });
+        assert_eq!(waited, 30);
+        assert!(last_log(dir.path())
+            .text
+            .contains("powering off with 1 hosts"));
     }
 
     #[test]
-    fn upsc_reads_the_target_from_the_hosts_file() {
-        let dir = tempfile::tempdir().unwrap();
-        HostsFile {
+    fn upsc_is_found_by_absolute_path_only() {
+        assert_eq!(find_upsc(&|_| true), Some("/usr/bin/upsc"));
+        assert_eq!(
+            find_upsc(&|p| p == Path::new("/bin/upsc")),
+            Some("/bin/upsc")
+        );
+        assert_eq!(find_upsc(&|_| false), None);
+    }
+
+    #[test]
+    fn upsc_runs_are_parsed_bounded_and_failures_explained() {
+        let ok = read_upsc_with(
+            "/bin/sh",
+            &[
+                "-c",
+                "echo 'battery.runtime: 300'; echo 'ups.status: OB LB'",
+            ],
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(ok.runtime_secs, Some(300));
+        assert!(ok.low_battery);
+        let e = read_upsc_with("/bin/sh", &["-c", "exit 1"], Duration::from_secs(5)).unwrap_err();
+        assert!(e.contains("failed"), "{e}");
+        let t = Instant::now();
+        let e =
+            read_upsc_with("/bin/sh", &["-c", "sleep 10"], Duration::from_millis(200)).unwrap_err();
+        assert!(e.contains("did not answer"), "{e}");
+        assert!(t.elapsed() < Duration::from_secs(3));
+        let e = read_upsc_with("/nonexistent/upsc", &[], Duration::from_secs(1)).unwrap_err();
+        assert!(e.contains("cannot run"), "{e}");
+    }
+
+    #[test]
+    fn the_upsc_target_comes_from_the_hosts_file() {
+        let good = HostsFile {
             upsc: "ups1@10.0.0.2:3493".into(),
             ..HostsFile::default()
-        }
-        .save(dir.path())
-        .unwrap();
-        let sh = FakeShell::new();
-        sh.respond(
-            "upsc",
-            Output::ok("battery.runtime: 10\nups.status: OB LB\n"),
-        );
-        run(&sh, dir.path()).unwrap();
-        assert!(sh.called("upsc ups1@10.0.0.2:3493"), "{:?}", sh.calls());
-        assert!(sh.called("systemctl poweroff"));
+        };
+        assert_eq!(upsc_target(Some(&good)), "ups1@10.0.0.2:3493");
+        assert_eq!(upsc_target(None), DEFAULT_UPSC);
         // anything that could pass as an option falls back to the default
         let bad = HostsFile {
             upsc: "-h".into(),
@@ -611,13 +768,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         hosts(dir.path(), &[], 180);
         let sh = FakeShell::new();
-        let waited = run_fake(&sh, dir.path(), &mut |t| {
-            Some(Battery {
-                runtime_secs: Some(if t < 10 { 500 } else { 60 }),
-                low_or_fsd: true,
-                offdelay_secs: Some(20),
-            })
-        });
+        let waited = run_fake(&sh, dir.path(), &mut |t| at(if t < 10 { 500 } else { 60 }));
         assert_eq!(waited, 10);
     }
 
@@ -626,13 +777,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sh = FakeShell::new();
         assert_eq!(run_fake(&sh, dir.path(), &mut |_| full()), 180);
-        let waited = run_fake(&sh, dir.path(), &mut |t| {
-            Some(Battery {
-                runtime_secs: Some(if t < 40 { 500 } else { 60 }),
-                low_or_fsd: true,
-                offdelay_secs: None,
-            })
-        });
+        let waited = run_fake(&sh, dir.path(), &mut |t| at(if t < 40 { 500 } else { 60 }));
         assert_eq!(waited, 40);
     }
 
