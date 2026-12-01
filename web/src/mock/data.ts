@@ -159,7 +159,7 @@ export function defaultConfig(): Config {
       mode: "dry",
       nut: { host: "127.0.0.1", port: 3493, ups: "apc" },
       triggers: {
-        runtime_left: { enabled: true, secs: 420 },
+        runtime_left: { enabled: true, secs: 480 },
         on_battery: { enabled: true, secs: 600 },
         charge: { enabled: false, pct: 50 },
       },

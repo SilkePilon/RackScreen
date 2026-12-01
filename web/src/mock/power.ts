@@ -69,9 +69,9 @@ function status(mode: PowerStatus["mode"]): PowerStatus {
     hosts,
     recs: {
       shutdown_needs_secs: 280,
-      runtime_left_secs: 420,
+      runtime_left_secs: 480,
       on_battery_secs: 600,
-      charge_pct: 38.6,
+      charge_pct: 42.7,
       failsafe_runtime_secs: 250,
       full_runtime_secs: 1470,
     },

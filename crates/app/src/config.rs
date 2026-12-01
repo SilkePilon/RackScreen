@@ -605,6 +605,8 @@ impl PowerCfg {
             failsafe_runtime_secs: self.failsafe.runtime_secs,
             final_wait_secs: self.final_wait_secs,
             offdelay_secs: self.ups_offdelay_secs,
+            app_stop_timeout_secs: self.app_stop_timeout_secs,
+            volume_detach_timeout_secs: self.volume_detach_timeout_secs,
         }
     }
 
@@ -2314,7 +2316,7 @@ mod tests {
         assert_eq!(cfg.power.nut.port, 3493);
         assert_eq!(cfg.power.nut.ups, "apc");
         assert_eq!(cfg.power.failsafe.runtime_secs, 300);
-        assert_eq!(cfg.power.triggers.runtime_left.secs, 420);
+        assert_eq!(cfg.power.triggers.runtime_left.secs, 480);
         assert_eq!(cfg.power.final_wait_secs, 180);
         // the defaults never warn about themselves
         assert_eq!(
@@ -2335,12 +2337,54 @@ mod tests {
         assert!(!yaml.contains("power"), "{yaml}");
 
         let s = cfg.power.settings();
-        assert_eq!(s.triggers.runtime_left_secs, Some(420));
+        assert_eq!(s.triggers.runtime_left_secs, Some(480));
         assert_eq!(s.triggers.on_battery_secs, Some(600));
         assert_eq!(s.triggers.charge_pct, None);
         assert_eq!(s.takeover_delay_secs, 5);
         let r = cfg.power.rules();
         assert_eq!(r.keep_namespaces, cfg.power.keep_namespaces);
+    }
+
+    #[test]
+    fn applying_the_power_recommendations_always_validates() {
+        use rackscreen_core::power::{recommend, Measured, UpsReading};
+        let ups = UpsReading {
+            charge_pct: Some(80.0),
+            runtime_secs: Some(1500),
+            load_pct: 7.0,
+            nominal_w: 900.0,
+            offdelay_secs: 20,
+            ..UpsReading::default()
+        };
+        for failsafe in [60, 180, 300, 900] {
+            for final_wait in [30, 180, 600, 900] {
+                for app in [None, Some(60), Some(900)] {
+                    let mut p = PowerCfg::default();
+                    p.failsafe.runtime_secs = failsafe;
+                    p.final_wait_secs = final_wait;
+                    p.triggers.runtime_left.secs = 3600;
+                    let m = Measured {
+                        app_stop_secs: app,
+                        ..Measured::default()
+                    };
+                    let r = recommend(&m, &ups, &p.rec_cfg());
+                    // the failsafe one alone, then the runtime one too
+                    p.failsafe.runtime_secs = r.failsafe_runtime_secs;
+                    p.triggers.runtime_left.secs = r.runtime_left_secs;
+                    p.validate().unwrap_or_else(|e| {
+                        panic!("failsafe {failsafe}, final wait {final_wait}, app {app:?}: {e:#}")
+                    });
+                    // applying only the failsafe one keeps the old trigger valid too
+                    let mut only = PowerCfg::default();
+                    only.failsafe.runtime_secs = failsafe;
+                    only.final_wait_secs = final_wait;
+                    only.triggers.runtime_left.secs =
+                        recommend(&m, &ups, &only.rec_cfg()).runtime_left_secs;
+                    only.failsafe.runtime_secs = r.failsafe_runtime_secs;
+                    only.validate().unwrap();
+                }
+            }
+        }
     }
 
     #[test]
@@ -2361,7 +2405,7 @@ power:
         assert_eq!(cfg.power.mode, rackscreen_core::power::Mode::Armed);
         assert_eq!(cfg.power.settings().triggers.charge_pct, Some(40.0));
         assert_eq!(
-            cfg.power.triggers.runtime_left.secs, 420,
+            cfg.power.triggers.runtime_left.secs, 480,
             "untouched defaults stay"
         );
         cfg.validate().unwrap();

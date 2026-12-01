@@ -249,9 +249,20 @@ pub fn full_runtime(m: &Measured, ups: &UpsReading) -> Option<u32> {
 /// `power.failsafe.runtime_secs` by default.
 pub const DEFAULT_FAILSAFE_RUNTIME_SECS: u32 = 300;
 /// `power.triggers.runtime_left.secs` by default.
-pub const DEFAULT_RUNTIME_LEFT_SECS: u32 = 420;
+pub const DEFAULT_RUNTIME_LEFT_SECS: u32 = 480;
 /// `power.final_wait_secs` by default.
 pub const DEFAULT_FINAL_WAIT_SECS: u32 = 180;
+/// `power.app_stop_timeout_secs` by default.
+pub const DEFAULT_APP_STOP_TIMEOUT_SECS: u32 = 180;
+/// `power.volume_detach_timeout_secs` by default.
+pub const DEFAULT_VOLUME_DETACH_TIMEOUT_SECS: u32 = 120;
+/// The most `power.failsafe.runtime_secs` may be (config validation).
+pub const FAILSAFE_MAX_SECS: u32 = 900;
+/// The most `power.triggers.runtime_left.secs` may be (config validation).
+pub const RUNTIME_LEFT_MAX_SECS: u32 = 3600;
+/// Room after the apps stopped for the Longhorn volumes to detach, before
+/// NUT's LB may come.
+pub const VOLUME_MARGIN_SECS: u32 = 60;
 
 /// The config values the recommendations depend on.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -260,6 +271,8 @@ pub struct RecCfg {
     pub final_wait_secs: u32,
     /// `power.ups_offdelay_secs`: what nut-setup gives the UPS.
     pub offdelay_secs: u32,
+    pub app_stop_timeout_secs: u32,
+    pub volume_detach_timeout_secs: u32,
 }
 
 impl Default for RecCfg {
@@ -268,24 +281,36 @@ impl Default for RecCfg {
             failsafe_runtime_secs: DEFAULT_FAILSAFE_RUNTIME_SECS,
             final_wait_secs: DEFAULT_FINAL_WAIT_SECS,
             offdelay_secs: DEFAULT_OFFDELAY_SECS,
+            app_stop_timeout_secs: DEFAULT_APP_STOP_TIMEOUT_SECS,
+            volume_detach_timeout_secs: DEFAULT_VOLUME_DETACH_TIMEOUT_SECS,
         }
     }
 }
 
-/// - Runtime trigger: 1.5 x what a shutdown needs, and never so close to
-///   the failsafe that NUT's LB comes before the apps are stopped
-///   (failsafe + app stop), in whole minutes.
 /// - Failsafe runtime: on LB the Pi waits for the hosts (up to
 ///   `final_wait_secs`), then halts and the UPS waits its off-delay, so it
 ///   covers the longer of `hosts_off` and the final wait plus that; it never
-///   asks for less than the final-wait warning does.
+///   asks for less than the final-wait warning does, nor more than the
+///   config allows.
+/// - Runtime trigger: 1.5 x what a shutdown needs, and never so close to
+///   the failsafe (the larger of the configured and the recommended one)
+///   that NUT's LB comes before the run reaches FSD: the app stop plus
+///   [`VOLUME_MARGIN_SECS`] for the volumes, at most what the two step
+///   timeouts allow; in whole minutes, at most the config's maximum.
 pub fn recommend(m: &Measured, ups: &UpsReading, cfg: &RecCfg) -> Recs {
     let app = m.app_stop_secs.unwrap_or(DEFAULT_APP_STOP_SECS);
     let hosts = m.hosts_off_secs.unwrap_or(DEFAULT_HOSTS_OFF_SECS);
     let needs = app + hosts + primary_overhead(ups.offdelay_secs);
-    let runtime_left = ceil_min(needs * 3 / 2).max(ceil_min(cfg.failsafe_runtime_secs + app));
     let offdelay = ups.offdelay_secs.max(cfg.offdelay_secs);
-    let failsafe = hosts.max(cfg.final_wait_secs) + primary_overhead(offdelay);
+    let failsafe =
+        (hosts.max(cfg.final_wait_secs) + primary_overhead(offdelay)).min(FAILSAFE_MAX_SECS);
+    let before_fsd =
+        (app + VOLUME_MARGIN_SECS).min(cfg.app_stop_timeout_secs + cfg.volume_detach_timeout_secs);
+    let runtime_left = ceil_min(needs * 3 / 2)
+        .max(ceil_min(
+            cfg.failsafe_runtime_secs.max(failsafe) + before_fsd,
+        ))
+        .min(RUNTIME_LEFT_MAX_SECS);
     let full = full_runtime(m, ups);
     let on_battery = match full {
         Some(f) => (f / 2 / 60 * 60).clamp(60, 600),
@@ -494,14 +519,15 @@ mod tests {
         let r = recommend(&Measured::default(), &ups, &RecCfg::default());
         // 120 + 90 + 15 (HOSTSYNC) + 5 (FINALDELAY) + 20 + 30
         assert_eq!(r.shutdown_needs_secs, 280);
-        // 280 x 1.5 = 420; failsafe 300 + app stop 120 = 420
-        assert_eq!(r.runtime_left_secs, 420);
+        // 280 x 1.5 = 420; but failsafe 300 + app stop 120 + 60 for the
+        // volumes = 480 wins
+        assert_eq!(r.runtime_left_secs, 480);
         // 522 / 0.36
         assert_eq!(r.full_runtime_secs, Some(1450));
         // half of 1450 = 725 -> 720, capped at 600
         assert_eq!(r.on_battery_secs, 600);
-        // 420 / 1450 = 29 % + 10
-        assert!((r.charge_pct - 38.97).abs() < 0.1, "{}", r.charge_pct);
+        // 480 / 1450 = 33 % + 10
+        assert!((r.charge_pct - 43.10).abs() < 0.1, "{}", r.charge_pct);
         // the final wait (180) outlasts hosts_off (90): 180 + 15 + 5 + 30 + 20
         assert_eq!(r.failsafe_runtime_secs, 250);
         // the defaults agree with their own recommendations
@@ -509,6 +535,7 @@ mod tests {
         assert_eq!(d.failsafe_runtime_secs, DEFAULT_FAILSAFE_RUNTIME_SECS);
         assert!(d.failsafe_runtime_secs >= r.failsafe_runtime_secs);
         assert_eq!(DEFAULT_RUNTIME_LEFT_SECS, r.runtime_left_secs);
+        assert_eq!(DEFAULT_RUNTIME_LEFT_SECS, 480);
         assert_eq!(
             final_wait_warning(d.final_wait_secs, d.offdelay_secs, d.failsafe_runtime_secs),
             None
@@ -528,19 +555,56 @@ mod tests {
                     // the UPS may report another off-delay than the config
                     ups.offdelay_secs = 20;
                     let cfg = RecCfg {
-                        failsafe_runtime_secs: 300,
                         final_wait_secs: final_wait,
                         offdelay_secs: offdelay,
+                        ..RecCfg::default()
                     };
                     let r = recommend(&m, &ups, &cfg);
-                    assert_eq!(
-                        final_wait_warning(final_wait, offdelay, r.failsafe_runtime_secs),
-                        None,
-                        "final wait {final_wait}, off-delay {offdelay}, hosts {hosts:?}"
-                    );
-                    // and it covers the hosts
+                    let what =
+                        format!("final wait {final_wait}, off-delay {offdelay}, hosts {hosts:?}");
                     let hosts = hosts.unwrap_or(DEFAULT_HOSTS_OFF_SECS);
-                    assert!(r.failsafe_runtime_secs >= hosts + 70);
+                    let wanted = hosts.max(final_wait) + 50 + offdelay;
+                    if wanted <= FAILSAFE_MAX_SECS {
+                        assert_eq!(
+                            final_wait_warning(final_wait, offdelay, r.failsafe_runtime_secs),
+                            None,
+                            "{what}"
+                        );
+                        assert!(r.failsafe_runtime_secs >= hosts + 50 + offdelay, "{what}");
+                    } else {
+                        // more than the config allows: the most it allows
+                        assert_eq!(r.failsafe_runtime_secs, FAILSAFE_MAX_SECS, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_recommendations_can_always_be_applied_together() {
+        // applying the failsafe recommendation never breaks
+        // runtime_left >= failsafe, whatever the config holds now
+        for failsafe in [60, 120, 300, 600, 900] {
+            for final_wait in [30, 180, 900] {
+                for app in [None, Some(30), Some(600)] {
+                    let m = Measured {
+                        app_stop_secs: app,
+                        ..Measured::default()
+                    };
+                    let cfg = RecCfg {
+                        failsafe_runtime_secs: failsafe,
+                        final_wait_secs: final_wait,
+                        ..RecCfg::default()
+                    };
+                    let r = recommend(&m, &reading(false, 80.0, 1500, 7.0), &cfg);
+                    let what = format!("failsafe {failsafe}, final wait {final_wait}, app {app:?}");
+                    assert!(
+                        (60..=FAILSAFE_MAX_SECS).contains(&r.failsafe_runtime_secs),
+                        "{what}"
+                    );
+                    assert!(r.runtime_left_secs >= r.failsafe_runtime_secs, "{what}");
+                    assert!(r.runtime_left_secs >= failsafe, "{what}");
+                    assert!(r.runtime_left_secs <= 3600, "{what}");
                 }
             }
         }
@@ -549,17 +613,35 @@ mod tests {
     #[test]
     fn the_runtime_trigger_leaves_room_to_stop_the_apps_before_lb() {
         let ups = reading(false, 80.0, 1500, 7.0);
+        let at = |app: u32, failsafe: u32| {
+            let m = Measured {
+                app_stop_secs: Some(app),
+                hosts_off_secs: Some(30),
+                ..Measured::default()
+            };
+            let cfg = RecCfg {
+                failsafe_runtime_secs: failsafe,
+                ..RecCfg::default()
+            };
+            recommend(&m, &ups, &cfg).runtime_left_secs
+        };
+        // failsafe 600 + app 100 + 60 for the volumes = 760 -> 780
+        assert_eq!(at(100, 600), 780);
+        // a slow app stop is bounded by what the run can take before FSD:
+        // app stop timeout 180 + volume timeout 120 = 300; 600 + 300 = 900
+        assert_eq!(at(500, 600), 900);
+        // a failsafe below its recommendation counts as the recommendation
+        // (250 with the defaults): 250 + 100 + 60 = 410 -> 420, not 120 + 160
         let m = Measured {
-            app_stop_secs: Some(300),
+            app_stop_secs: Some(100),
             hosts_off_secs: Some(30),
             ..Measured::default()
         };
-        let cfg = RecCfg {
-            failsafe_runtime_secs: 600,
+        let low = RecCfg {
+            failsafe_runtime_secs: 120,
             ..RecCfg::default()
         };
-        // needs 300 + 30 + 70 = 400, x 1.5 = 600; failsafe 600 + 300 = 900 wins
-        assert_eq!(recommend(&m, &ups, &cfg).runtime_left_secs, 900);
+        assert_eq!(recommend(&m, &ups, &low).runtime_left_secs, 420);
     }
 
     #[test]
@@ -585,8 +667,8 @@ mod tests {
         };
         let r = recommend(&m, &ups, &cfg);
         assert_eq!(r.shutdown_needs_secs, 420);
-        // 420 x 1.5 = 630 -> 660, but failsafe 600 + app stop 200 = 800 -> 840 wins
-        assert_eq!(r.runtime_left_secs, 840);
+        // 420 x 1.5 = 630 -> 660, but failsafe 600 + app stop 200 + 60 = 860 -> 900 wins
+        assert_eq!(r.runtime_left_secs, 900);
         // the 95 W measurement is within 20 % of 90 W: 100 / 5 = 20 min
         assert_eq!(r.full_runtime_secs, Some(1200));
         assert_eq!(r.on_battery_secs, 600);

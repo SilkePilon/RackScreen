@@ -559,7 +559,7 @@ export const SETTINGS: Record<string, SettingMeta> = {
     description: "Seconds of UPS runtime.",
     page: P,
     section: "Triggers",
-    def: 420,
+    def: 480,
   },
   "power.triggers.on_battery.enabled": {
     title: "Time on battery",

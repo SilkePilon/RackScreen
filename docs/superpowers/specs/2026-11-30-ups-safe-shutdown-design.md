@@ -122,7 +122,7 @@ RackScreen triggers (each can be switched off):
 
 | Trigger | Config | Default |
 |---|---|---|
-| Runtime left below | `triggers.runtime_left.secs` | recommendation (section 4), 420 until measured |
+| Runtime left below | `triggers.runtime_left.secs` | recommendation (section 4), 480 until measured |
 | Time on battery above | `triggers.on_battery.secs` | recommendation, 600 until measured |
 | Charge below | `triggers.charge.pct` | off |
 
@@ -134,7 +134,8 @@ works even when the RackScreen service is dead. Its thresholds come from
 `override.battery.runtime.low`), so NUT raises LB itself. Defaults: 10 %,
 300 s. 300 s covers the failsafe path with the default `final_wait_secs`:
 180 s wait + HOSTSYNC 15 s + FINALDELAY 5 s + the Pi's halt 30 s + off-delay
-20 s = 250 s.
+20 s = 250 s. The default runtime trigger (480 s) leaves 180 s before LB:
+the 120 s app stop guess plus 60 s for the volumes to detach.
 
 Master switch `power.mode`:
 - `off`: nothing runs (the App stop test is refused too); the UPS still shows
@@ -162,10 +163,15 @@ Recommendations:
 - **Shutdown needs** = `app_stop + hosts_off + HOSTSYNC (15 s) + FINALDELAY
   (5 s) + ups_offdelay + 30 s` (the 30 s covers the Pi's own power-off;
   HOSTSYNC and FINALDELAY are upsmon's waits before `SHUTDOWNCMD`).
-- **Runtime trigger** = shutdown needs × 1.5, rounded up to a whole minute, and
-  never below the failsafe runtime + `app_stop` (rounded up), so NUT's LB
-  does not come while the apps are still stopping. With the defaults both
-  give 420 s, the default.
+- **Runtime trigger** = shutdown needs × 1.5, and never below
+  `max(failsafe runtime, recommended failsafe runtime) + min(app_stop + 60 s,
+  app_stop_timeout_secs + volume_detach_timeout_secs)`, so NUT's LB does not
+  come while the apps are still stopping or the Longhorn volumes are still
+  attached (60 s for the volume wait; never more than the two step timeouts
+  let the run take before FSD). Rounded up to a whole minute, at most
+  3600 s. With the defaults: max(420, 300 + 180) = 480 s, the default.
+  Using the larger failsafe means applying the failsafe recommendation never
+  breaks `runtime_left.secs ≥ failsafe.runtime_secs`.
 - **Full-battery runtime at the current load** = `battery.runtime /
   (battery.charge / 100)`, labelled as an estimate. When at least one real
   outage was logged, the measured discharge rate at a similar load (±20 %)
@@ -179,6 +185,7 @@ Recommendations:
   FINALDELAY + 30 s + ups_offdelay` (the larger of the UPS's and the config's
   off-delay): on LB the Pi waits for the hosts up to `final_wait_secs`, so
   the recommendation never asks for less than the final-wait warning below.
+  At most 900 s (the config's maximum), so it can always be applied.
   250 s with the defaults, under the 300 s default.
 
 Every setting shows: current value, recommended value, an "Apply
@@ -359,7 +366,7 @@ power:
   mode: dry                      # off | dry | armed
   nut: { host: 127.0.0.1, port: 3493, ups: apc }
   triggers:
-    runtime_left: { enabled: true, secs: 420 }
+    runtime_left: { enabled: true, secs: 480 }
     on_battery:   { enabled: true, secs: 600 }
     charge:       { enabled: false, pct: 50 }
   failsafe: { charge_pct: 10, runtime_secs: 300 }
