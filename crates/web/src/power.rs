@@ -238,7 +238,10 @@ fn write_token(dir: &Path, token: &str) -> std::io::Result<()> {
         .recursive(true)
         .mode(0o750)
         .create(dir)?;
-    let tmp = dir.join(format!("{TOKEN_FILE}.{}.tmp", std::process::id()));
+    // one temp file per call: two requests at once never share one
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!("{TOKEN_FILE}.{}.{n}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let written = (|| {
         let mut f = std::fs::OpenOptions::new()
@@ -376,6 +379,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "done\n");
+    }
+
+    #[test]
+    fn concurrent_token_writes_do_not_trip_over_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let dir = dir.path().to_path_buf();
+                std::thread::spawn(move || {
+                    (0..50)
+                        .map(|j| write_token(&dir, &format!("t{i}.{j}")))
+                        .filter(|r| r.is_err())
+                        .count()
+                })
+            })
+            .collect();
+        let failed: usize = threads.into_iter().map(|t| t.join().unwrap()).sum();
+        assert_eq!(failed, 0);
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1, "no temp file left behind");
     }
 
     #[test]

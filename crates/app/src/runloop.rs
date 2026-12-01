@@ -347,13 +347,13 @@ pub struct RenderLoop {
 /// setup shows without a restart.
 const LOGIN_POLL: Duration = Duration::from_secs(5);
 
-/// The music role has a source: the configured ones, or a Spotify login.
 /// upsd's reading for the model; `None` while upsd is not answering (the
 /// controller keeps its last reading then), so Prometheus takes over again.
 fn nut_event(st: &crate::power::PowerStatus) -> Event {
     Event::UpsNut(st.ups.clone().filter(|_| st.nut_ok))
 }
 
+/// The music role has a source: the configured ones, or a Spotify login.
 pub fn music_ready(configured: bool, spotify_token: Option<&Path>) -> bool {
     configured || spotify_token.is_some_and(crate::spotify::logged_in)
 }
