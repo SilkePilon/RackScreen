@@ -94,11 +94,25 @@ pub fn load_restore(path: &Path) -> Result<Option<RestoreFile>> {
 
 /// Written to a temp file and renamed, so a power cut mid-write leaves the
 /// old file.
+/// The temp file is synced before the rename, and the directory after it.
 pub fn save_restore(path: &Path, f: &RestoreFile) -> Result<()> {
+    use std::io::Write;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(f)?)
-        .with_context(|| format!("write {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("rename to {}", path.display()))
+    let written = std::fs::File::create(&tmp).and_then(|mut file| {
+        file.write_all(&serde_json::to_vec_pretty(f)?)?;
+        file.sync_all()
+    });
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("write {}", tmp.display()));
+    }
+    std::fs::rename(&tmp, path).with_context(|| format!("rename to {}", path.display()))?;
+    if let Some(dir) = path.parent() {
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
 }
 
 type Log<'a> = &'a (dyn Fn(String) + Send + Sync);

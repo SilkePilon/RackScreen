@@ -282,7 +282,11 @@ impl NutSetup<'_> {
             let cmd = format!("\"{} power-final || /sbin/shutdown -h +0\"", self.binary);
             let t = set_directive(t, "SHUTDOWNCMD", &cmd);
             let t = set_directive(&t, "HOSTSYNC", &HOSTSYNC_SECS.to_string());
-            Ok(set_directive(&t, "FINALDELAY", &FINALDELAY_SECS.to_string()))
+            Ok(set_directive(
+                &t,
+                "FINALDELAY",
+                &FINALDELAY_SECS.to_string(),
+            ))
         })?;
         changed |= self.edit("ups.conf", out, |t| {
             set_keys(

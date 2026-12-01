@@ -105,12 +105,30 @@ impl HostsFile {
         read_json(&dir.join(HOSTS_FILE))
     }
 
+    /// Through a temp file, synced before the rename: a power cut never
+    /// leaves a half-written or empty file.
     pub fn save(&self, dir: &Path) -> Result<()> {
         let path = dir.join(HOSTS_FILE);
         let tmp = dir.join(format!("{HOSTS_FILE}.tmp"));
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)
-            .with_context(|| format!("write {}", tmp.display()))?;
-        std::fs::rename(&tmp, &path).with_context(|| format!("rename to {}", path.display()))
+        let written = std::fs::File::create(&tmp).and_then(|mut f| {
+            f.write_all(&serde_json::to_vec_pretty(self)?)?;
+            f.sync_all()
+        });
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("write {}", tmp.display()));
+        }
+        std::fs::rename(&tmp, &path).with_context(|| format!("rename to {}", path.display()))?;
+        sync_dir(dir);
+        Ok(())
+    }
+}
+
+/// Makes a rename in `dir` durable. Best effort: the data itself is
+/// already synced.
+fn sync_dir(dir: &Path) {
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
     }
 }
 
@@ -324,5 +342,18 @@ mod tests {
         };
         h.save(dir.path()).unwrap();
         assert_eq!(HostsFile::load(dir.path()).unwrap(), Some(h));
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
+        // an older file without the upsc target and the off-delay still loads
+        std::fs::write(
+            dir.path().join(HOSTS_FILE),
+            r#"{"hosts":[],"final_wait_secs":60}"#,
+        )
+        .unwrap();
+        let old = HostsFile::load(dir.path()).unwrap().unwrap();
+        assert_eq!((old.upsc.as_str(), old.offdelay_secs), (DEFAULT_UPSC, 20));
     }
 }
