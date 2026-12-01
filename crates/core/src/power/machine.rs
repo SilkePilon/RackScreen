@@ -415,8 +415,11 @@ impl Machine {
                 since: self.on_battery_since.unwrap_or(now),
             };
         }
+        // A flicker shorter than the takeover delay never reaches the triggers.
         let fired = match (&self.ups, self.on_battery_since) {
-            (Some(u), Some(since)) => self.settings.triggers.fired(u, now - since),
+            (Some(u), Some(since)) if now - since >= self.settings.takeover_delay_secs as f64 => {
+                self.settings.triggers.fired(u, now - since)
+            }
             _ => None,
         };
         let Some(trigger) = fired else { return };
@@ -594,7 +597,7 @@ mod tests {
         let mut m = Machine::new(settings(Mode::Armed));
         m.step(0.0, ups(true, 1500));
         assert_eq!(
-            acts(m.step(2.0, ups(true, 300))),
+            acts(m.step(5.0, ups(true, 300))),
             vec![Action::StopApps { dry: false }]
         );
         assert!(matches!(
@@ -653,7 +656,8 @@ mod tests {
     fn mains_back_before_fsd_cancels_and_restores() {
         let mut m = Machine::new(settings(Mode::Armed));
         m.step(0.0, ups(true, 1500));
-        m.step(1.0, ups(true, 100));
+        m.step(5.0, ups(true, 100));
+        assert!(matches!(m.state(), State::StoppingApps { .. }));
         assert_eq!(
             acts(m.step(20.0, ups(false, 1500))),
             vec![Action::AbortStep, Action::Restore]
@@ -672,14 +676,16 @@ mod tests {
     fn timeouts_go_on_to_fsd() {
         let mut m = Machine::new(settings(Mode::Armed));
         m.step(0.0, ups(true, 100));
-        assert_eq!(acts(m.step(179.0, Input::Tick)), vec![]);
+        m.step(5.0, Input::Tick);
+        assert_eq!(acts(m.step(184.0, Input::Tick)), vec![]);
         assert_eq!(
-            acts(m.step(180.0, Input::Tick)),
+            acts(m.step(185.0, Input::Tick)),
             vec![Action::AbortStep, Action::Fsd { dry: false }]
         );
 
         let mut m = Machine::new(settings(Mode::Armed));
         m.step(0.0, ups(true, 100));
+        m.step(5.0, Input::Tick);
         done(&mut m, 10.0);
         assert!(matches!(m.state(), State::WaitingVolumes { .. }));
         assert_eq!(
@@ -765,8 +771,9 @@ mod tests {
         );
         m.step(5.0, ups(true, 1500));
         assert!(matches!(m.state(), State::Restoring { .. }));
+        assert_eq!(acts(m.step(6.0, ups(true, 100))), vec![]);
         assert_eq!(
-            acts(m.step(6.0, ups(true, 100))),
+            acts(m.step(10.0, ups(true, 100))),
             vec![Action::AbortStep, Action::StopApps { dry: false }]
         );
     }
@@ -805,8 +812,9 @@ mod tests {
             acts(m.step(1.0, Input::Manual(Manual::AppStopTest))),
             vec![Action::StopApps { dry: false }]
         );
+        assert_eq!(acts(m.step(2.0, ups(true, 100))), vec![]);
         assert_eq!(
-            acts(m.step(2.0, ups(true, 100))),
+            acts(m.step(7.0, Input::Tick)),
             vec![Action::AbortStep, Action::StopApps { dry: false }]
         );
         assert!(matches!(
@@ -827,8 +835,9 @@ mod tests {
             acts(m.step(1.0, Input::Manual(Manual::DryRun))),
             vec![Action::StopApps { dry: true }]
         );
+        assert_eq!(acts(m.step(2.0, ups(true, 100))), vec![]);
         assert_eq!(
-            acts(m.step(2.0, ups(true, 100))),
+            acts(m.step(7.0, Input::Tick)),
             vec![Action::AbortStep, Action::StopApps { dry: false }]
         );
     }
@@ -842,6 +851,7 @@ mod tests {
             vec![Action::StopApps { dry: false }]
         );
         assert_eq!(acts(m.step(2.0, ups(true, 100))), vec![]);
+        assert_eq!(acts(m.step(7.0, Input::Tick)), vec![]);
     }
 
     #[test]
@@ -852,8 +862,9 @@ mod tests {
             acts(m.step(1.0, Input::Manual(Manual::AppStopTest))),
             vec![Action::StopApps { dry: false }]
         );
+        assert_eq!(acts(m.step(2.0, ups(true, 100))), vec![]);
         assert_eq!(
-            acts(m.step(2.0, ups(true, 100))),
+            acts(m.step(7.0, Input::Tick)),
             vec![Action::AbortStep, Action::Restore]
         );
         assert!(matches!(m.state(), State::Restoring { .. }));
@@ -891,9 +902,40 @@ mod tests {
         );
         assert_eq!(done(&mut m, 10.0), vec![Action::WaitVolumes { dry: false }]);
         assert!(matches!(m.state(), State::WaitingVolumes { .. }));
+        assert_eq!(acts(m.step(12.0, ups(true, 100))), vec![]);
         assert_eq!(
-            acts(m.step(12.0, ups(true, 100))),
+            acts(m.step(17.0, Input::Tick)),
             vec![Action::AbortStep, Action::StopApps { dry: false }]
+        );
+    }
+
+    #[test]
+    fn a_flicker_shorter_than_the_takeover_delay_never_fires() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(false, 1500));
+        // 2 s on battery with only 100 s of runtime left: the runtime rule holds
+        assert_eq!(acts(m.step(10.0, ups(true, 100))), vec![]);
+        assert_eq!(acts(m.step(11.0, Input::Tick)), vec![]);
+        assert_eq!(acts(m.step(12.0, ups(true, 100))), vec![]);
+        assert_eq!(acts(m.step(12.5, ups(false, 1500))), vec![]);
+        assert_eq!(m.state(), &State::Idle);
+        // a real outage fires once the delay has passed
+        assert_eq!(acts(m.step(20.0, ups(true, 100))), vec![]);
+        assert_eq!(acts(m.step(24.9, Input::Tick)), vec![]);
+        assert_eq!(
+            acts(m.step(25.0, Input::Tick)),
+            vec![Action::StopApps { dry: false }]
+        );
+    }
+
+    #[test]
+    fn a_zero_takeover_delay_fires_on_the_first_reading() {
+        let mut s = settings(Mode::Armed);
+        s.takeover_delay_secs = 0;
+        let mut m = Machine::new(s);
+        assert_eq!(
+            acts(m.step(0.0, ups(true, 100))),
+            vec![Action::StopApps { dry: false }]
         );
     }
 
