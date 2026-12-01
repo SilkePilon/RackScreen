@@ -53,6 +53,7 @@ function status(mode: PowerStatus["mode"]): PowerStatus {
     nut_error: null,
     ups: u,
     state: state(),
+    fsd_error: null,
     view: outage
       ? {
           stage: "on_battery",

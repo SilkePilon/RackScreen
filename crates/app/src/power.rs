@@ -85,6 +85,8 @@ pub struct PowerStatus {
     pub nut_error: Option<String>,
     pub ups: Option<UpsReading>,
     pub state: State,
+    /// The last FSD failed and is sent again while on battery.
+    pub fsd_error: Option<String>,
     pub view: Option<PowerView>,
     pub hosts: Vec<HostStatus>,
     pub recs: Option<Recs>,
@@ -648,7 +650,9 @@ impl Ctl {
         }
     }
 
-    async fn execute(&mut self, now: f64, a: Action, step: &mut Step) {
+    /// Runs one action; returns what the machine answered to its outcome
+    /// (only a failed FSD has one).
+    async fn execute(&mut self, now: f64, a: Action, step: &mut Step) -> Vec<Action> {
         match a {
             Action::Log(text) => {
                 let kind = log_kind(&text);
@@ -707,7 +711,7 @@ impl Ctl {
                                 .to_string(),
                         )
                     });
-                    return;
+                    return Vec::new();
                 }
                 let cluster = self.cluster().await;
                 let path = self.dir.join(RESTORE_FILE);
@@ -738,22 +742,21 @@ impl Ctl {
                 self.write_hosts_file();
                 let charge = self.machine.ups().and_then(|u| u.charge_pct);
                 self.close_outage(now, charge);
-                self.send_fsd().await;
+                if let Err(error) = self.send_fsd().await {
+                    return self.machine.step(now, Input::FsdFailed { error });
+                }
             }
         }
+        Vec::new()
     }
 
     /// The point of no return, so the loop waits for it (bounded: 3 tries of
     /// at most `NUT_TIMEOUT`).
-    async fn send_fsd(&mut self) {
+    async fn send_fsd(&mut self) -> Result<(), String> {
         let Some(s) = self.secrets.clone() else {
-            self.note(
-                "note",
-                "cannot send FSD: run nut-setup from the Power page (NUT's low-battery failsafe still works)".into(),
-                None,
-                None,
-            );
-            return;
+            let msg = "cannot send FSD: run nut-setup from the Power page (NUT's low-battery failsafe still works)";
+            self.note("note", msg.into(), None, None);
+            return Err(msg.into());
         };
         let n = self.init.power.nut.clone();
         let mut last = String::new();
@@ -768,7 +771,7 @@ impl Ctl {
             match r {
                 Ok(()) => {
                     self.note("note", "FSD set on upsd".into(), None, None);
-                    return;
+                    return Ok(());
                 }
                 Err(e) => {
                     last = format!("attempt {attempt}: {e:#}");
@@ -785,6 +788,7 @@ impl Ctl {
             None,
             None,
         );
+        Err(last)
     }
 
     fn status(&mut self, now: f64) -> PowerStatus {
@@ -820,6 +824,7 @@ impl Ctl {
             view: self.machine.view(now, progress, full),
             ups,
             state: self.machine.state().clone(),
+            fsd_error: self.machine.fsd_error().map(String::from),
             hosts,
             recs,
             warnings: warns,
@@ -847,6 +852,23 @@ async fn wait_task<T>(task: &mut Option<JoinHandle<T>>) -> Result<T, tokio::task
     }
 }
 
+/// Runs `actions` in order, and the machine's answers to them right after.
+async fn run_actions(
+    ctl: &mut Ctl,
+    now: &(dyn Fn() -> f64 + Sync),
+    actions: Vec<Action>,
+    step: &mut Step,
+) {
+    let mut queue: std::collections::VecDeque<Action> = actions.into();
+    while let Some(a) = queue.pop_front() {
+        let more = ctl.execute(now(), a, step).await;
+        // the answers come before what was still queued
+        for a in more.into_iter().rev() {
+            queue.push_front(a);
+        }
+    }
+}
+
 async fn run(
     dir: PathBuf,
     mut cfg_rx: watch::Receiver<PowerInit>,
@@ -862,9 +884,7 @@ async fn run(
     if dir.join(RESTORE_FILE).exists() {
         first = ctl.machine.step(now(), Input::PendingRestore);
     }
-    for a in first {
-        ctl.execute(now(), a, &mut step).await;
-    }
+    run_actions(&mut ctl, &now, first, &mut step).await;
     let mut nut_poll = tokio::time::interval(NUT_POLL);
     let mut tick = tokio::time::interval(TICK);
     let mut cluster_poll = tokio::time::interval(CLUSTER_POLL);
@@ -906,9 +926,7 @@ async fn run(
                 Vec::new()
             }
         };
-        for a in actions {
-            ctl.execute(now(), a, &mut step).await;
-        }
+        run_actions(&mut ctl, &now, actions, &mut step).await;
         status_tx.send_replace(ctl.status(now()));
     }
 }
@@ -1587,7 +1605,8 @@ mod tests {
         );
         let real = Instant::now();
         let t0 = tokio::time::Instant::now();
-        c.send_fsd().await;
+        let r = c.send_fsd().await;
+        assert!(r.unwrap_err().starts_with("attempt 3:"));
         let bound = NUT_TIMEOUT * FSD_TRIES + Duration::from_secs((FSD_TRIES - 1) as u64);
         assert!(
             t0.elapsed() <= bound + Duration::from_millis(100),
@@ -1605,6 +1624,64 @@ mod tests {
             "{}",
             last.text
         );
+    }
+
+    /// Drives the machine to a real FSD on battery and runs that action.
+    async fn fsd_on_battery(c: &mut Ctl) -> Vec<Action> {
+        let low = UpsReading {
+            runtime_secs: Some(100),
+            ..reading(true, 80.0)
+        };
+        c.machine.step(0.0, Input::Ups(low.clone()));
+        c.machine.step(5.0, Input::Tick);
+        c.machine.step(
+            10.0,
+            Input::StepDone {
+                ok: true,
+                error: None,
+            },
+        );
+        let a = c.machine.step(
+            20.0,
+            Input::StepDone {
+                ok: true,
+                error: None,
+            },
+        );
+        assert!(a.contains(&Action::Fsd { dry: false }), "{a:?}");
+        let mut step: Step = None;
+        c.execute(20.0, Action::Fsd { dry: false }, &mut step).await
+    }
+
+    #[tokio::test]
+    async fn a_failed_fsd_reaches_the_machine_and_mains_back_allows_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        // no nut.json: the FSD cannot be sent
+        let mut c = ctl(dir.path());
+        let answer = fsd_on_battery(&mut c).await;
+        assert_eq!(
+            c.machine.allowed(Manual::Cancel),
+            Err("FSD failed; it is sent again while on battery")
+        );
+        assert!(
+            answer
+                .iter()
+                .any(|a| matches!(a, Action::Log(t) if t.contains("sending it again"))),
+            "{answer:?}"
+        );
+        // it is sent again after FSD_RETRY_SECS
+        let a = c.machine.step(51.0, Input::Tick);
+        assert!(a.contains(&Action::Fsd { dry: false }), "{a:?}");
+        let mut step: Step = None;
+        c.execute(51.0, Action::Fsd { dry: false }, &mut step).await;
+        // mains back: nothing powered off, the apps can come back
+        c.machine.step(60.0, Input::Ups(reading(false, 80.0)));
+        assert!(
+            matches!(c.machine.state(), State::RestoreFailed { error } if error.starts_with("FSD failed: cannot send FSD")),
+            "{:?}",
+            c.machine.state()
+        );
+        assert_eq!(c.machine.allowed(Manual::Restore), Ok(()));
     }
 
     #[tokio::test]

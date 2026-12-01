@@ -127,6 +127,12 @@ function StatusCard({ s }: { s: PowerStatus }) {
             NUT server not reachable{s.nut_error ? `: ${s.nut_error}` : ""}
           </p>
         ) : null}
+        {s.fsd_error ? (
+          <p className="px-5 py-3 text-[13px] text-destructive">
+            FSD did not reach the NUT server ({s.fsd_error}); sending it again while on battery. NUT's
+            low-battery failsafe still works.
+          </p>
+        ) : null}
         {s.view?.next && s.state.state === "on_battery" ? (
           <p className="px-5 py-3 text-[13px] text-foreground">
             Shutdown in {fmtSecs(s.view.next[1])} ({triggerLabel[s.view.next[0]]})

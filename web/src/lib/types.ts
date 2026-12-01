@@ -596,6 +596,8 @@ export interface PowerStatus {
   nut_error: string | null
   ups: UpsReading | null
   state: PowerState
+  /** The last FSD failed; it is sent again while on battery. */
+  fsd_error: string | null
   view: PowerView | null
   hosts: PowerHost[]
   recs: PowerRecs | null

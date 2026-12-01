@@ -6,6 +6,8 @@ use super::{Mode, Settings, Trigger, UpsReading};
 
 /// How long "Power back" stays on the panels.
 pub const POWER_BACK_SECS: f64 = 10.0;
+/// After a failed FSD on battery: wait this long, then send it again.
+pub const FSD_RETRY_SECS: f64 = 30.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,6 +72,10 @@ pub enum Input {
     Manual(Manual),
     /// The process started with a restore file on disk.
     PendingRestore,
+    /// The real FSD did not reach upsd.
+    FsdFailed {
+        error: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -131,6 +137,10 @@ pub struct Machine {
     ups: Option<UpsReading>,
     on_battery_since: Option<f64>,
     power_back_until: Option<f64>,
+    /// The last FSD failed with this error; cleared by the next attempt.
+    fsd_error: Option<String>,
+    /// When to send the failed FSD again (on battery only).
+    fsd_retry_at: Option<f64>,
 }
 
 impl Machine {
@@ -141,6 +151,8 @@ impl Machine {
             ups: None,
             on_battery_since: None,
             power_back_until: None,
+            fsd_error: None,
+            fsd_retry_at: None,
         }
     }
 
@@ -182,6 +194,11 @@ impl Machine {
             }
         }
         out
+    }
+
+    /// Why the last real FSD failed, while it is being sent again.
+    pub fn fsd_error(&self) -> Option<&str> {
+        self.fsd_error.as_deref()
     }
 
     pub fn ups(&self) -> Option<&UpsReading> {
@@ -232,6 +249,9 @@ impl Machine {
             Manual::AppStopTest => Err("a run is already going"),
             Manual::Cancel => match self.state {
                 State::StoppingApps { .. } | State::WaitingVolumes { .. } => Ok(()),
+                State::Fsd { .. } if self.fsd_error.is_some() => {
+                    Err("FSD failed; it is sent again while on battery")
+                }
                 State::Fsd { .. } => Err("FSD was sent; there is no way back"),
                 _ => Err("nothing to cancel"),
             },
@@ -270,6 +290,7 @@ impl Machine {
                 Ok(()) => self.manual(now, m, &mut out),
                 Err(why) => out.push(Action::Log(format!("refused {m:?}: {why}"))),
             },
+            Input::FsdFailed { error } => self.fsd_failed(now, error, &mut out),
             Input::PendingRestore => {
                 if matches!(self.state, State::Idle | State::OnBattery { .. }) {
                     self.state = State::Restoring { started: now };
@@ -307,6 +328,8 @@ impl Machine {
                     trigger,
                     at: now,
                 };
+                self.fsd_error = None;
+                self.fsd_retry_at = None;
                 out.push(Action::Log("sending FSD".into()));
                 out.push(Action::Fsd { dry: false });
             }
@@ -349,7 +372,51 @@ impl Machine {
             State::Fsd {
                 kind: RunKind::Dry, ..
             } => self.state = State::Idle,
+            // The FSD never reached upsd: nothing powered off, so the apps
+            // must be able to come back.
+            State::Fsd {
+                kind: RunKind::Real,
+                ..
+            } => {
+                if let Some(e) = self.fsd_error.take() {
+                    self.fsd_retry_at = None;
+                    out.push(Action::Log(format!(
+                        "FSD failed ({e}) and mains is back; restore the apps"
+                    )));
+                    self.state = State::RestoreFailed {
+                        error: format!("FSD failed: {e}"),
+                    };
+                }
+            }
             _ => {}
+        }
+    }
+
+    fn fsd_failed(&mut self, now: f64, error: String, out: &mut Vec<Action>) {
+        if !matches!(
+            self.state,
+            State::Fsd {
+                kind: RunKind::Real,
+                ..
+            }
+        ) {
+            return;
+        }
+        if self.on_battery() {
+            out.push(Action::Log(format!(
+                "FSD failed ({error}); sending it again in {FSD_RETRY_SECS} s"
+            )));
+            self.fsd_error = Some(error);
+            self.fsd_retry_at = Some(now + FSD_RETRY_SECS);
+        } else {
+            out.push(Action::Log(format!(
+                "FSD failed ({error}) on mains; giving up"
+            )));
+            self.fsd_error = None;
+            self.fsd_retry_at = None;
+            self.state = State::RestoreFailed {
+                error: format!("FSD failed: {error}"),
+            };
         }
     }
 
@@ -372,6 +439,16 @@ impl Machine {
                 out.push(Action::AbortStep);
                 out.push(Action::Log("volumes still attached; going on".into()));
                 self.finish(now, kind, trigger, out);
+            }
+            State::Fsd {
+                kind: RunKind::Real,
+                ..
+            } if self.fsd_retry_at.is_some_and(|t| now >= t) && self.on_battery() => {
+                // a new attempt: it counts as sent unless `FsdFailed` follows
+                self.fsd_retry_at = None;
+                self.fsd_error = None;
+                out.push(Action::Log("sending FSD again".into()));
+                out.push(Action::Fsd { dry: false });
             }
             _ => {}
         }
@@ -1020,6 +1097,77 @@ mod tests {
         m.step(5.0, Input::Tick);
         assert_eq!(acts(m.set_settings(6.0, settings(Mode::Armed))), vec![]);
         assert!(matches!(m.state(), State::StoppingApps { .. }));
+    }
+
+    fn to_fsd(m: &mut Machine) {
+        m.step(0.0, ups(true, 100));
+        m.step(5.0, Input::Tick);
+        done(m, 10.0);
+        assert_eq!(done(m, 20.0), vec![Action::Fsd { dry: false }]);
+    }
+
+    fn fsd_failed(m: &mut Machine, now: f64) -> Vec<Action> {
+        acts(m.step(
+            now,
+            Input::FsdFailed {
+                error: "ERR ACCESS-DENIED".into(),
+            },
+        ))
+    }
+
+    #[test]
+    fn a_failed_fsd_is_retried_while_on_battery() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        to_fsd(&mut m);
+        assert_eq!(fsd_failed(&mut m, 21.0), vec![]);
+        assert!(matches!(m.state(), State::Fsd { .. }));
+        assert_eq!(acts(m.step(50.0, Input::Tick)), vec![]);
+        assert_eq!(
+            acts(m.step(51.0, Input::Tick)),
+            vec![Action::Fsd { dry: false }]
+        );
+        // only once per failure
+        assert_eq!(acts(m.step(52.0, Input::Tick)), vec![]);
+        // the retry went through: nothing more to do, no way back
+        assert_eq!(acts(m.step(200.0, Input::Tick)), vec![]);
+        assert_eq!(acts(m.step(210.0, ups(false, 1500))), vec![]);
+        assert!(matches!(m.state(), State::Fsd { .. }));
+    }
+
+    #[test]
+    fn mains_back_after_a_failed_fsd_leaves_a_way_back() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        to_fsd(&mut m);
+        fsd_failed(&mut m, 21.0);
+        assert_eq!(m.allowed(Manual::Restore), Err("not while a run is going"));
+        m.step(30.0, ups(false, 1500));
+        assert_eq!(
+            m.state(),
+            &State::RestoreFailed {
+                error: "FSD failed: ERR ACCESS-DENIED".into()
+            }
+        );
+        assert_eq!(m.allowed(Manual::Restore), Ok(()));
+        assert_eq!(
+            acts(m.step(31.0, Input::Manual(Manual::Restore))),
+            vec![Action::Restore]
+        );
+    }
+
+    #[test]
+    fn a_failed_fsd_on_mains_gives_up_at_once() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, ups(false, 1500));
+        m.step(1.0, Input::Manual(Manual::ShutdownNow));
+        done(&mut m, 10.0);
+        assert_eq!(done(&mut m, 20.0), vec![Action::Fsd { dry: false }]);
+        assert_eq!(fsd_failed(&mut m, 21.0), vec![]);
+        assert_eq!(
+            m.state(),
+            &State::RestoreFailed {
+                error: "FSD failed: ERR ACCESS-DENIED".into()
+            }
+        );
     }
 
     #[test]
