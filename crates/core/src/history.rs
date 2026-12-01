@@ -139,6 +139,11 @@ impl Hourly {
             .collect()
     }
 
+    /// The value stored for `unix_hour`, if any.
+    pub fn get(&self, unix_hour: i64) -> Option<f32> {
+        self.slots.iter().find(|s| s.0 == unix_hour).map(|s| s.1)
+    }
+
     pub fn mean(&self) -> Option<f32> {
         if self.slots.is_empty() {
             None
@@ -166,11 +171,14 @@ impl Hourly {
             .collect()
     }
 
-    /// Replace everything with `(unix hour, value)` pairs, oldest first.
+    /// Replace everything with `(unix hour, value)` pairs in any order; of
+    /// two pairs for one hour the later wins.
     pub fn replace(&mut self, hourly: &[(i64, f32)]) {
+        let mut sorted = hourly.to_vec();
+        sorted.sort_by_key(|p| p.0);
         self.slots.clear();
-        for (h, v) in hourly {
-            self.push(*h, *v);
+        for (h, v) in sorted {
+            self.push(h, v);
         }
     }
 }
@@ -257,5 +265,16 @@ mod tests {
         );
         assert_eq!(h.last_24(104)[22], Some(4.0));
         assert!(Hourly::new().last_24(5).iter().all(|x| x.is_none()));
+    }
+
+    #[test]
+    fn replace_takes_pairs_in_any_order() {
+        let mut h = Hourly::new();
+        h.replace(&[(103, 4.0), (101, 2.0), (102, 3.0), (101, 2.5)]);
+        assert_eq!(
+            h.values(),
+            vec![2.5, 3.0, 4.0],
+            "the later pair for an hour wins"
+        );
     }
 }

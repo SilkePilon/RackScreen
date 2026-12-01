@@ -582,6 +582,13 @@ pub enum Event {
     MainsHistory {
         hourly: Vec<(i64, f32)>,
     },
+    /// Hourly mean rack watts, `(unix hour, watts)`, oldest first; the
+    /// newest may be the current, partial hour.
+    WattsHistory {
+        hourly: Vec<(i64, f32)>,
+    },
+    /// The UPS's nominal real power (W), from Prometheus.
+    UpsNominal(f32),
     /// Load averages per node.
     Load(Vec<NodeLoad>),
     /// The arr download with the least time left, `None` when the queues are empty.

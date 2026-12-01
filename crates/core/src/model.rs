@@ -443,6 +443,15 @@ pub struct Model {
     /// Restarts and mean input voltage per unix hour, 24 h.
     restarts_hist: Hourly,
     mains_hist: Hourly,
+    watts_hist: Hourly,
+    /// The current hour's live samples: (unix hour, sum, count).
+    watts_hour: (i64, f32, u32),
+    /// The history's value for the current hour came from Prometheus (a
+    /// partial hour), so own samples replace it only after `MIN_SAMPLES`.
+    watts_external: bool,
+    /// Live watts from upsd (`None` when upsd is not live or has no nominal).
+    nut_watts: Option<f32>,
+    ups_nominal_w: Option<f32>,
     /// The sparkline buffers: cpu % at 2 s, mem % at 3 s, download Mb/s at 2 s.
     cpu_hist: History,
     mem_hist: History,
@@ -567,6 +576,11 @@ impl Model {
             traffic_hist: History::new(31, 3.0),
             restarts_hist: Hourly::new(),
             mains_hist: Hourly::new(),
+            watts_hist: Hourly::new(),
+            watts_hour: (0, 0.0, 0),
+            watts_external: false,
+            nut_watts: None,
+            ups_nominal_w: None,
             cpu_hist: History::new(31, 2.0),
             mem_hist: History::new(31, 3.0),
             net_hist: History::new(31, 2.0),
@@ -796,6 +810,40 @@ impl Model {
     }
     pub fn mains_hourly(&self) -> &Hourly {
         &self.mains_hist
+    }
+    fn sample_watts(&mut self, w: f32) {
+        if !w.is_finite() || w < 0.0 {
+            return;
+        }
+        let h = self.unix_hour();
+        if self.watts_hour.0 != h {
+            self.watts_hour = (h, 0.0, 0);
+            self.watts_external = false;
+        }
+        self.watts_hour.1 += w;
+        self.watts_hour.2 += 1;
+        let mean = self.watts_hour.1 / self.watts_hour.2 as f32;
+        if !self.watts_external || self.watts_hour.2 >= crate::watts::MIN_SAMPLES {
+            self.watts_external = false;
+            self.watts_hist.push(h, mean);
+        }
+    }
+
+    /// Rack draw now: upsd first, else Prometheus load × nominal.
+    pub fn live_watts(&self) -> Option<f32> {
+        self.nut_watts.or_else(|| {
+            let n = self.ups_nominal_w?;
+            (self.mains.have && !self.ups_nut).then_some(self.mains.ups_load_pct / 100.0 * n)
+        })
+    }
+
+    pub fn watts(&self) -> crate::watts::WattsView {
+        crate::watts::watts_view(
+            &self.watts_hist,
+            self.live_watts(),
+            self.unix_now,
+            self.utc_offset_secs,
+        )
     }
     pub fn load(&self) -> &LoadState {
         &self.load
@@ -1329,6 +1377,7 @@ impl Model {
                     self.ups_nut = false;
                     self.ups.have = false;
                 }
+                self.nut_watts = None;
             }
             Event::UpsNut(Some(r)) => {
                 self.ups = UpsState {
@@ -1340,6 +1389,10 @@ impl Model {
                     have: true,
                 };
                 self.ups_nut = true;
+                self.nut_watts = (r.nominal_w > 0.0).then(|| r.load_w());
+                if let Some(w) = self.nut_watts {
+                    self.sample_watts(w);
+                }
             }
             Event::UpsOnBattery => {}
             Event::UpsOnline => {}
@@ -1430,8 +1483,33 @@ impl Model {
                     ups_load_pct,
                     have: true,
                 };
+                if !self.ups_nut {
+                    if let Some(n) = self.ups_nominal_w {
+                        self.sample_watts(ups_load_pct / 100.0 * n);
+                    }
+                }
             }
             Event::MainsHistory { hourly } => self.mains_hist.replace(&hourly),
+            Event::UpsNominal(w) => {
+                if w.is_finite() && w > 0.0 {
+                    self.ups_nominal_w = Some(w);
+                }
+            }
+            Event::WattsHistory { hourly } => {
+                let now_h = self.unix_hour();
+                let (h, sum, n) = self.watts_hour;
+                let own = (h == now_h && n > 0).then(|| (sum / n as f32, n));
+                self.watts_hist.replace(&hourly);
+                let has_now = hourly.iter().any(|(hh, _)| *hh == now_h);
+                match own {
+                    // enough own samples, or Prometheus has nothing for this hour
+                    Some((mean, n)) if n >= crate::watts::MIN_SAMPLES || !has_now => {
+                        self.watts_external = false;
+                        self.watts_hist.push(now_h, mean);
+                    }
+                    _ => self.watts_external = has_now,
+                }
+            }
             Event::Load(mut nodes) => {
                 self.clear_exporter(Role::Load);
                 nodes.sort_by(|a, b| a.node.cmp(&b.node));
@@ -2669,5 +2747,123 @@ mod tests {
         };
         m.apply(Event::PortWatch(snap.clone()), 0.0);
         assert_eq!(m.portwatch(), Some(&snap));
+    }
+
+    #[test]
+    fn watts_live_prefers_upsd_and_samples_the_hour() {
+        use crate::power::UpsReading;
+        let mut m = Model::new(Thresholds::default());
+        let t0 = 1_788_782_400;
+        m.set_unix_now(t0);
+        assert_eq!(m.live_watts(), None);
+        // Prometheus fallback needs the nominal watts
+        m.apply(
+            Event::Mains {
+                volts: 230.0,
+                ups_load_pct: 10.0,
+            },
+            0.0,
+        );
+        assert_eq!(m.live_watts(), None);
+        m.apply(Event::UpsNominal(900.0), 0.0);
+        m.apply(
+            Event::Mains {
+                volts: 230.0,
+                ups_load_pct: 10.0,
+            },
+            0.0,
+        );
+        assert_eq!(m.live_watts(), Some(90.0));
+        // upsd wins
+        let r = UpsReading {
+            load_pct: 20.0,
+            nominal_w: 900.0,
+            ..UpsReading::default()
+        };
+        m.apply(Event::UpsNut(Some(r)), 0.0);
+        assert_eq!(m.live_watts(), Some(180.0));
+        m.apply(
+            Event::Mains {
+                volts: 230.0,
+                ups_load_pct: 10.0,
+            },
+            0.0,
+        );
+        assert_eq!(
+            m.live_watts(),
+            Some(180.0),
+            "Prometheus does not override upsd"
+        );
+        m.apply(Event::UpsNut(None), 0.0);
+        assert_eq!(
+            m.live_watts(),
+            Some(90.0),
+            "back to Prometheus once upsd stops"
+        );
+        // the hour holds the running mean of the samples taken: 90 (Prometheus), 180 (upsd);
+        // the Mains reading while upsd was live is not a sample
+        let h = t0 / 3600;
+        assert_eq!(m.watts().segments.iter().flatten().count(), 1);
+        let v = m.watts();
+        let now = v.segments.iter().flatten().next().unwrap().0;
+        assert!((now - 135.0).abs() < 1e-3, "{now}");
+        // history arrives: the partial-hour value from Prometheus wins over few samples
+        m.apply(
+            Event::WattsHistory {
+                hourly: vec![(h - 1, 100.0), (h, 300.0)],
+            },
+            0.0,
+        );
+        let v = m.watts();
+        assert_eq!(
+            v.segments
+                .iter()
+                .flatten()
+                .filter(|s| s.1 == crate::watts::Slot::Now)
+                .count(),
+            1
+        );
+        assert!(v
+            .segments
+            .iter()
+            .flatten()
+            .any(|s| s.0 == 300.0 && s.1 == crate::watts::Slot::Now));
+        // after 30 samples the own mean replaces it
+        for _ in 0..30 {
+            m.apply(
+                Event::Mains {
+                    volts: 230.0,
+                    ups_load_pct: 10.0,
+                },
+                0.0,
+            );
+        }
+        let v = m.watts();
+        let now = v
+            .segments
+            .iter()
+            .flatten()
+            .find(|s| s.1 == crate::watts::Slot::Now)
+            .unwrap()
+            .0;
+        assert!((now - 300.0).abs() > 1.0 && now < 120.0, "{now}");
+        // a new hour starts from zero samples
+        m.set_unix_now(t0 + 3600);
+        m.apply(
+            Event::Mains {
+                volts: 230.0,
+                ups_load_pct: 50.0,
+            },
+            0.0,
+        );
+        let v = m.watts();
+        let now = v
+            .segments
+            .iter()
+            .flatten()
+            .find(|s| s.1 == crate::watts::Slot::Now)
+            .unwrap()
+            .0;
+        assert_eq!(now, 450.0);
     }
 }

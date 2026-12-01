@@ -22,3 +22,4 @@ pub mod theme;
 pub mod tiles;
 pub mod transition;
 pub mod video;
+pub mod watts;
