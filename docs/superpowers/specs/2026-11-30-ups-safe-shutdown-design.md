@@ -433,15 +433,22 @@ exist yet).
   1. `nut-setup`, secondaries on all 8 hosts, checklist green.
   2. Dry run.
   3. App stop test (measures `app_stop`, checks restore).
-  4. Full drill: `armed`, UPS unplugged from the wall, *Shut down now* (or
-     wait for a trigger). Check that every host powers off before the UPS cuts
-     output, that the UPS switches back on when plugged in, that everything
-     boots and that apps come back.
-  5. Same drill but plug mains back in during the UPS off-delay: some Back-UPS
+  4. First full unplug drill in `dry`: UPS unplugged from the wall until the
+     trigger. Watch the `DRY ·` panels and the history (every workload it
+     would stop, the FSD it would send) and check that nothing is stopped;
+     plug back in well before the failsafe runtime (NUT's LB shuts down in
+     any mode). An unplug that lasts longer than planned must never start a
+     real shutdown on the first try.
+  5. Full drill, a later and separate one: `armed`, UPS unplugged from the
+     wall, *Shut down now* (or wait for a trigger). Check that every host
+     powers off before the UPS cuts output, that the UPS switches back on when
+     plugged in (expected, not guaranteed), that everything boots and that
+     apps come back.
+  6. Same drill but plug mains back in during the UPS off-delay: some Back-UPS
      models stay off in that case. If the BX1600MI does, document it and add
      the fix (e.g. `shutdown.reboot` when mains is present) as a follow-up.
   BIOS "power on after AC loss" must be on for the EliteDesks and the
-  TrueNAS box before step 4. The plan's Task 12 adds drills for a flicker
+  TrueNAS box before step 5. The plan's Task 12 adds drills for a flicker
   under 5 s with a low battery, a refused FSD, and the failsafe path with the
   service stopped (time LB → HOSTSYNC → power-final → Pi halt).
 
