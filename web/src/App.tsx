@@ -25,6 +25,7 @@ const router = createBrowserRouter([
       { path: "screens", element: lazy(() => import("@/pages/screens")) },
       { path: "calibrate", element: lazy(() => import("@/pages/calibrate")) },
       { path: "display", element: lazy(() => import("@/pages/display")) },
+      { path: "power", element: lazy(() => import("@/pages/power")) },
       { path: "shows", element: lazy(() => import("@/pages/shows")) },
       { path: "integrations/cluster", element: lazy(() => import("@/pages/integrations/cluster")) },
       { path: "integrations/energy", element: lazy(() => import("@/pages/integrations/energy")) },

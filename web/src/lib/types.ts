@@ -68,6 +68,29 @@ export interface GithubCfg {
   poll_secs: number
   ci_repos: string[]
 }
+export interface PowerCfg {
+  mode: PowerMode
+  nut: { host: string; port: number; ups: string }
+  triggers: {
+    runtime_left: { enabled: boolean; secs: number }
+    on_battery: { enabled: boolean; secs: number }
+    charge: { enabled: boolean; pct: number }
+  }
+  failsafe: { charge_pct: number; runtime_secs: number }
+  ups_offdelay_secs: number
+  takeover_delay_secs: number
+  app_stop_timeout_secs: number
+  volume_detach_timeout_secs: number
+  final_wait_secs: number
+  keep_namespaces: string[]
+  order: { first: string[]; last: string[] }
+  exclude: string[]
+  restore: { auto: boolean; timeout_secs: number }
+  /** Machines on the UPS that are not k3s nodes (the NAS). */
+  extra_hosts: { name: string; ip: string }[]
+  lan_address: string
+  tailnet_address: string
+}
 export interface ArgocdCfg {
   enabled: boolean
   namespace: string
@@ -190,6 +213,8 @@ export interface Config {
   iss: IssCfg
   /** SEN live view; absent = defaults (15 fps). */
   sen?: { fps: number }
+  /** Always sent by GET /api/config, even when the file leaves it out. */
+  power: PowerCfg
   github: GithubCfg
   argocd: ArgocdCfg
   media: MediaCfg
@@ -488,3 +513,139 @@ export interface TailscaleServeResult {
   enable_url?: string
   error?: string
 }
+
+export type PowerMode = "off" | "dry" | "armed"
+export type PowerTrigger = "runtime_left" | "on_battery" | "charge" | "manual"
+export type PowerStage =
+  | "on_battery"
+  | "stopping_apps"
+  | "waiting_volumes"
+  | "fsd"
+  | "power_back"
+  | "restoring"
+export type PowerRunKind = "real" | "dry" | "app_stop_test"
+
+export interface UpsReading {
+  on_battery: boolean
+  low_battery: boolean
+  fsd: boolean
+  charging: boolean
+  charge_pct: number | null
+  runtime_secs: number | null
+  load_pct: number
+  input_v: number
+  /** W; 0 when the UPS does not say. */
+  nominal_w: number
+  offdelay_secs: number
+}
+
+export interface PowerProgress {
+  apps_stopped: number
+  apps_total: number
+  volumes_left: number
+  hosts_up: number
+  hosts_expected: number
+}
+
+export interface PowerView {
+  stage: PowerStage
+  takeover: boolean
+  dry: boolean
+  ups: UpsReading
+  next: [PowerTrigger, number] | null
+  trigger: PowerTrigger | null
+  progress: PowerProgress
+  full_runtime_secs: number | null
+}
+
+export type PowerState =
+  | { state: "idle" }
+  | { state: "on_battery"; since: number }
+  | { state: "stopping_apps" | "waiting_volumes"; kind: PowerRunKind; trigger: PowerTrigger; started: number }
+  | { state: "fsd"; kind: PowerRunKind; trigger: PowerTrigger; at: number }
+  | { state: "restoring"; started: number }
+  | { state: "restore_failed"; error: string }
+
+export interface PowerRecs {
+  shutdown_needs_secs: number
+  runtime_left_secs: number
+  on_battery_secs: number
+  charge_pct: number
+  failsafe_runtime_secs: number
+  full_runtime_secs: number | null
+}
+
+export type PowerWarning =
+  | { kind: "not_enough_runtime"; needs_secs: number; have_secs: number }
+  | { kind: "charging"; pct: number }
+  | { kind: "hosts_missing"; names: string[] }
+  | { kind: "failsafe_short"; failsafe_secs: number; needs_secs: number }
+
+export interface PowerHost {
+  name: string
+  ip: string
+  connected: boolean
+  /** A k3s node; else an extra host (the NAS). */
+  node: boolean
+}
+
+export interface PowerStatus {
+  running: boolean
+  mode: PowerMode
+  nut_ok: boolean
+  nut_error: string | null
+  ups: UpsReading | null
+  state: PowerState
+  view: PowerView | null
+  hosts: PowerHost[]
+  recs: PowerRecs | null
+  warnings: PowerWarning[]
+  measured: {
+    app_stop_secs: number | null
+    hosts_off_secs: number | null
+    discharge: { load_w: number; pct_per_min: number }[]
+  }
+  /** First / then / last, as ns/Kind/name. */
+  plan: [string[], string[], string[]] | null
+  restore_pending: boolean
+  setup: {
+    nut_setup: boolean
+    token: boolean
+    /** "verb group/resource" and whether it is allowed; null before the first check. */
+    service_account: [string, boolean][] | null
+    k8s_error: string | null
+  }
+  version: number
+}
+
+export interface PowerLogEntry {
+  unix: number
+  kind: string
+  text: string
+  secs?: number
+  discharge?: { load_w: number; pct_per_min: number }
+}
+
+export interface PowerSetup {
+  nut_setup: boolean
+  ups: string
+  lan_address: string
+  tailnet_address: string
+  user: string
+  password: string | null
+  upsmon_conf: string | null
+  fedora: string | null
+  debian: string | null
+  truenas: {
+    identifier: string
+    mode: string
+    remote_host: string
+    port: number
+    user: string
+    password: string
+    shutdown_mode: string
+  } | null
+  manifest: string
+}
+
+export type PowerAction = "dry-run" | "app-stop-test" | "shutdown-now" | "cancel" | "restore"

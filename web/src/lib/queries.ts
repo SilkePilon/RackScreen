@@ -34,6 +34,9 @@ export const keys = {
   gifMemory: ["gifs", "memory"] as const,
   tailscale: ["tailscale"] as const,
   tailscaleSetup: ["tailscale", "setup"] as const,
+  power: ["power"] as const,
+  powerHistory: ["power", "history"] as const,
+  powerSetup: ["power", "setup"] as const,
 }
 
 export const useAuth = () => useQuery({ queryKey: keys.auth, queryFn: api.auth, retry: false })
@@ -110,6 +113,12 @@ export const useTailscaleSetup = (running: boolean) =>
     refetchInterval: running ? 1000 : false,
     staleTime: 0,
   })
+
+export const usePower = () =>
+  useQuery({ queryKey: keys.power, queryFn: api.power, refetchInterval: 2000, retry: false })
+export const usePowerHistory = () =>
+  useQuery({ queryKey: keys.powerHistory, queryFn: () => api.powerHistory(300), refetchInterval: 10_000 })
+export const usePowerSetup = () => useQuery({ queryKey: keys.powerSetup, queryFn: api.powerSetup })
 
 /** A fire-and-forget control action with a toast on success or failure. */
 export function useControl<A>(fn: (arg: A) => Promise<unknown>, success?: (arg: A) => string) {

@@ -3,7 +3,7 @@
 // Handy toggles from the browser console: __mock.offline(true), __mock.login(true).
 // URL flags: ?login (password "rackscreen"), ?offline, ?update, ?nogifkeys (no GIF search keys),
 // ?undervolt (the Pi reports under-voltage), ?ts=missing|nosudo|setup|login|approve|running (Tailscale,
-// see mock/tailscale.ts).
+// see mock/tailscale.ts), ?outage (the UPS is on battery, see mock/power.ts).
 
 import { parse, stringify } from "yaml"
 
@@ -26,6 +26,7 @@ import { SECRET_PATHS } from "@/lib/types"
 import { STYLES, type TransitionDirection } from "@/lib/transitions"
 import { defaultConfig, makeLog, rolesFor, ROLE_DEFS, SHOWS } from "@/mock/data"
 import { drawFrame } from "@/mock/frames"
+import { powerRoute } from "@/mock/power"
 import "@/mock/show-cards"
 import { tailscaleRoute } from "@/mock/tailscale"
 
@@ -569,6 +570,8 @@ async function handle(method: string, path: string, body: unknown, headers: Head
 
   const tsr = tailscaleRoute(method, p, b, state.loginRequired)
   if (tsr) return json(...tsr)
+  const pwr = powerRoute(method, p, b, state.config.power.mode)
+  if (pwr) return json(...pwr)
 
   const now = Date.now()
   switch (`${method} ${p}`) {

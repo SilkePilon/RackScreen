@@ -353,6 +353,7 @@ export function NumberRow({
   nullable,
   integer = true,
   placeholder,
+  description,
 }: {
   id: string
   min?: number
@@ -363,10 +364,11 @@ export function NumberRow({
   nullable?: boolean
   integer?: boolean
   placeholder?: string
+  description?: React.ReactNode
 }) {
   const f = useField<number | null>(id)
   return (
-    <Row id={id} dirty={f.dirty} onReset={f.reset} muted={muted} htmlFor={inputId(id)}>
+    <Row id={id} dirty={f.dirty} onReset={f.reset} muted={muted} description={description} htmlFor={inputId(id)}>
       <NumberInput
         id={inputId(id)}
         value={f.value}

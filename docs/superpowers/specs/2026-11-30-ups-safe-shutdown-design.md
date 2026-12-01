@@ -154,7 +154,8 @@ Recommendations:
 Every setting shows: current value, recommended value, an "Apply
 recommendation" button, and one line saying where the number comes from.
 
-Warnings on the page (and as a small badge on the Power nav item):
+Warnings on the Power page only (no badge on the nav item: the sidebar has
+no badge slot); the ServiceAccount one shows in the setup checklist:
 - "Shutdown needs ~N min, the UPS has only M min now" (red).
 - "Battery at N %, still charging" while `CHRG` and charge < 90 %.
 - "N/M hosts protected: <names> not connected."
@@ -262,12 +263,14 @@ New top-level nav item "Power".
   - *Shut down now*: the real flow from step 3 on, e.g. before maintenance.
   - *Cancel*: allowed before FSD; restores.
   - *Restore again*: only when a restore failed or `restore.auto` is false.
-- **History**: one row per outage or test: start, end, min charge, measured
-  discharge, trigger, steps with durations, result.
+- **History**: the power log as a list of events (outage start and end,
+  trigger, FSD, restore, measurements), newest first, not one row per outage.
 
 API (crate `web`, module `power.rs`): `GET /api/power`,
 `GET /api/power/history`, `GET /api/power/setup` (passwords only after auth),
-`POST /api/power/{dry-run,app-stop-test,shutdown-now,cancel,restore,nut-setup,token}`.
+`POST /api/power/action` (`{ action: "dry-run" | "app-stop-test" |
+"shutdown-now" | "cancel" | "restore", confirm }`), `POST /api/power/nut-setup`,
+`POST /api/power/token`.
 Settings go through the existing config API. `VITE_MOCK` gets power data
 including one outage in progress.
 

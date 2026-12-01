@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react"
 import {
+  BatteryChargingIcon,
   BoxesIcon,
   CloudSunIcon,
   CrosshairIcon,
@@ -56,6 +57,13 @@ export const PAGES: Page[] = [
     group: "RackScreen",
     icon: SunMoonIcon,
     keywords: "brightness fps night thresholds",
+  },
+  {
+    path: "/power",
+    title: "Power",
+    group: "RackScreen",
+    icon: BatteryChargingIcon,
+    keywords: "ups nut battery shutdown outage fsd truenas",
   },
   {
     path: "/shows",

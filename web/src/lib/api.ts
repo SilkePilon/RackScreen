@@ -9,6 +9,10 @@ import type {
   Info,
   LogsPage,
   NightMode,
+  PowerAction,
+  PowerLogEntry,
+  PowerSetup,
+  PowerStatus,
   RoleInfo,
   SaveResponse,
   ShowInfo,
@@ -154,6 +158,14 @@ export const api = {
   tailscaleLogout: () => post<unknown>("/tailscale/logout"),
   tailscaleSsh: (on: boolean) => post<unknown>("/tailscale/ssh", { on }),
   tailscaleServe: (on: boolean) => post<TailscaleServeResult>("/tailscale/serve", { on }),
+
+  power: () => get<PowerStatus>("/power"),
+  powerHistory: (limit = 300) => get<{ entries: PowerLogEntry[] }>(`/power/history?limit=${limit}`),
+  powerSetup: () => get<PowerSetup>("/power/setup"),
+  powerAction: (action: PowerAction, confirm = "") =>
+    post<{ ok: true }>("/power/action", { action, confirm }),
+  powerToken: (token: string) => post<{ ok: true }>("/power/token", { token }),
+  nutSetup: () => post<{ ok: boolean; log: string[] }>("/power/nut-setup"),
 }
 
 export function errorMessage(e: unknown): string {

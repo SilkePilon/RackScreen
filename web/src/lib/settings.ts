@@ -23,6 +23,7 @@ const H = "/integrations/home"
 const D = "/display"
 const SH = "/shows"
 const SYS = "/system"
+const P = "/power"
 
 export const SETTINGS: Record<string, SettingMeta> = {
   "k8s.kubeconfig": {
@@ -536,6 +537,161 @@ export const SETTINGS: Record<string, SettingMeta> = {
     section: "Search keys",
     def: "g",
     keywords: "gif search safe nsfw filter",
+  },
+
+  "power.mode": {
+    title: "Mode",
+    description: "Off does nothing; Dry runs every step without acting; Armed shuts down for real.",
+    page: P,
+    section: "Triggers",
+    def: "dry",
+  },
+  "power.triggers.runtime_left.enabled": {
+    title: "Runtime left",
+    description: "Shut down when the UPS estimates less runtime than this.",
+    page: P,
+    section: "Triggers",
+    def: true,
+  },
+  "power.triggers.runtime_left.secs": {
+    title: "Runtime left below",
+    description: "Seconds of UPS runtime.",
+    page: P,
+    section: "Triggers",
+    def: 360,
+  },
+  "power.triggers.on_battery.enabled": {
+    title: "Time on battery",
+    description: "Shut down after the outage has lasted this long.",
+    page: P,
+    section: "Triggers",
+    def: true,
+  },
+  "power.triggers.on_battery.secs": {
+    title: "On battery for",
+    description: "Seconds since mains failed.",
+    page: P,
+    section: "Triggers",
+    def: 600,
+  },
+  "power.triggers.charge.enabled": {
+    title: "Battery charge",
+    description: "Shut down when the charge drops below this.",
+    page: P,
+    section: "Triggers",
+    def: false,
+  },
+  "power.triggers.charge.pct": {
+    title: "Charge below",
+    description: "Percent.",
+    page: P,
+    section: "Triggers",
+    def: 50,
+  },
+  "power.failsafe.charge_pct": {
+    title: "Failsafe charge",
+    description: "NUT's own low-battery level: every machine shuts down here even if RackScreen is down.",
+    page: P,
+    section: "Failsafe",
+    def: 10,
+  },
+  "power.failsafe.runtime_secs": {
+    title: "Failsafe runtime",
+    description: "NUT's own low-battery runtime in seconds.",
+    page: P,
+    section: "Failsafe",
+    def: 180,
+  },
+  "power.ups_offdelay_secs": {
+    title: "UPS off-delay",
+    description: "Seconds the UPS waits before cutting its output.",
+    page: P,
+    section: "Failsafe",
+    def: 20,
+  },
+  "power.takeover_delay_secs": {
+    title: "Panel takeover after",
+    description: "Seconds on battery before the panels show the outage view.",
+    page: P,
+    section: "Shutdown",
+    def: 5,
+  },
+  "power.app_stop_timeout_secs": {
+    title: "App stop timeout",
+    description: "Go on to the power-off after this many seconds.",
+    page: P,
+    section: "Shutdown",
+    def: 180,
+  },
+  "power.volume_detach_timeout_secs": {
+    title: "Volume detach timeout",
+    description: "Seconds to wait for Longhorn volumes to detach.",
+    page: P,
+    section: "Shutdown",
+    def: 120,
+  },
+  "power.final_wait_secs": {
+    title: "Wait for machines",
+    description: "The Pi waits this long for the other machines to go dark before it powers off.",
+    page: P,
+    section: "Shutdown",
+    def: 180,
+  },
+  "power.restore.auto": {
+    title: "Restore automatically",
+    description: "Put the apps back once every node is ready after power returns.",
+    page: P,
+    section: "Shutdown",
+    def: true,
+  },
+  "power.restore.timeout_secs": {
+    title: "Restore wait",
+    description: "Restore anyway after this many seconds if a machine is still missing.",
+    page: P,
+    section: "Shutdown",
+    def: 900,
+  },
+  "power.keep_namespaces": {
+    title: "Keep running",
+    description: "Namespaces that are never stopped.",
+    page: P,
+    section: "Stop order",
+    def: ["kube-system", "longhorn-system", "tailscale", "kured", "external-secrets", "pihole"],
+  },
+  "power.order.first": {
+    title: "Stop first",
+    description: "ns/* or ns/Deployment/name. Apps on the NAS go first on their own.",
+    page: P,
+    section: "Stop order",
+    def: [],
+  },
+  "power.order.last": {
+    title: "Stop last",
+    description: "ns/* or ns/Deployment/name.",
+    page: P,
+    section: "Stop order",
+    def: [],
+  },
+  "power.exclude": {
+    title: "Never stop",
+    description: "Single workloads to leave alone.",
+    page: P,
+    section: "Stop order",
+    def: [],
+  },
+  "power.lan_address": {
+    title: "Pi address (LAN)",
+    description: "What the k3s nodes use to reach this Pi's NUT server.",
+    page: P,
+    section: "Setup",
+    def: "",
+  },
+  "power.tailnet_address": {
+    title: "Pi address (Tailscale)",
+    description: "What TrueNAS uses to reach this Pi's NUT server.",
+    page: P,
+    section: "Setup",
+    def: "",
   },
 
   "web.password": {
