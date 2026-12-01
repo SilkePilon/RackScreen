@@ -212,29 +212,39 @@ async fn hourly_prefill(t: &mut Tunnel) -> Result<Vec<Event>> {
     if !mains.is_empty() {
         out.push(Event::MainsHistory { hourly: mains });
     }
-    if let Some(nominal) = parse_scalar(&query(t, Q_UPS_NOMINAL).await?) {
-        let hour_end = end.div_euclid(3600) * 3600;
-        let mut watts = watts_hourly(
-            &parse_matrix_ts(
-                &query_range(t, Q_LOAD_HOURLY, hour_end - 23 * 3600, hour_end, 3600).await?,
-            ),
-            nominal,
-        );
-        // the current hour so far, once it has a minute of samples
-        let elapsed = end - hour_end;
-        if elapsed >= 60 {
-            let q = format!("avg(avg_over_time(nut_load[{elapsed}s]))");
-            if let Some(v) = parse_scalar(&query(t, &q).await?) {
-                if let Some(w) = watts_hourly(&[(hour_end + 3600, v)], nominal).first() {
-                    watts.push(*w);
-                }
-            }
-        }
-        if !watts.is_empty() {
-            out.push(Event::WattsHistory { hourly: watts });
-        }
+    // the watts queries never cost the histories above
+    match watts_prefill(t, end).await {
+        Ok(Some(ev)) => out.push(ev),
+        Ok(None) => {}
+        Err(e) => tracing::warn!("watts history: {e:#}"),
     }
     Ok(out)
+}
+
+/// Hourly rack watts over the last 24 h plus the current hour so far, or
+/// `None` without a UPS nominal or samples.
+async fn watts_prefill(t: &mut Tunnel, end: i64) -> Result<Option<Event>> {
+    let Some(nominal) = parse_scalar(&query(t, Q_UPS_NOMINAL).await?) else {
+        return Ok(None);
+    };
+    let hour_end = end.div_euclid(3600) * 3600;
+    let mut watts = watts_hourly(
+        &parse_matrix_ts(
+            &query_range(t, Q_LOAD_HOURLY, hour_end - 23 * 3600, hour_end, 3600).await?,
+        ),
+        nominal,
+    );
+    // the current hour so far, once it has a minute of samples
+    let elapsed = end - hour_end;
+    if elapsed >= 60 {
+        let q = format!("avg(avg_over_time(nut_load[{elapsed}s]))");
+        if let Some(v) = parse_scalar(&query(t, &q).await?) {
+            if let Some(w) = watts_hourly(&[(hour_end + 3600, v)], nominal).first() {
+                watts.push(*w);
+            }
+        }
+    }
+    Ok((!watts.is_empty()).then_some(Event::WattsHistory { hourly: watts }))
 }
 
 fn unix_now() -> i64 {
@@ -343,7 +353,9 @@ pub fn hourly_from(m: &[(i64, f64)]) -> Vec<(i64, f32)> {
 }
 
 /// Hourly rack watts from `avg_over_time(nut_load[1h])` samples taken at
-/// whole hours: a sample at `T` is the hour ending at `T`.
+/// whole hours: a sample at `T` is the hour ending at `T`. A load up to and
+/// including 1.0 is a fraction (1.0 is 100 %); above 1.0 it is a percent.
+/// Non-finite or negative loads are dropped.
 pub fn watts_hourly(load: &[(i64, f64)], nominal_w: f64) -> Vec<(i64, f32)> {
     if !(nominal_w.is_finite() && nominal_w > 0.0) {
         return Vec::new();
@@ -813,7 +825,12 @@ async fn poll(
         },
         None => Event::NoExporter { role: Role::Mains },
     });
-    if let Some(n) = parse_scalar(&query(t, Q_UPS_NOMINAL).await?) {
+    // a failing nominal query skips the nominal, never the whole cycle
+    if let Some(n) = query(t, Q_UPS_NOMINAL)
+        .await
+        .ok()
+        .and_then(|body| parse_scalar(&body))
+    {
         out.push(Event::UpsNominal(n as f32));
     }
     // load
@@ -1285,6 +1302,16 @@ mod tests {
         ];
         assert_eq!(watts_hourly(&m, 900.0), vec![(h - 1, 108.0), (h, 108.0)]);
         assert!(watts_hourly(&m, 0.0).is_empty(), "no nominal, no watts");
+    }
+
+    #[test]
+    fn watts_hourly_treats_exactly_one_as_a_fraction() {
+        let h = 1_788_782_400 / 3600;
+        assert_eq!(
+            watts_hourly(&[(h * 3600, 1.0)], 900.0),
+            vec![(h - 1, 900.0)],
+            "1.0 is 100 %, not 1 %"
+        );
     }
 
     fn labelled(pairs: &[(&[(&str, &str)], f64)]) -> Vec<(HashMap<String, String>, f64)> {

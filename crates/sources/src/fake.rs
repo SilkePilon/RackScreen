@@ -728,8 +728,9 @@ impl FakeState {
     fn watts_history(&self) -> Event {
         let hour = self.unix_now().div_euclid(3600);
         Event::WattsHistory {
-            hourly: (0..23)
-                .map(|i| (hour - 23 + i, 100.0 + 30.0 * ((i as f32) / 4.0).sin().abs()))
+            // around the live 7 % of 900 W (63 W), the current hour included
+            hourly: (0..24)
+                .map(|i| (hour - 23 + i, 55.0 + 25.0 * ((i as f32) / 4.0).sin().abs()))
                 .collect(),
         }
     }
@@ -1596,7 +1597,11 @@ mod tests {
         assert!(evs
             .iter()
             .any(|e| matches!(e, Event::Mains { volts, .. } if (*volts - 234.0).abs() < 1e-3)));
-        assert!(evs.iter().any(|e| matches!(e, Event::WattsHistory { .. })));
+        assert!(evs
+            .iter()
+            .any(|e| matches!(e, Event::WattsHistory { hourly }
+            if hourly.len() == 24
+                && hourly.iter().all(|(_, w)| (40.0..=100.0).contains(w)))));
         assert!(evs
             .iter()
             .any(|e| matches!(e, Event::UpsNominal(n) if (*n - 900.0).abs() < 1e-3)));
