@@ -87,7 +87,22 @@ function status(mode: PowerStatus["mode"]): PowerStatus {
       ["plane/StatefulSet/db"],
     ],
     restore_pending: false,
-    setup: { nut_setup: true, token: false, service_account: null, k8s_error: null },
+    setup: {
+      nut_setup: true,
+      nut_applied: {
+        unix: 1796100000,
+        ups: "apc",
+        failsafe_charge_pct: 10,
+        failsafe_runtime_secs: 180,
+        offdelay_secs: 20,
+        shutdowncmd: "/usr/local/bin/rackscreen power-final || /sbin/shutdown -h +0",
+      },
+      nut_drift: [],
+      shutdowncmd: true,
+      token: false,
+      service_account: null,
+      k8s_error: null,
+    },
     version: Date.now(),
   }
 }

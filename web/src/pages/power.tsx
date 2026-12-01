@@ -348,7 +348,19 @@ function Checklist({ s }: { s: PowerStatus }) {
       description="Every machine on the UPS runs NUT's upsmon and powers itself off when this Pi says so."
     >
       <SettingsCard>
-        <Check ok={s.setup.nut_setup} title="NUT users and settings on this Pi">
+        <Check ok={s.setup.nut_setup && s.setup.nut_drift.length === 0} title="NUT users and settings on this Pi">
+          {s.setup.nut_applied ? (
+            <span className="text-[13px] text-muted-foreground">
+              Applied: failsafe at {s.setup.nut_applied.failsafe_charge_pct} % or{" "}
+              {fmtSecs(s.setup.nut_applied.failsafe_runtime_secs)}, UPS off-delay{" "}
+              {fmtSecs(s.setup.nut_applied.offdelay_secs)}.
+            </span>
+          ) : null}
+          {s.setup.nut_drift.length > 0 ? (
+            <span className="text-[13px] text-warning">
+              Changed since nut-setup ran ({s.setup.nut_drift.join(", ")}): run nut-setup again.
+            </span>
+          ) : null}
           <div>
             <Button variant="outline" size="sm" disabled={busy} onClick={runNutSetup}>
               {busy && <Spinner data-icon="inline-start" />}
@@ -356,6 +368,15 @@ function Checklist({ s }: { s: PowerStatus }) {
             </Button>
           </div>
           {log.length > 0 ? <Snippet label="nut-setup output" text={log.join("\n")} /> : null}
+        </Check>
+        <Check ok={s.setup.shutdowncmd} title="This Pi powers off through power-final">
+          <span className="text-[13px] text-muted-foreground">
+            {s.setup.shutdowncmd
+              ? "upsmon runs rackscreen power-final last, so the Pi waits for the other machines."
+              : s.setup.nut_applied
+                ? `upsmon's SHUTDOWNCMD is "${s.setup.nut_applied.shutdowncmd}", not power-final: run nut-setup again.`
+                : "Set by nut-setup."}
+          </span>
         </Check>
         <Check ok={nodes.length > 0 && nodes.every((h) => h.connected)} title="k3s nodes connected">
           <HostList hosts={nodes} />
@@ -429,6 +450,8 @@ function setupComplete(s: PowerStatus): boolean {
   const sa = s.setup.service_account
   return (
     s.setup.nut_setup &&
+    s.setup.nut_drift.length === 0 &&
+    s.setup.shutdowncmd &&
     s.hosts.length > 0 &&
     s.hosts.every((h) => h.connected) &&
     !!sa &&

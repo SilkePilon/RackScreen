@@ -13,6 +13,8 @@ pub const TOKEN_FILE: &str = "power-token";
 pub const RESTORE_FILE: &str = "power-restore.json";
 pub const LOG_FILE: &str = "power-log.jsonl";
 pub const HOSTS_FILE: &str = "power-hosts.json";
+/// Written by `nut-setup` only after NUT restarted with its settings.
+pub const NUT_STAMP_FILE: &str = "nut-setup.ok";
 /// RackScreen's NUT user (`actions = FSD`).
 pub const NUT_USER: &str = "rackscreen";
 /// The user every secondary `upsmon` logs in as.
@@ -48,6 +50,37 @@ pub struct NutSecrets {
 impl NutSecrets {
     pub fn load(dir: &Path) -> Result<Option<NutSecrets>> {
         read_json(&dir.join(NUT_FILE))
+    }
+}
+
+/// What the last successful `nut-setup` applied.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NutStamp {
+    pub unix: i64,
+    pub ups: String,
+    pub failsafe_charge_pct: u32,
+    pub failsafe_runtime_secs: u32,
+    pub offdelay_secs: u32,
+    /// The live `SHUTDOWNCMD` in `upsmon.conf`, read back after the write.
+    pub shutdowncmd: String,
+}
+
+impl NutStamp {
+    pub fn load(dir: &Path) -> Result<Option<NutStamp>> {
+        read_json(&dir.join(NUT_STAMP_FILE))
+    }
+
+    /// Checklist item 4: upsmon runs `power-final` at the end.
+    pub fn runs_power_final(&self) -> bool {
+        self.shutdowncmd
+            .split_whitespace()
+            .next()
+            .is_some_and(|c| c.trim_matches('"').ends_with("rackscreen"))
+            && self
+                .shutdowncmd
+                .split_whitespace()
+                .nth(1)
+                .is_some_and(|a| a.trim_matches('"') == "power-final")
     }
 }
 

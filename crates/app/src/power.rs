@@ -28,7 +28,7 @@ use crate::config::{PowerCfg, PowerHostCfg};
 use crate::hub::Hub;
 use crate::power_files::{
     append_log, measured, read_log, unix_now, upsc_target, Host, HostsFile, LogEntry, NutSecrets,
-    NUT_USER, RESTORE_FILE, TOKEN_FILE,
+    NutStamp, NUT_USER, RESTORE_FILE, TOKEN_FILE,
 };
 
 const NUT_POLL: Duration = Duration::from_secs(2);
@@ -70,8 +70,16 @@ pub struct HostStatus {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct SetupStatus {
-    /// `nut.json` exists: `rackscreen nut-setup` ran.
+    /// `rackscreen nut-setup` ran to the end: `nut.json` is there and NUT
+    /// restarted with its settings (the stamp).
     pub nut_setup: bool,
+    /// What the last good nut-setup applied.
+    pub nut_applied: Option<NutStamp>,
+    /// Config values that differ from what nut-setup applied, as
+    /// "what: applied → config"; run nut-setup again.
+    pub nut_drift: Vec<String>,
+    /// Checklist item 4: upsmon's SHUTDOWNCMD runs `power-final`.
+    pub shutdowncmd: bool,
     pub token: bool,
     /// `"verb group/resource"` → allowed; `None` before the first check.
     pub service_account: Option<Vec<(String, bool)>>,
@@ -134,6 +142,33 @@ fn log_kind(text: &str) -> &'static str {
     } else {
         "note"
     }
+}
+
+/// The NUT settings in `power` that differ from what nut-setup applied.
+fn nut_drift(stamp: &NutStamp, power: &PowerCfg) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut check = |what: &str, applied: String, now: String| {
+        if applied != now {
+            out.push(format!("{what}: {applied} → {now}"));
+        }
+    };
+    check("UPS name", stamp.ups.clone(), power.nut.ups.clone());
+    check(
+        "failsafe charge",
+        format!("{} %", stamp.failsafe_charge_pct),
+        format!("{} %", power.failsafe.charge_pct),
+    );
+    check(
+        "failsafe runtime",
+        format!("{} s", stamp.failsafe_runtime_secs),
+        format!("{} s", power.failsafe.runtime_secs),
+    );
+    check(
+        "UPS off-delay",
+        format!("{} s", stamp.offdelay_secs),
+        format!("{} s", power.ups_offdelay_secs),
+    );
+    out
 }
 
 fn host_statuses(
@@ -222,6 +257,7 @@ struct Ctl {
     restore_pressed: bool,
     token: Option<String>,
     secrets: Option<NutSecrets>,
+    stamp: Option<NutStamp>,
     version: u64,
 }
 
@@ -258,6 +294,7 @@ impl Ctl {
             restore_pressed: false,
             token: None,
             secrets: None,
+            stamp: None,
             version: 0,
         };
         c.reload();
@@ -281,6 +318,13 @@ impl Ctl {
             }
         };
         self.secrets = match NutSecrets::load(&self.dir) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("power: {e:#}");
+                None
+            }
+        };
+        self.stamp = match NutStamp::load(&self.dir) {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!("power: {e:#}");
@@ -858,7 +902,14 @@ impl Ctl {
             plan: self.plan.clone(),
             restore_pending: self.dir.join(RESTORE_FILE).exists(),
             setup: SetupStatus {
-                nut_setup: self.secrets.is_some(),
+                nut_setup: self.secrets.is_some() && self.stamp.is_some(),
+                nut_applied: self.stamp.clone(),
+                nut_drift: self
+                    .stamp
+                    .as_ref()
+                    .map(|st| nut_drift(st, &self.init.power))
+                    .unwrap_or_default(),
+                shutdowncmd: self.stamp.as_ref().is_some_and(|st| st.runs_power_final()),
                 token: self.token.is_some(),
                 service_account: self.service_account.clone(),
                 k8s_error: self.k8s_error.clone(),
@@ -1820,6 +1871,59 @@ mod tests {
         );
         c.init.power.final_wait_secs = 60;
         assert!(c.status(0.0).warnings.is_empty());
+    }
+
+    #[test]
+    fn the_checklist_reads_the_nut_setup_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(NUT_FILE),
+            r#"{"rackscreen_password":"pw","secondary_password":"x"}"#,
+        )
+        .unwrap();
+        let mut c = ctl(dir.path());
+        // nut.json alone: the run did not finish (no restart, no stamp)
+        let s = c.status(0.0).setup;
+        assert!(!s.nut_setup && !s.shutdowncmd && s.nut_applied.is_none());
+        let stamp = NutStamp {
+            unix: 1,
+            ups: "apc".into(),
+            failsafe_charge_pct: 10,
+            failsafe_runtime_secs: 180,
+            offdelay_secs: 20,
+            shutdowncmd: "/usr/local/bin/rackscreen power-final || /sbin/shutdown -h +0".into(),
+        };
+        std::fs::write(
+            dir.path().join(crate::power_files::NUT_STAMP_FILE),
+            serde_json::to_vec(&stamp).unwrap(),
+        )
+        .unwrap();
+        c.command(0.0, Command::Reload);
+        let s = c.status(0.0).setup;
+        assert!(s.nut_setup && s.shutdowncmd, "{s:?}");
+        assert!(s.nut_drift.is_empty(), "{:?}", s.nut_drift);
+        // the config moved on since
+        c.init.power.failsafe.runtime_secs = 240;
+        c.init.power.ups_offdelay_secs = 30;
+        assert_eq!(
+            c.status(0.0).setup.nut_drift,
+            vec![
+                "failsafe runtime: 180 s → 240 s".to_string(),
+                "UPS off-delay: 20 s → 30 s".to_string()
+            ]
+        );
+        // an upsmon that does not run power-final
+        let other = NutStamp {
+            shutdowncmd: "/sbin/shutdown -h +0".into(),
+            ..stamp
+        };
+        std::fs::write(
+            dir.path().join(crate::power_files::NUT_STAMP_FILE),
+            serde_json::to_vec(&other).unwrap(),
+        )
+        .unwrap();
+        c.command(0.0, Command::Reload);
+        assert!(!c.status(0.0).setup.shutdowncmd);
     }
 
     #[test]

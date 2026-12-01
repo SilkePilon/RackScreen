@@ -5,7 +5,9 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use rackscreen_app::power_files::{NutSecrets, NUT_FILE, NUT_USER, SECONDARY_USER};
+use rackscreen_app::power_files::{
+    unix_now, NutSecrets, NutStamp, NUT_FILE, NUT_STAMP_FILE, NUT_USER, SECONDARY_USER,
+};
 use rackscreen_core::power::{FINALDELAY_SECS, HOSTSYNC_SECS};
 
 use crate::shell::Shell;
@@ -316,6 +318,17 @@ impl NutSetup<'_> {
             .with_context(|| format!("create {}", self.state_dir.display()))?;
         self.own(&self.state_dir, Some(0o750))?;
 
+        // The stamp says NUT runs with these settings: gone until the
+        // restart below proves it again.
+        let stamp_path = self.state_dir.join(NUT_STAMP_FILE);
+        refuse_symlink(&stamp_path)?;
+        match std::fs::remove_file(&stamp_path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("remove {}", stamp_path.display()))
+            }
+            _ => {}
+        }
+
         let file = self.state_dir.join(NUT_FILE);
         // never read or replace secrets through a link the service user planted
         refuse_symlink(&file)?;
@@ -331,8 +344,7 @@ impl NutSetup<'_> {
         self.own(&file, None)?;
         out(format!("{}: NUT passwords", file.display()));
 
-        let mut changed = false;
-        changed |= self.edit("upsd.users", out, |t| {
+        self.edit("upsd.users", out, |t| {
             let t = set_section(
                 t,
                 NUT_USER,
@@ -350,7 +362,7 @@ impl NutSetup<'_> {
                 ],
             ))
         })?;
-        changed |= self.edit("upsmon.conf", out, |t| {
+        self.edit("upsmon.conf", out, |t| {
             let cmd = format!("\"{} power-final || /sbin/shutdown -h +0\"", self.binary);
             let t = set_directive(t, "SHUTDOWNCMD", &cmd);
             let t = set_directive(&t, "HOSTSYNC", &HOSTSYNC_SECS.to_string());
@@ -360,7 +372,7 @@ impl NutSetup<'_> {
                 &FINALDELAY_SECS.to_string(),
             ))
         })?;
-        changed |= self.edit("ups.conf", out, |t| {
+        self.edit("ups.conf", out, |t| {
             set_keys(
                 t,
                 &self.ups,
@@ -380,10 +392,8 @@ impl NutSetup<'_> {
                 ],
             )
         })?;
-        if !changed {
-            out("NUT unchanged; not restarted".into());
-            return Ok(());
-        }
+        // Always: an earlier run may have written the files and then failed
+        // to restart, and upsd only learns the users on a restart.
         self.sh.check(
             "systemctl",
             &[
@@ -394,6 +404,26 @@ impl NutSetup<'_> {
             ],
         )?;
         out("NUT restarted".into());
+
+        let upsmon = std::fs::read_to_string(self.nut_dir.join("upsmon.conf"))
+            .context("read upsmon.conf")?;
+        let shutdowncmd = upsmon
+            .lines()
+            .find(|l| key_of(l) == Some("SHUTDOWNCMD"))
+            .and_then(|l| l.trim().strip_prefix("SHUTDOWNCMD"))
+            .map(|v| v.trim().trim_matches('"').to_string())
+            .unwrap_or_default();
+        let stamp = NutStamp {
+            unix: unix_now(),
+            ups: self.ups.clone(),
+            failsafe_charge_pct: self.failsafe_charge_pct,
+            failsafe_runtime_secs: self.failsafe_runtime_secs,
+            offdelay_secs: self.offdelay_secs,
+            shutdowncmd,
+        };
+        write_private(&stamp_path, &serde_json::to_vec_pretty(&stamp)?)?;
+        self.own(&stamp_path, None)?;
+        out(format!("{}: settings applied", stamp_path.display()));
         Ok(())
     }
 }
@@ -498,6 +528,12 @@ mod tests {
         std::fs::write(nut.join("upsd.users"), USERS).unwrap();
         std::fs::write(nut.join("upsmon.conf"), UPSMON).unwrap();
         std::fs::write(nut.join("ups.conf"), UPS).unwrap();
+        again(sh, root)
+    }
+
+    /// The fixture's setup on the files as they are now.
+    fn again<'a>(sh: &'a FakeShell, root: &std::path::Path) -> NutSetup<'a> {
+        let nut = root.join("nut");
         NutSetup {
             sh,
             nut_dir: nut,
@@ -538,11 +574,16 @@ mod tests {
         let setup = fixture(&sh, root.path());
         setup.run(&mut |_| {}).unwrap();
         assert_eq!(mode_of(&setup.state_dir.join(NUT_FILE)), 0o600);
-        let names: Vec<_> = std::fs::read_dir(&setup.state_dir)
+        let mut names: Vec<_> = std::fs::read_dir(&setup.state_dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert_eq!(names, [NUT_FILE], "no temp file left behind");
+        names.sort();
+        assert_eq!(
+            names,
+            [NUT_STAMP_FILE, NUT_FILE],
+            "no temp file left behind"
+        );
     }
 
     #[test]
@@ -561,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn a_second_run_changes_nothing_and_does_not_restart() {
+    fn a_second_run_changes_nothing_but_still_restarts() {
         let root = tempfile::tempdir().unwrap();
         let sh = FakeShell::new();
         let setup = fixture(&sh, root.path());
@@ -571,16 +612,76 @@ mod tests {
         for name in ["upsd.users", "upsmon.conf", "ups.conf"] {
             assert!(lines.contains(&format!("{name}: already set")), "{lines:?}");
         }
-        assert!(
-            lines.contains(&"NUT unchanged; not restarted".to_string()),
-            "{lines:?}"
-        );
+        assert!(lines.contains(&"NUT restarted".to_string()), "{lines:?}");
         let restarts = sh
             .calls()
             .iter()
             .filter(|c| c.starts_with("systemctl restart"))
             .count();
-        assert_eq!(restarts, 1);
+        assert_eq!(restarts, 2);
+    }
+
+    #[test]
+    fn the_stamp_is_written_only_after_a_good_restart() {
+        use rackscreen_app::power_files::{NutStamp, NUT_STAMP_FILE};
+        let root = tempfile::tempdir().unwrap();
+        let sh = FakeShell::new();
+        let setup = fixture(&sh, root.path());
+        setup.run(&mut |_| {}).unwrap();
+        let stamp = NutStamp::load(&setup.state_dir).unwrap().unwrap();
+        assert_eq!(
+            (
+                stamp.ups.as_str(),
+                stamp.failsafe_charge_pct,
+                stamp.failsafe_runtime_secs,
+                stamp.offdelay_secs
+            ),
+            ("apc", 10, 180, 20)
+        );
+        assert_eq!(
+            stamp.shutdowncmd,
+            "/usr/local/bin/rackscreen power-final || /sbin/shutdown -h +0"
+        );
+        assert!(stamp.runs_power_final());
+        assert_eq!(mode_of(&setup.state_dir.join(NUT_STAMP_FILE)), 0o600);
+        assert!(sh.called(&format!(
+            "chown -h silke:silke {}",
+            setup.state_dir.join(NUT_STAMP_FILE).display()
+        )));
+
+        // the restart fails: the old stamp is gone, no new one is written
+        let sh = FakeShell::new();
+        sh.respond(
+            "systemctl restart",
+            crate::shell::Output::fail(1, "Job failed"),
+        );
+        let setup = NutSetup {
+            failsafe_runtime_secs: 240,
+            ..again(&sh, root.path())
+        };
+        assert!(setup.run(&mut |_| {}).is_err());
+        assert_eq!(NutStamp::load(&setup.state_dir).unwrap(), None);
+        // a rerun finds the files already edited, but restarts and stamps
+        let sh = FakeShell::new();
+        let setup = NutSetup {
+            failsafe_runtime_secs: 240,
+            ..again(&sh, root.path())
+        };
+        let mut lines = Vec::new();
+        setup.run(&mut |l| lines.push(l)).unwrap();
+        assert!(
+            lines.contains(&"ups.conf: already set".to_string()),
+            "{lines:?}"
+        );
+        setup.run(&mut |_| {}).unwrap();
+        assert!(sh.called("systemctl restart"));
+        assert_eq!(
+            NutStamp::load(&setup.state_dir)
+                .unwrap()
+                .unwrap()
+                .failsafe_runtime_secs,
+            240
+        );
     }
 
     #[test]

@@ -613,7 +613,21 @@ export interface PowerStatus {
   plan: [string[], string[], string[]] | null
   restore_pending: boolean
   setup: {
+    /** nut-setup ran to the end: NUT restarted with its settings. */
     nut_setup: boolean
+    /** What the last good nut-setup applied. */
+    nut_applied: {
+      unix: number
+      ups: string
+      failsafe_charge_pct: number
+      failsafe_runtime_secs: number
+      offdelay_secs: number
+      shutdowncmd: string
+    } | null
+    /** "what: applied → config" for settings changed since; run nut-setup again. */
+    nut_drift: string[]
+    /** upsmon's SHUTDOWNCMD runs power-final. */
+    shutdowncmd: boolean
     token: boolean
     /** "verb group/resource" and whether it is allowed; null before the first check. */
     service_account: [string, boolean][] | null
