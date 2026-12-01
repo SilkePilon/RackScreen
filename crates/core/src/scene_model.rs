@@ -97,7 +97,12 @@ impl crate::model::Model {
         let role = state.current();
         if let Some(v) = self.power_view() {
             let pos = self.show_position(screen);
-            if v.takeover || (v.stage == crate::power::machine::Stage::Restoring && pos == 2) {
+            let third_only = matches!(
+                v.stage,
+                crate::power::machine::Stage::Restoring
+                    | crate::power::machine::Stage::RestoreFailed
+            );
+            if v.takeover || (third_only && pos == 2) {
                 // keyed to the ups role so a takeover resets that panel's widget state once
                 ui.for_role(Role::Ups);
                 let mut s = compose(&crate::p2::roles::outage::outage_screen(v, pos), ui, now);
@@ -360,7 +365,11 @@ mod tests {
     fn power_view(stage: crate::power::machine::Stage) -> crate::power::machine::PowerView {
         crate::power::machine::PowerView {
             stage,
-            takeover: stage != crate::power::machine::Stage::Restoring,
+            takeover: !matches!(
+                stage,
+                crate::power::machine::Stage::Restoring
+                    | crate::power::machine::Stage::RestoreFailed
+            ),
             dry: false,
             ups: crate::power::UpsReading::default(),
             next: None,
@@ -396,10 +405,18 @@ mod tests {
 
     #[test]
     fn restoring_shows_only_on_the_third_panel() {
-        use crate::power::machine::Stage;
+        for stage in [
+            crate::power::machine::Stage::Restoring,
+            crate::power::machine::Stage::RestoreFailed,
+        ] {
+            restoring_shows_only_on_the_third_panel_in(stage);
+        }
+    }
+
+    fn restoring_shows_only_on_the_third_panel_in(stage: crate::power::machine::Stage) {
         let mut m = ready_model();
         let normal = m.scene(0, 1.0, &mut ScreenUi::new());
-        let v = power_view(Stage::Restoring);
+        let v = power_view(stage);
         m.apply(Event::PowerView(Some(v.clone())), 0.0);
         assert_eq!(m.scene(0, 1.0, &mut ScreenUi::new()), normal);
         let want = compose(

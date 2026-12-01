@@ -1882,4 +1882,24 @@ fn outage_views() {
             check(&format!("p2_outage_{name}_{pos}"), &px);
         }
     }
+    // a failed restore shows on the third panel only
+    let v = PowerView {
+        stage: Stage::RestoreFailed,
+        takeover: false,
+        ups: UpsReading::default(),
+        next: None,
+        progress: Progress {
+            apps_stopped: 9,
+            apps_total: 22,
+            ..Progress::default()
+        },
+        ..base
+    };
+    let mut r = Renderer::new().unwrap();
+    let mut px = new_pixmap();
+    r.render(
+        &compose(&outage_screen(&v, 2), &mut ScreenUi::new(), 1.0),
+        &mut px,
+    );
+    check("p2_outage_restore_failed_2", &px);
 }

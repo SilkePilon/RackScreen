@@ -148,6 +148,9 @@ pub struct Settings {
     pub takeover_delay_secs: u32,
     pub app_stop_timeout_secs: u32,
     pub volume_detach_timeout_secs: u32,
+    /// `restore.auto`: put the apps back without the button, and try a
+    /// failed restore again.
+    pub restore_auto: bool,
 }
 
 impl Default for Settings {
@@ -162,6 +165,7 @@ impl Default for Settings {
             takeover_delay_secs: 5,
             app_stop_timeout_secs: 180,
             volume_detach_timeout_secs: 120,
+            restore_auto: true,
         }
     }
 }

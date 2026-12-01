@@ -595,6 +595,7 @@ impl PowerCfg {
             takeover_delay_secs: self.takeover_delay_secs,
             app_stop_timeout_secs: self.app_stop_timeout_secs,
             volume_detach_timeout_secs: self.volume_detach_timeout_secs,
+            restore_auto: self.restore.auto,
         }
     }
 

@@ -572,6 +572,12 @@ impl Ctl {
         }
     }
 
+    fn tick(&mut self, now: f64) -> Vec<Action> {
+        self.machine
+            .set_restore_pending(self.dir.join(RESTORE_FILE).exists());
+        self.machine.step(now, Input::Tick)
+    }
+
     fn command(&mut self, now: f64, c: Command) -> Vec<Action> {
         match c {
             Command::Reload => {
@@ -894,7 +900,7 @@ async fn run(
     loop {
         let actions = tokio::select! {
             _ = nut_poll.tick() => ctl.poll_nut(now()).await,
-            _ = tick.tick() => ctl.machine.step(now(), Input::Tick),
+            _ = tick.tick() => ctl.tick(now()),
             _ = cluster_poll.tick() => {
                 ctl.start_refresh(&mut refresh).await;
                 Vec::new()
@@ -1682,6 +1688,27 @@ mod tests {
             c.machine.state()
         );
         assert_eq!(c.machine.allowed(Manual::Restore), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_failed_restore_is_tried_again_while_the_restore_file_is_there() {
+        use rackscreen_core::power::machine::RESTORE_RETRY_SECS;
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = ctl(dir.path());
+        let mut step: Step = None;
+        for a in c.machine.step(0.0, Input::PendingRestore) {
+            c.execute(0.0, a, &mut step).await;
+        }
+        let r = wait_task(&mut step).await.unwrap();
+        step = None;
+        c.step_finished(1.0, r);
+        assert!(matches!(c.machine.state(), State::RestoreFailed { .. }));
+        // no restore file: nothing to try again
+        assert!(!c.tick(1.0 + RESTORE_RETRY_SECS).contains(&Action::Restore));
+        std::fs::write(dir.path().join(RESTORE_FILE), "{}").unwrap();
+        let a = c.tick(2.0 + RESTORE_RETRY_SECS);
+        assert!(a.contains(&Action::Restore), "{a:?}");
+        assert!(step.is_none());
     }
 
     #[tokio::test]

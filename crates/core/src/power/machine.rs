@@ -8,6 +8,8 @@ use super::{Mode, Settings, Trigger, UpsReading};
 pub const POWER_BACK_SECS: f64 = 10.0;
 /// After a failed FSD on battery: wait this long, then send it again.
 pub const FSD_RETRY_SECS: f64 = 30.0;
+/// After a failed restore (with `restore.auto`): wait this long, then try again.
+pub const RESTORE_RETRY_SECS: f64 = 300.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -115,6 +117,7 @@ pub enum Stage {
     Fsd,
     PowerBack,
     Restoring,
+    RestoreFailed,
 }
 
 /// What the panels and the web UI show about an outage.
@@ -141,6 +144,10 @@ pub struct Machine {
     fsd_error: Option<String>,
     /// When to send the failed FSD again (on battery only).
     fsd_retry_at: Option<f64>,
+    /// A restore file is on disk (the controller keeps this up to date).
+    restore_pending: bool,
+    /// When to try a failed restore again.
+    restore_retry_at: Option<f64>,
 }
 
 impl Machine {
@@ -153,7 +160,15 @@ impl Machine {
             power_back_until: None,
             fsd_error: None,
             fsd_retry_at: None,
+            restore_pending: false,
+            restore_retry_at: None,
         }
+    }
+
+    /// Whether a restore file is on disk: a failed restore is tried again
+    /// only while there is something to restore.
+    pub fn set_restore_pending(&mut self, pending: bool) {
+        self.restore_pending = pending;
     }
 
     pub fn state(&self) -> &State {
@@ -386,6 +401,7 @@ impl Machine {
                     self.state = State::RestoreFailed {
                         error: format!("FSD failed: {e}"),
                     };
+                    self.restore_retry_at = Some(now);
                 }
             }
             _ => {}
@@ -417,6 +433,7 @@ impl Machine {
             self.state = State::RestoreFailed {
                 error: format!("FSD failed: {error}"),
             };
+            self.restore_retry_at = Some(now);
         }
     }
 
@@ -450,6 +467,16 @@ impl Machine {
                 out.push(Action::Log("sending FSD again".into()));
                 out.push(Action::Fsd { dry: false });
             }
+            State::RestoreFailed { .. }
+                if self.settings.restore_auto
+                    && self.restore_pending
+                    && self.restore_retry_at.is_some_and(|t| now >= t) =>
+            {
+                self.restore_retry_at = None;
+                out.push(Action::Log("restore failed earlier; trying again".into()));
+                self.state = State::Restoring { started: now };
+                out.push(Action::Restore);
+            }
             _ => {}
         }
     }
@@ -478,6 +505,7 @@ impl Machine {
                     self.state = State::RestoreFailed {
                         error: error.unwrap_or_else(|| "restore failed".into()),
                     };
+                    self.restore_retry_at = Some(now + RESTORE_RETRY_SECS);
                 }
             }
             _ => {}
@@ -609,7 +637,8 @@ impl Machine {
         }
         let takeover = self.takeover_shown(now);
         match &self.state {
-            State::Idle | State::RestoreFailed { .. } => None,
+            State::Idle => None,
+            State::RestoreFailed { .. } => make(Stage::RestoreFailed, false, false, None),
             State::OnBattery { .. } if self.settings.mode == Mode::Off => None,
             State::OnBattery { .. } => make(
                 Stage::OnBattery,
@@ -653,6 +682,7 @@ mod tests {
             takeover_delay_secs: 5,
             app_stop_timeout_secs: 180,
             volume_detach_timeout_secs: 120,
+            restore_auto: true,
         }
     }
 
@@ -888,7 +918,9 @@ mod tests {
 
     #[test]
     fn failed_restore_waits_for_the_button() {
-        let mut m = Machine::new(settings(Mode::Armed));
+        let mut s = settings(Mode::Armed);
+        s.restore_auto = false;
+        let mut m = Machine::new(s);
         m.step(0.0, ups(false, 1500));
         m.step(0.0, Input::PendingRestore);
         let a = m.step(
@@ -905,7 +937,10 @@ mod tests {
                 error: "scale plane/Deployment/web: forbidden".into()
             }
         );
-        assert_eq!(m.view(51.0, Progress::default(), None), None);
+        assert_eq!(
+            m.view(51.0, Progress::default(), None).unwrap().stage,
+            Stage::RestoreFailed
+        );
         assert_eq!(
             acts(m.step(60.0, Input::Manual(Manual::Restore))),
             vec![Action::Restore]
@@ -1168,6 +1203,84 @@ mod tests {
                 error: "FSD failed: ERR ACCESS-DENIED".into()
             }
         );
+    }
+
+    fn restore_failed(m: &mut Machine, now: f64) {
+        m.step(
+            now,
+            Input::StepDone {
+                ok: false,
+                error: Some("connection refused".into()),
+            },
+        );
+        assert!(matches!(m.state(), State::RestoreFailed { .. }));
+    }
+
+    #[test]
+    fn a_failed_restore_is_retried_while_auto_is_on_and_a_restore_file_exists() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.set_restore_pending(true);
+        m.step(0.0, ups(false, 1500));
+        m.step(0.0, Input::PendingRestore);
+        restore_failed(&mut m, 50.0);
+        assert_eq!(
+            acts(m.step(50.0 + RESTORE_RETRY_SECS - 1.0, Input::Tick)),
+            vec![]
+        );
+        assert_eq!(
+            acts(m.step(50.0 + RESTORE_RETRY_SECS, Input::Tick)),
+            vec![Action::Restore]
+        );
+        assert!(matches!(m.state(), State::Restoring { .. }));
+        // fails again: the next try is another RESTORE_RETRY_SECS away
+        restore_failed(&mut m, 400.0);
+        assert_eq!(acts(m.step(401.0, Input::Tick)), vec![]);
+        assert_eq!(
+            acts(m.step(400.0 + RESTORE_RETRY_SECS, Input::Tick)),
+            vec![Action::Restore]
+        );
+        assert_eq!(done(&mut m, 800.0), vec![]);
+        assert_eq!(m.state(), &State::Idle);
+    }
+
+    #[test]
+    fn a_failed_restore_waits_without_auto_or_without_a_restore_file() {
+        let mut s = settings(Mode::Armed);
+        s.restore_auto = false;
+        let mut m = Machine::new(s);
+        m.set_restore_pending(true);
+        m.step(0.0, Input::PendingRestore);
+        restore_failed(&mut m, 50.0);
+        assert_eq!(acts(m.step(10_000.0, Input::Tick)), vec![]);
+
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.set_restore_pending(false);
+        m.step(0.0, Input::PendingRestore);
+        restore_failed(&mut m, 50.0);
+        assert_eq!(acts(m.step(10_000.0, Input::Tick)), vec![]);
+        // the file shows up again (e.g. read back after an error): retried
+        m.set_restore_pending(true);
+        assert_eq!(acts(m.step(10_001.0, Input::Tick)), vec![Action::Restore]);
+    }
+
+    #[test]
+    fn mains_back_after_a_failed_fsd_restores_at_the_next_tick() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.set_restore_pending(true);
+        to_fsd(&mut m);
+        fsd_failed(&mut m, 21.0);
+        m.step(30.0, ups(false, 1500));
+        assert!(matches!(m.state(), State::RestoreFailed { .. }));
+        assert_eq!(acts(m.step(31.0, Input::Tick)), vec![Action::Restore]);
+    }
+
+    #[test]
+    fn restore_failed_shows_on_the_third_panel_only() {
+        let mut m = Machine::new(settings(Mode::Armed));
+        m.step(0.0, Input::PendingRestore);
+        restore_failed(&mut m, 50.0);
+        let v = m.view(51.0, Progress::default(), None).unwrap();
+        assert_eq!((v.stage, v.takeover), (Stage::RestoreFailed, false));
     }
 
     #[test]

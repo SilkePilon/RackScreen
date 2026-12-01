@@ -523,6 +523,7 @@ export type PowerStage =
   | "fsd"
   | "power_back"
   | "restoring"
+  | "restore_failed"
 export type PowerRunKind = "real" | "dry" | "app_stop_test"
 
 export interface UpsReading {

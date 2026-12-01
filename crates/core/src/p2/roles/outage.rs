@@ -140,6 +140,18 @@ pub fn outage_screen(v: &PowerView, position: u32) -> P2Screen {
                     s.pill = pill(v, "Restoring apps", BLUE);
                     s
                 }
+                Stage::RestoreFailed => {
+                    let hero = if p.apps_total == 0 {
+                        "—".to_string()
+                    } else {
+                        format!("{}/{}", p.apps_stopped, p.apps_total)
+                    };
+                    let mut s = P2Screen::new("APPS", hero);
+                    s.unit = Some("apps".into());
+                    s.ring = RingSpec::fill(ratio(p.apps_stopped, p.apps_total), CRIT);
+                    s.pill = pill(v, "Restore failed", CRIT);
+                    s
+                }
                 Stage::OnBattery | Stage::PowerBack => {
                     let mut s =
                         P2Screen::new("HOSTS", format!("{}/{}", p.hosts_up, p.hosts_expected));
@@ -285,6 +297,7 @@ mod tests {
             Stage::Fsd,
             Stage::PowerBack,
             Stage::Restoring,
+            Stage::RestoreFailed,
         ] {
             for t in [
                 Trigger::RuntimeLeft,
@@ -301,6 +314,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn restore_failed_view() {
+        let mut v = view(Stage::RestoreFailed, false);
+        v.takeover = false;
+        let s = outage_screen(&v, 2);
+        assert_eq!(
+            (s.hero.as_str(), s.unit.as_deref(), pill(&s).as_str()),
+            ("14/22", Some("apps"), "Restore failed")
+        );
+        assert_eq!(s.pill.as_ref().unwrap().1, CRIT);
+        // failed before it knew the apps
+        v.progress.apps_total = 0;
+        v.progress.apps_stopped = 0;
+        assert_eq!(outage_screen(&v, 2).hero, "—");
     }
 
     #[test]
