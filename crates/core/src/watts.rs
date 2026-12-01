@@ -78,11 +78,18 @@ pub fn watts_view(
         .map(|(h, w)| if *h == now_h { w * frac } else { *w })
         .sum();
     let kwh = wh / 1000.0;
+    // hours of today with a value: whole past hours plus the elapsed part of now
+    let covered_h: f32 = today
+        .iter()
+        .map(|(h, _)| if *h == now_h { frac } else { 1.0 })
+        .sum();
     let elapsed = unix_now - midnight;
     let avg_w = if elapsed < EARLY_SECS {
         live_w
+    } else if covered_h > 0.0 {
+        Some(wh / covered_h)
     } else {
-        Some(wh / (elapsed as f32 / 3600.0))
+        None
     };
     let peak = today
         .iter()
@@ -177,6 +184,39 @@ mod tests {
         );
         assert_eq!(v.peak, Some((400.0, 0)));
         assert_eq!(v.avg_w, Some(410.0), "first 5 minutes show the live watts");
+    }
+
+    #[test]
+    fn avg_covers_only_hours_with_a_value() {
+        // 10:30, offset 0, after a restart: today has 09:00 and the current hour,
+        // plus one of yesterday's hours
+        let midnight = NOON - 12 * H;
+        let now = midnight + 10 * H + 1800;
+        let now_h = now / H;
+        let pairs = [(now_h - 20, 999.0), (now_h - 1, 200.0), (now_h, 100.0)];
+        let v = watts_view(&hist(&pairs), Some(100.0), now, 0);
+        // kWh: only known hours, 200 + 100 * 0.5 = 250 Wh
+        assert!(
+            (v.kwh_today.unwrap() - 0.25).abs() < 1e-4,
+            "{:?}",
+            v.kwh_today
+        );
+        // avg: 250 Wh over the 1.5 h covered, not over 10.5 h since midnight
+        assert!(
+            (v.avg_w.unwrap() - 250.0 / 1.5).abs() < 1e-3,
+            "{:?}",
+            v.avg_w
+        );
+        // at the start of an hour with no earlier hour of today, nothing is covered
+        let now = midnight + 5 * H;
+        let now_h = now / H;
+        let v = watts_view(
+            &hist(&[(now_h - 10, 90.0), (now_h, 100.0)]),
+            Some(100.0),
+            now,
+            0,
+        );
+        assert_eq!(v.avg_w, None);
     }
 
     #[test]

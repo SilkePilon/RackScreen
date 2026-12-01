@@ -31,8 +31,11 @@ fixed watt thresholds, and a brightened own-colour current hour (G).
 - **kWh today:** finished hours of today (their average W × 1 h) plus the
   current hour's average W × the fraction of the hour elapsed, divided by 1000,
   one decimal.
-- **avg W:** kWh today × 1000 ÷ hours elapsed since local midnight, whole watts.
-  Shortly after midnight (under 5 min elapsed) it shows the live watts.
+- **avg W:** kWh today × 1000 ÷ the time today's hours with a value cover
+  (whole earlier hours with a value plus the elapsed part of the current hour
+  when it has one), whole watts; gaps (e.g. after a restart) do not dilute it.
+  When nothing is covered it is unknown (`—`). Shortly after midnight (under
+  5 min elapsed) it shows the live watts.
 - Title text is `WATTS` (not drawn, kept for tests like the other roles).
 
 ## 2. The ring
