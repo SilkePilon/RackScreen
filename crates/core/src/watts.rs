@@ -185,4 +185,16 @@ mod tests {
         assert_eq!(h.get(12), Some(3.0));
         assert_eq!(h.get(11), None);
     }
+
+    #[test]
+    fn negative_offset_maps_clock_hours() {
+        // 12:00 UTC at -5 h is 07:00 local; local midnight is 05:00 UTC
+        let now_h = NOON / H;
+        let pairs = [(now_h - 1, 61.0), (now_h - 7, 70.0), (now_h - 8, 80.0)];
+        let v = watts_view(&hist(&pairs), Some(50.0), NOON, -18_000);
+        assert_eq!(v.segments[7], Some((50.0, Slot::Now)));
+        assert_eq!(v.segments[6], Some((61.0, Slot::Past)));
+        assert_eq!(v.segments[0], Some((70.0, Slot::Past)));
+        assert_eq!(v.segments[23], Some((80.0, Slot::Yesterday)));
+    }
 }

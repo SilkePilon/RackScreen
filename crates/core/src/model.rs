@@ -833,7 +833,9 @@ impl Model {
     pub fn live_watts(&self) -> Option<f32> {
         self.nut_watts.or_else(|| {
             let n = self.ups_nominal_w?;
-            (self.mains.have && !self.ups_nut).then_some(self.mains.ups_load_pct / 100.0 * n)
+            self.mains
+                .have
+                .then_some(self.mains.ups_load_pct / 100.0 * n)
         })
     }
 
@@ -1483,7 +1485,7 @@ impl Model {
                     ups_load_pct,
                     have: true,
                 };
-                if !self.ups_nut {
+                if self.nut_watts.is_none() {
                     if let Some(n) = self.ups_nominal_w {
                         self.sample_watts(ups_load_pct / 100.0 * n);
                     }
@@ -1501,6 +1503,10 @@ impl Model {
                 let own = (h == now_h && n > 0).then(|| (sum / n as f32, n));
                 self.watts_hist.replace(&hourly);
                 let has_now = hourly.iter().any(|(hh, _)| *hh == now_h);
+                if h != now_h {
+                    // start this hour so the next sample keeps the flag
+                    self.watts_hour = (now_h, 0.0, 0);
+                }
                 match own {
                     // enough own samples, or Prometheus has nothing for this hour
                     Some((mean, n)) if n >= crate::watts::MIN_SAMPLES || !has_now => {
@@ -2865,5 +2871,64 @@ mod tests {
             .unwrap()
             .0;
         assert_eq!(now, 450.0);
+    }
+
+    fn watts_now(m: &Model) -> f32 {
+        m.watts()
+            .segments
+            .iter()
+            .flatten()
+            .find(|s| s.1 == crate::watts::Slot::Now)
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn history_first_keeps_the_partial_hour_until_enough_samples() {
+        let mut m = Model::new(Thresholds::default());
+        let t0 = 1_788_782_400 + 600;
+        m.set_unix_now(t0);
+        let h = t0 / 3600;
+        m.apply(Event::UpsNominal(900.0), 0.0);
+        m.apply(
+            Event::WattsHistory {
+                hourly: vec![(h - 1, 100.0), (h, 300.0)],
+            },
+            0.0,
+        );
+        let mains = Event::Mains {
+            volts: 230.0,
+            ups_load_pct: 10.0,
+        };
+        for i in 0..29 {
+            m.apply(mains.clone(), 0.0);
+            assert_eq!(watts_now(&m), 300.0, "sample {}", i + 1);
+        }
+        m.apply(mains, 0.0);
+        assert!((watts_now(&m) - 90.0).abs() < 1e-3, "{}", watts_now(&m));
+    }
+
+    #[test]
+    fn prometheus_fallback_when_upsd_has_no_nominal() {
+        use crate::power::UpsReading;
+        let mut m = Model::new(Thresholds::default());
+        m.set_unix_now(1_788_782_400);
+        let r = UpsReading {
+            load_pct: 20.0,
+            nominal_w: 0.0,
+            ..UpsReading::default()
+        };
+        m.apply(Event::UpsNut(Some(r)), 0.0);
+        m.apply(Event::UpsNominal(900.0), 0.0);
+        m.apply(
+            Event::Mains {
+                volts: 230.0,
+                ups_load_pct: 10.0,
+            },
+            0.0,
+        );
+        assert_eq!(m.live_watts(), Some(90.0));
+        // the Mains reading is a sample of the hour
+        assert_eq!(m.watts_hist.get(1_788_782_400 / 3600), Some(90.0));
     }
 }
