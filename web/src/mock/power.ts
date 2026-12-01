@@ -68,16 +68,17 @@ function status(mode: PowerStatus["mode"]): PowerStatus {
       : null,
     hosts,
     recs: {
-      shutdown_needs_secs: 260,
+      shutdown_needs_secs: 280,
       runtime_left_secs: 420,
       on_battery_secs: 600,
       charge_pct: 38.6,
-      failsafe_runtime_secs: 140,
+      failsafe_runtime_secs: 160,
       full_runtime_secs: 1470,
     },
     warnings: [
       ...(outage ? [] : [{ kind: "charging" as const, pct: 64 }]),
       { kind: "hosts_missing", names: ["raspberrypi-5-16gb-1"] },
+      { kind: "final_wait_long", wait_secs: 250, failsafe_secs: 180 },
     ],
     measured: { app_stop_secs: null, hosts_off_secs: null, discharge: [] },
     plan: [

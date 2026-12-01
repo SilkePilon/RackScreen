@@ -62,6 +62,42 @@ pub struct Host {
 pub struct HostsFile {
     pub hosts: Vec<Host>,
     pub final_wait_secs: u32,
+    /// What `upsc` reads the battery from: `ups@host:port`.
+    #[serde(default = "default_upsc")]
+    pub upsc: String,
+    /// `power.ups_offdelay_secs`, for the battery reserve.
+    #[serde(default = "default_offdelay")]
+    pub offdelay_secs: u32,
+}
+
+pub const DEFAULT_UPSC: &str = "apc@127.0.0.1:3493";
+
+fn default_upsc() -> String {
+    DEFAULT_UPSC.into()
+}
+
+fn default_offdelay() -> u32 {
+    rackscreen_core::power::DEFAULT_OFFDELAY_SECS
+}
+
+impl Default for HostsFile {
+    fn default() -> Self {
+        HostsFile {
+            hosts: Vec::new(),
+            final_wait_secs: 180,
+            upsc: default_upsc(),
+            offdelay_secs: default_offdelay(),
+        }
+    }
+}
+
+/// `upsc`'s `ups@host:port` for a NUT server; an IPv6 host goes in brackets.
+pub fn upsc_target(ups: &str, host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("{ups}@[{host}]:{port}")
+    } else {
+        format!("{ups}@{host}:{port}")
+    }
 }
 
 impl HostsFile {
@@ -284,7 +320,7 @@ mod tests {
                 name: "a".into(),
                 ip: "192.168.0.9".into(),
             }],
-            final_wait_secs: 180,
+            ..HostsFile::default()
         };
         h.save(dir.path()).unwrap();
         assert_eq!(HostsFile::load(dir.path()).unwrap(), Some(h));

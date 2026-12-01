@@ -581,6 +581,7 @@ export type PowerWarning =
   | { kind: "charging"; pct: number }
   | { kind: "hosts_missing"; names: string[] }
   | { kind: "failsafe_short"; failsafe_secs: number; needs_secs: number }
+  | { kind: "final_wait_long"; wait_secs: number; failsafe_secs: number }
 
 export interface PowerHost {
   name: string

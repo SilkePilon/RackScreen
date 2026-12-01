@@ -13,7 +13,8 @@ use rackscreen_core::power::machine::{
 };
 use rackscreen_core::power::plan::{plan, NodeInfo};
 use rackscreen_core::power::{
-    full_runtime, recommend, warnings, Discharge, Measured, Mode, Recs, UpsReading, Warning,
+    final_wait_warning, full_runtime, recommend, warnings, Discharge, Measured, Mode, Recs,
+    UpsReading, Warning,
 };
 use rackscreen_sources::k8s_power::{
     self, make_power_client, Cluster, KubeCluster, StepProgress, CHECKS,
@@ -26,8 +27,8 @@ use tokio::task::JoinHandle;
 use crate::config::{PowerCfg, PowerHostCfg};
 use crate::hub::Hub;
 use crate::power_files::{
-    append_log, measured, read_log, unix_now, Host, HostsFile, LogEntry, NutSecrets, NUT_USER,
-    RESTORE_FILE, TOKEN_FILE,
+    append_log, measured, read_log, unix_now, upsc_target, Host, HostsFile, LogEntry, NutSecrets,
+    NUT_USER, RESTORE_FILE, TOKEN_FILE,
 };
 
 const NUT_POLL: Duration = Duration::from_secs(2);
@@ -381,7 +382,7 @@ impl Ctl {
     /// `power-final` (root, at the very end of a shutdown) waits for these.
     fn write_hosts_file(&mut self) {
         let on_disk = HostsFile::load(&self.dir).ok().flatten();
-        let hosts = if self.nodes_known {
+        let hosts: Vec<Host> = if self.nodes_known {
             self.hosts()
                 .into_iter()
                 .map(|h| Host {
@@ -414,9 +415,23 @@ impl Ctl {
                 }))
                 .collect()
         };
+        // power-final pings these as root: only real IP addresses go in
+        let (hosts, bad): (Vec<Host>, Vec<Host>) = hosts
+            .into_iter()
+            .partition(|h| h.ip.parse::<std::net::IpAddr>().is_ok());
+        for h in &bad {
+            tracing::warn!(
+                "power hosts file: skipping {} ({:?} is not an IP address)",
+                h.name,
+                h.ip
+            );
+        }
+        let n = &self.init.power.nut;
         let f = HostsFile {
             hosts,
             final_wait_secs: self.init.power.final_wait_secs,
+            upsc: upsc_target(&n.ups, &n.host, n.port),
+            offdelay_secs: self.init.power.ups_offdelay_secs,
         };
         if on_disk.as_ref() == Some(&f) {
             self.hosts_error = None;
@@ -809,10 +824,15 @@ impl Ctl {
             .filter(|h| !h.connected)
             .map(|h| h.name.clone())
             .collect();
-        let warns = match (&recs, &ups) {
+        let mut warns = match (&recs, &ups) {
             (Some(r), Some(u)) => warnings(r, u, failsafe, &missing),
             _ => Vec::new(),
         };
+        warns.extend(final_wait_warning(
+            self.init.power.final_wait_secs,
+            self.init.power.ups_offdelay_secs,
+            failsafe,
+        ));
         let p = *self.progress_tx.borrow();
         let progress = Progress {
             apps_stopped: p.apps_stopped,
@@ -1253,6 +1273,8 @@ mod tests {
                 ip: "192.168.0.9".into(),
             }],
             final_wait_secs: 180,
+            upsc: "apc@127.0.0.1:1".into(),
+            offdelay_secs: 20,
         };
         old.save(dir.path()).unwrap();
         let mut c = ctl(dir.path());
@@ -1302,6 +1324,8 @@ mod tests {
                 })
                 .collect(),
             final_wait_secs: 180,
+            upsc: "apc@127.0.0.1:1".into(),
+            offdelay_secs: 20,
         }
     }
 
@@ -1443,6 +1467,8 @@ mod tests {
                 host("nas", "100.0.0.1"),
             ],
             final_wait_secs: 180,
+            upsc: "apc@127.0.0.1:1".into(),
+            offdelay_secs: 20,
         }
         .save(dir.path())
         .unwrap();
@@ -1461,6 +1487,8 @@ mod tests {
                 host("pve", "100.0.0.3"),
             ],
             final_wait_secs: 300,
+            upsc: "apc@127.0.0.1:1".into(),
+            offdelay_secs: 20,
         };
         assert_eq!(HostsFile::load(dir.path()).unwrap(), Some(want.clone()));
         // a second change drops the extras of the first one, never a node
@@ -1480,6 +1508,8 @@ mod tests {
         let only_extras = HostsFile {
             hosts: vec![host("nas", "100.0.0.1")],
             final_wait_secs: 180,
+            upsc: "apc@127.0.0.1:1".into(),
+            offdelay_secs: 20,
         };
         only_extras.save(dir.path()).unwrap();
         let mut c = ctl_with_extras(dir.path(), vec![extra("nas", "100.0.0.1")]);
@@ -1739,6 +1769,57 @@ mod tests {
         // wait for the button
         let r = wait_task(&mut step).await.unwrap();
         assert!(r.unwrap_err().contains("no cluster access"));
+    }
+
+    #[test]
+    fn the_hosts_file_carries_only_ip_addresses_and_the_ups() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(TOKEN_FILE), "tok\n").unwrap();
+        let mut c = ctl(dir.path());
+        c.init.power.ups_offdelay_secs = 45;
+        let node = |name: &str, ip: &str| NodeInfo {
+            name: name.into(),
+            ip: ip.into(),
+            ready: true,
+            unschedulable: false,
+        };
+        c.refreshed(Refreshed {
+            generation: c.generation,
+            cluster: Ok((
+                vec![
+                    node("a", "192.168.0.9"),
+                    node("b", "-f"),
+                    node("c", ""),
+                    node("d", "fd7a::1"),
+                ],
+                Default::default(),
+            )),
+            checks: Ok(Vec::new()),
+        });
+        let f = HostsFile::load(dir.path()).unwrap().unwrap();
+        assert_eq!(
+            f.hosts,
+            vec![host("a", "192.168.0.9"), host("d", "fd7a::1")]
+        );
+        assert_eq!(f.upsc, "apc@127.0.0.1:1");
+        assert_eq!(f.offdelay_secs, 45);
+    }
+
+    #[test]
+    fn the_default_final_wait_warns_against_the_default_failsafe() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = ctl(dir.path());
+        let s = c.status(0.0);
+        assert!(
+            s.warnings.contains(&Warning::FinalWaitLong {
+                wait_secs: 250,
+                failsafe_secs: 180
+            }),
+            "{:?}",
+            s.warnings
+        );
+        c.init.power.final_wait_secs = 60;
+        assert!(c.status(0.0).warnings.is_empty());
     }
 
     #[test]

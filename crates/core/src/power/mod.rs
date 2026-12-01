@@ -190,6 +190,26 @@ pub const DEFAULT_APP_STOP_SECS: u32 = 120;
 pub const DEFAULT_HOSTS_OFF_SECS: u32 = 90;
 /// The RackScreen Pi's own power-off.
 pub const PI_OFF_SECS: u32 = 30;
+/// `HOSTSYNC` in the Pi's `upsmon.conf`: how long upsmon waits for the
+/// secondaries to log out before it runs `SHUTDOWNCMD`.
+pub const HOSTSYNC_SECS: u32 = 15;
+/// `FINALDELAY` in the Pi's `upsmon.conf`.
+pub const FINALDELAY_SECS: u32 = 5;
+/// Slack on top of the Pi's halt and the UPS off-delay.
+pub const BATTERY_MARGIN_SECS: u32 = 20;
+
+/// Battery runtime `power-final` keeps for the Pi's own halt and the UPS
+/// off-delay: once the UPS reports this little, it stops waiting for the
+/// other machines and powers the Pi off.
+pub fn battery_reserve_secs(offdelay_secs: u32) -> u32 {
+    PI_OFF_SECS + offdelay_secs + BATTERY_MARGIN_SECS
+}
+
+/// From upsmon's decision to shut down to the Pi being off, without the
+/// wait for the other machines.
+fn primary_overhead(offdelay_secs: u32) -> u32 {
+    HOSTSYNC_SECS + FINALDELAY_SECS + PI_OFF_SECS + offdelay_secs
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Recs {
@@ -229,7 +249,7 @@ pub fn full_runtime(m: &Measured, ups: &UpsReading) -> Option<u32> {
 pub fn recommend(m: &Measured, ups: &UpsReading, failsafe_runtime_secs: u32) -> Recs {
     let app = m.app_stop_secs.unwrap_or(DEFAULT_APP_STOP_SECS);
     let hosts = m.hosts_off_secs.unwrap_or(DEFAULT_HOSTS_OFF_SECS);
-    let needs = app + hosts + ups.offdelay_secs + PI_OFF_SECS;
+    let needs = app + hosts + primary_overhead(ups.offdelay_secs);
     let runtime_left = ceil_min(needs * 3 / 2).max(failsafe_runtime_secs + 60);
     let full = full_runtime(m, ups);
     let on_battery = match full {
@@ -245,7 +265,7 @@ pub fn recommend(m: &Measured, ups: &UpsReading, failsafe_runtime_secs: u32) -> 
         runtime_left_secs: runtime_left,
         on_battery_secs: on_battery,
         charge_pct: charge,
-        failsafe_runtime_secs: hosts + PI_OFF_SECS + ups.offdelay_secs,
+        failsafe_runtime_secs: hosts + primary_overhead(ups.offdelay_secs),
         full_runtime_secs: full,
     }
 }
@@ -269,6 +289,27 @@ pub enum Warning {
         failsafe_secs: u32,
         needs_secs: u32,
     },
+    /// On a low-battery failsafe `power-final` may wait longer than the
+    /// failsafe runtime lasts; it stops early on a low battery then.
+    FinalWaitLong {
+        wait_secs: u32,
+        failsafe_secs: u32,
+    },
+}
+
+/// The longest a failsafe shutdown takes on the Pi (`final_wait_secs` plus
+/// HOSTSYNC, FINALDELAY, the Pi's halt and the UPS off-delay), when that is
+/// more than `failsafe_runtime_secs`.
+pub fn final_wait_warning(
+    final_wait_secs: u32,
+    offdelay_secs: u32,
+    failsafe_runtime_secs: u32,
+) -> Option<Warning> {
+    let wait = final_wait_secs + primary_overhead(offdelay_secs);
+    (wait > failsafe_runtime_secs).then_some(Warning::FinalWaitLong {
+        wait_secs: wait,
+        failsafe_secs: failsafe_runtime_secs,
+    })
 }
 
 pub fn warnings(
@@ -416,9 +457,9 @@ mod tests {
     fn recommendations_from_defaults() {
         let ups = reading(false, 36.0, 522, 7.0);
         let r = recommend(&Measured::default(), &ups, 180);
-        // 120 + 90 + 20 + 30
-        assert_eq!(r.shutdown_needs_secs, 260);
-        // 390 rounded up to 420; 180 + 60 = 240 is lower
+        // 120 + 90 + 15 (HOSTSYNC) + 5 (FINALDELAY) + 20 + 30
+        assert_eq!(r.shutdown_needs_secs, 280);
+        // 420, already a whole minute; 180 + 60 = 240 is lower
         assert_eq!(r.runtime_left_secs, 420);
         // 522 / 0.36
         assert_eq!(r.full_runtime_secs, Some(1450));
@@ -426,8 +467,8 @@ mod tests {
         assert_eq!(r.on_battery_secs, 600);
         // 420 / 1450 = 29 % + 10
         assert!((r.charge_pct - 38.97).abs() < 0.1, "{}", r.charge_pct);
-        // 90 + 30 + 20
-        assert_eq!(r.failsafe_runtime_secs, 140);
+        // 90 + 15 + 5 + 30 + 20
+        assert_eq!(r.failsafe_runtime_secs, 160);
     }
 
     #[test]
@@ -448,13 +489,13 @@ mod tests {
             ],
         };
         let r = recommend(&m, &ups, 600);
-        assert_eq!(r.shutdown_needs_secs, 400);
+        assert_eq!(r.shutdown_needs_secs, 420);
         // 600 rounded is 600, but failsafe 600 + 60 wins
         assert_eq!(r.runtime_left_secs, 660);
         // the 95 W measurement is within 20 % of 90 W: 100 / 5 = 20 min
         assert_eq!(r.full_runtime_secs, Some(1200));
         assert_eq!(r.on_battery_secs, 600);
-        assert_eq!(r.failsafe_runtime_secs, 200);
+        assert_eq!(r.failsafe_runtime_secs, 220);
         // no full runtime at all: fixed fallbacks
         let mut blind = ups.clone();
         blind.charge_pct = None;
@@ -462,6 +503,28 @@ mod tests {
         assert_eq!(r.full_runtime_secs, None);
         assert_eq!(r.on_battery_secs, 600);
         assert_eq!(r.charge_pct, 50.0);
+    }
+
+    #[test]
+    fn the_battery_reserve_covers_the_pi_and_the_off_delay() {
+        // 30 s Pi halt + 20 s off-delay + 20 s margin
+        assert_eq!(battery_reserve_secs(20), 70);
+        assert_eq!(battery_reserve_secs(60), 110);
+    }
+
+    #[test]
+    fn a_final_wait_longer_than_the_failsafe_warns() {
+        // 180 + 15 + 5 + 30 + 20 = 250 > 180
+        assert_eq!(
+            final_wait_warning(180, 20, 180),
+            Some(Warning::FinalWaitLong {
+                wait_secs: 250,
+                failsafe_secs: 180
+            })
+        );
+        // 30 + 15 + 5 + 30 + 20 = 100 <= 180
+        assert_eq!(final_wait_warning(30, 20, 180), None);
+        assert_eq!(final_wait_warning(130, 20, 200), None);
     }
 
     #[test]
@@ -474,7 +537,7 @@ mod tests {
             w,
             vec![
                 Warning::NotEnoughRuntime {
-                    needs_secs: 260,
+                    needs_secs: 280,
                     have_secs: 200
                 },
                 Warning::Charging { pct: 36.0 },
@@ -483,7 +546,7 @@ mod tests {
                 },
                 Warning::FailsafeShort {
                     failsafe_secs: 120,
-                    needs_secs: 140
+                    needs_secs: 160
                 },
             ]
         );

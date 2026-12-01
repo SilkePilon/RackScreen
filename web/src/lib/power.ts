@@ -44,6 +44,8 @@ export function warningText(w: PowerWarning): string {
       return `Not protected: ${w.names.join(", ")} (no upsmon connected).`
     case "failsafe_short":
       return `The low-battery failsafe (${fmtSecs(w.failsafe_secs)}) is shorter than the machines need (${fmtSecs(w.needs_secs)}).`
+    case "final_wait_long":
+      return `On the low-battery failsafe the Pi may wait up to ${fmtSecs(w.wait_secs)} for the other machines, but the failsafe starts with only ${fmtSecs(w.failsafe_secs)} of runtime. The Pi stops waiting when the battery runs low, so a slow machine may lose power: raise the failsafe runtime or lower "Wait for machines".`
   }
 }
 

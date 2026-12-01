@@ -633,7 +633,8 @@ export const SETTINGS: Record<string, SettingMeta> = {
   },
   "power.final_wait_secs": {
     title: "Wait for machines",
-    description: "The Pi waits this long for the other machines to go dark before it powers off.",
+    description:
+      "The Pi waits up to this long for the other machines to go dark before it powers off; it stops early when the battery runs low.",
     page: P,
     section: "Shutdown",
     def: 180,

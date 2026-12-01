@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use rackscreen_app::power_files::{NutSecrets, NUT_FILE, NUT_USER, SECONDARY_USER};
+use rackscreen_core::power::{FINALDELAY_SECS, HOSTSYNC_SECS};
 
 use crate::shell::Shell;
 
@@ -280,8 +281,8 @@ impl NutSetup<'_> {
         changed |= self.edit("upsmon.conf", out, |t| {
             let cmd = format!("\"{} power-final || /sbin/shutdown -h +0\"", self.binary);
             let t = set_directive(t, "SHUTDOWNCMD", &cmd);
-            let t = set_directive(&t, "HOSTSYNC", "15");
-            Ok(set_directive(&t, "FINALDELAY", "5"))
+            let t = set_directive(&t, "HOSTSYNC", &HOSTSYNC_SECS.to_string());
+            Ok(set_directive(&t, "FINALDELAY", &FINALDELAY_SECS.to_string()))
         })?;
         changed |= self.edit("ups.conf", out, |t| {
             set_keys(
