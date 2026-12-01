@@ -73,6 +73,7 @@ impl crate::model::Model {
             // without a picture it draws the ISS globe, with that role's states
             Role::Sen => false,
             Role::PortWatch => self.portwatch().is_none(),
+            Role::Watts => self.live_watts().is_none(),
         }
     }
 

@@ -97,6 +97,7 @@ pub fn description(role: Role) -> &'static str {
         Role::PortWatch => {
             "How close the GTA VI PC port is: the leading effort's score from PortWatch VI, its milestone, fps and GPU."
         }
+        Role::Watts => "Rack power draw from the UPS, today as a 24-hour clock.",
     }
 }
 

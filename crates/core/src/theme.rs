@@ -90,6 +90,8 @@ pub enum Role {
     Sen,
     /// The leading GTA VI PC-port effort from PortWatch VI.
     PortWatch,
+    /// Rack power draw from the UPS, today as a 24-hour clock.
+    Watts,
     /// `gif:<name>`: the GIF at this index of the config's `gifs:` list. Not
     /// in `ALL`; the config knows which exist and what they are called.
     Gif(u16),
@@ -99,7 +101,7 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Role; 32] = [
+    pub const ALL: [Role; 33] = [
         Role::Cpu,
         Role::Mem,
         Role::Pods,
@@ -132,6 +134,7 @@ impl Role {
         Role::Printer,
         Role::Sen,
         Role::PortWatch,
+        Role::Watts,
     ];
 
     /// Position in `ALL`; `Gif(i)` and `Ha(i)` count on after it, taking
@@ -186,6 +189,7 @@ impl Role {
             Role::Printer => "3D PRINTER",
             Role::Sen => "SEN LIVE",
             Role::PortWatch => "PORTWATCH",
+            Role::Watts => "WATTS",
             Role::Gif(_) => "GIF",
             Role::Ha(_) => "HOME",
         }
@@ -227,6 +231,7 @@ impl Role {
             Role::Printer => "ms-view_in_ar",
             Role::Sen => "ms-videocam",
             Role::PortWatch => "ms-sports_esports",
+            Role::Watts => "ms-bolt",
             Role::Gif(_) => "ms-gif_box",
             // the screen picks one by the entity's domain and device class
             Role::Ha(_) => "ms-home",
@@ -267,6 +272,7 @@ impl Role {
             Role::Printer => "printer",
             Role::Sen => "sen",
             Role::PortWatch => "portwatch",
+            Role::Watts => "watts",
             // `gif:<name>` and `ha:<name>` come from the config (`Config::role_name`).
             Role::Gif(_) => "gif",
             Role::Ha(_) => "ha",
@@ -440,10 +446,15 @@ mod tests {
     }
 
     #[test]
-    fn thirty_two_roles_with_unique_names() {
-        assert_eq!(Role::ALL.len(), 32);
+    fn thirty_three_roles_with_unique_names() {
+        assert_eq!(Role::ALL.len(), 33);
         let names: std::collections::HashSet<&str> = Role::ALL.iter().map(|r| r.name()).collect();
-        assert_eq!(names.len(), 32);
+        assert_eq!(names.len(), 33);
+        assert_eq!(Role::parse("watts"), Some(Role::Watts));
+        assert_eq!(Role::Watts.icon(), "ms-bolt");
+        assert_eq!(Role::Watts.title(), "WATTS");
+        assert!(!Role::Watts.is_cluster() && !Role::Watts.is_sky());
+        assert_eq!(Role::ALL[32], Role::Watts);
         assert_eq!(Role::parse("portwatch"), Some(Role::PortWatch));
         assert!(!Role::PortWatch.is_cluster() && !Role::PortWatch.is_sky());
         assert_eq!(Role::parse("printer"), Some(Role::Printer));

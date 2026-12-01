@@ -508,6 +508,24 @@ fn full_model() -> Model {
         },
         0.0,
     );
+    // live watts 7 % of 900 W = 63 W; 12 % would change the mains pill
+    m.apply(Event::UpsNominal(900.0), 0.0);
+    // index = local clock hour, as in the spec mockups; 14:00 is now (live),
+    // 15:00 to 23:00 are yesterday's
+    let h = UNIX.div_euclid(3600);
+    let day = [
+        96., 94., 92., 95., 101., 108., 121., 135., 118., 110., 104., 99., 97., 103., 112., 140.,
+        166., 150., 128., 115., 109., 106., 104., 108.,
+    ];
+    m.apply(
+        Event::WattsHistory {
+            hourly: (0..24i64)
+                .filter(|&i| i != 14)
+                .map(|i| (h - 14 + i - if i > 14 { 24 } else { 0 }, day[i as usize]))
+                .collect(),
+        },
+        0.0,
+    );
     m.apply(
         Event::Load(
             [
@@ -814,6 +832,22 @@ fn portwatch_states() {
             &render(&m, Role::PortWatch, 120.0),
         );
     }
+}
+
+#[test]
+fn watts_on_battery() {
+    let mut m = full_model();
+    m.apply(
+        Event::Ups {
+            on_battery: true,
+            low_battery: false,
+            charge_pct: 64.0,
+            load_pct: 12.0,
+            runtime_secs: 2800,
+        },
+        0.0,
+    );
+    check("p2_watts_battery", &render(&m, Role::Watts, 120.0));
 }
 
 /// A track with a made-up cover: Spotify's is dusk blue to amber, Jellyfin's

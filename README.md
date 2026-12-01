@@ -331,7 +331,7 @@ Everything else is plain Tailscale: `tailscale status` over SSH shows the same s
 
 ## Screens and roles
 
-Every screen shows one or more **roles** and cycles through them. Thirty-three roles exist:
+Every screen shows one or more **roles** and cycles through them. Thirty-four roles exist:
 
 | Role | Data source | Tile |
 |---|---|---|
@@ -352,6 +352,7 @@ Every screen shows one or more **roles** and cycles through them. Thirty-three r
 | `moon` | computed | ring the illuminated fraction, pill the phase, card days to full and new |
 | `iss` | Celestrak + SGP4 | a globe following the station with day, night and city lights, its ground track (solid behind, dashed ahead), ring filling over the 90 minutes before a pass, pill countdown and height |
 | `ups` | Prometheus (nut-exporter) | ring the charge, pill mains or battery, card runtime and load |
+| `watts` | NUT (upsd) or Prometheus (nut-exporter) | ring today as a 24-hour clock of hourly averages (now white, later hours yesterday's, dimmed), pill today's peak, card kWh today and average watts |
 | `net` | Prometheus (node-exporter) | ring the total, pill down and up, card a download sparkline |
 | `deploys` | Argo CD | syncs today, a segment per application, card syncs per hour |
 | `media` | Prometheus (scraparr) + Radarr/Sonarr/Lidarr | ring movies, series and artists, pill the download count or the library size, card the active download or the last item added |

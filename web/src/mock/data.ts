@@ -49,6 +49,7 @@ export const ROLE_DEFS: R[] = [
   ["fans", "FANS", "Hardware", "Fan speed in percent."],
   ["ups", "UPS", "Hardware", "Battery charge and load of the UPS."],
   ["mains", "MAINS", "Hardware", "Mains voltage and power draw."],
+  ["watts", "WATTS", "Hardware", "Rack power draw from the UPS, today as a 24-hour clock."],
   ["net", "NETWORK", "Hardware", "Network throughput in and out."],
   ["traffic", "WEB TRAFFIC", "Hardware", "Requests per second through the ingress."],
   ["power-mix", "POWER MIX", "Energy", "Where your grid power comes from right now."],

@@ -45,6 +45,7 @@ pub fn screen(model: &Model, role: Role, now: Secs) -> Option<P2Screen> {
         Role::Fans => rack::fans(model, now),
         Role::Mains => rack::mains(model, now),
         Role::Load => rack::load(model, now),
+        Role::Watts => rack::watts(model, now),
         Role::Media => media::media(model, now),
         Role::Ci => github::ci(model, now),
         Role::Jellyfin => media::jellyfin(model, now),

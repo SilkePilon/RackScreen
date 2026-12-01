@@ -8,7 +8,9 @@ use crate::p2::chart::Card;
 use crate::p2::ring::RingSpec;
 use crate::p2::roles::short_node;
 use crate::p2::screen::P2Screen;
-use crate::theme::p2::{CRIT, CYAN, INDIGO, OK, TEXT, TEXT2, TEXT3, TRACK, WARN};
+use crate::theme::p2::{
+    AMBER, CRIT, CYAN, GREEN, INDIGO, OK, TEAL, TEXT, TEXT2, TEXT3, TRACK, WARN,
+};
 use crate::theme::Color;
 
 /// The three busiest services on the traffic ring, busiest first.
@@ -212,6 +214,64 @@ pub fn mains(model: &Model, _now: Secs) -> P2Screen {
     s
 }
 
+/// A segment's colour from its watts against the day's range shown.
+pub fn watts_tone(w: f32, lo: f32, hi: f32) -> Color {
+    if hi - lo < crate::watts::FLAT_W {
+        return GREEN;
+    }
+    let t = (w - lo) / (hi - lo);
+    if t < 1.0 / 3.0 {
+        TEAL
+    } else if t < 2.0 / 3.0 {
+        GREEN
+    } else {
+        AMBER
+    }
+}
+
+pub fn watts(model: &Model, _now: Secs) -> P2Screen {
+    use crate::watts::{Slot, YESTERDAY_ALPHA};
+    let v = model.watts();
+    let live = model.live_watts().unwrap_or(0.0);
+    let mut s = P2Screen::new("WATTS", format!("{live:.0}"));
+    s.unit = Some("W".into());
+    let vals = v.segments.iter().flatten().map(|(w, _)| *w);
+    let lo = vals.clone().fold(f32::MAX, f32::min);
+    let hi = vals.fold(f32::MIN, f32::max);
+    s.ring = RingSpec::discrete(
+        v.segments
+            .iter()
+            .map(|seg| match seg {
+                None => TRACK,
+                Some((_, Slot::Now)) => TEXT,
+                Some((w, Slot::Yesterday)) => watts_tone(*w, lo, hi).with_alpha(YESTERDAY_ALPHA),
+                Some((w, Slot::Past)) => watts_tone(*w, lo, hi),
+            })
+            .collect(),
+    );
+    let ups = model.ups();
+    s.pill = if ups.have && ups.on_battery {
+        Some(("On battery".into(), WARN))
+    } else {
+        v.peak
+            .map(|(w, h)| (format!("peak {w:.0} W · {h:02}:00"), TEXT2))
+    };
+    let dash = || "—".to_string();
+    s.card = Some(Card::Stats(vec![
+        (
+            v.kwh_today.map(|k| format!("{k:.1}")).unwrap_or_else(dash),
+            "kWh today".into(),
+            TEXT,
+        ),
+        (
+            v.avg_w.map(|a| format!("{a:.0}")).unwrap_or_else(dash),
+            "avg W".into(),
+            TEXT,
+        ),
+    ]));
+    s
+}
+
 /// Segment colour for a node's 1-minute load per core.
 pub fn load_color(per_core: f32) -> Color {
     if per_core >= 0.9 {
@@ -258,7 +318,9 @@ mod tests {
     use crate::model::Thresholds;
     use crate::p2::chart::Card;
     use crate::p2::ring::RingKind;
-    use crate::theme::p2::{CRIT, CYAN, INDIGO, OK, TEXT, TEXT2, TEXT3, TRACK, WARN};
+    use crate::theme::p2::{
+        AMBER, CRIT, CYAN, GREEN, INDIGO, OK, TEAL, TEXT, TEXT2, TEXT3, TRACK, WARN,
+    };
 
     fn pill(s: &P2Screen) -> (String, Color) {
         s.pill.clone().expect("pill")
@@ -662,5 +724,65 @@ mod tests {
         assert_eq!(load_color(0.69), OK);
         assert_eq!(load_color(0.7), WARN);
         assert_eq!(load_color(0.9), CRIT);
+    }
+
+    #[test]
+    fn watts_tones_are_relative_thirds() {
+        assert_eq!(watts_tone(100.0, 100.0, 400.0), TEAL);
+        assert_eq!(watts_tone(250.0, 100.0, 400.0), GREEN);
+        assert_eq!(watts_tone(400.0, 100.0, 400.0), AMBER);
+        assert_eq!(watts_tone(105.0, 100.0, 108.0), GREEN, "flat day");
+    }
+
+    #[test]
+    fn watts_screen_states() {
+        let mut m = Model::new(Thresholds::default());
+        let t0 = 1_788_782_400; // 14:00 local at +2 h
+        m.set_unix_now(t0);
+        m.set_utc_offset_secs(7200);
+        m.apply(Event::UpsNominal(900.0), 0.0);
+        m.apply(
+            Event::Mains {
+                volts: 230.0,
+                ups_load_pct: 12.0,
+            },
+            0.0,
+        );
+        let s = watts(&m, 0.0);
+        assert_eq!((s.hero.as_str(), s.unit.as_deref()), ("108", Some("W")));
+        assert_eq!(s.pill, None, "no history: no peak");
+        assert_eq!(
+            s.card,
+            Some(Card::Stats(vec![
+                ("—".into(), "kWh today".into(), TEXT),
+                ("—".into(), "avg W".into(), TEXT),
+            ]))
+        );
+        let h = t0 / 3600;
+        m.apply(
+            Event::WattsHistory {
+                hourly: (1..=23).map(|i| (h - i, 100.0 + i as f32)).collect(),
+            },
+            0.0,
+        );
+        let s = watts(&m, 0.0);
+        assert_eq!(s.pill, Some(("peak 114 W · 00:00".into(), TEXT2)));
+        let RingKind::Discrete(colors) = &s.ring.kind else {
+            panic!("discrete ring");
+        };
+        assert_eq!(colors.len(), 24);
+        assert_eq!(colors[14], TEXT, "current hour is white");
+        assert!(colors[15].a < 255, "yesterday is dimmed");
+        m.apply(
+            Event::Ups {
+                on_battery: true,
+                low_battery: false,
+                charge_pct: 90.0,
+                load_pct: 12.0,
+                runtime_secs: 3000,
+            },
+            0.0,
+        );
+        assert_eq!(watts(&m, 0.0).pill, Some(("On battery".into(), WARN)));
     }
 }
