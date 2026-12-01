@@ -1290,4 +1290,61 @@ mod tests {
             assert!(!has_globe(&s));
         }
     }
+
+    #[test]
+    fn watts_fallback_needs_the_prometheus_link_and_the_mains_exporter() {
+        use crate::power::UpsReading;
+        let mut m = ready_model();
+        m.set_unix_now(1_788_782_400);
+        m.apply(Event::UpsNominal(900.0), 0.0);
+        let mains = Event::Mains {
+            volts: 230.0,
+            ups_load_pct: 10.0,
+        };
+        m.apply(mains.clone(), 0.0);
+        assert_eq!(m.live_watts(), Some(90.0), "fallback with the link up");
+        assert!(!m.needs_data(Role::Watts));
+        m.apply(link(LinkTarget::Prometheus, false), 1.0);
+        assert_eq!(m.live_watts(), None, "stale fallback is not live");
+        assert!(m.needs_data(Role::Watts));
+        assert_eq!(
+            pill_of(&for_role(&m, Role::Watts, 1.0)).as_deref(),
+            Some("Waiting for data")
+        );
+        // a Mains reading while the link is down is not a watts sample
+        let now_w = |m: &Model| {
+            m.watts()
+                .segments
+                .iter()
+                .flatten()
+                .find(|s| s.1 == crate::watts::Slot::Now)
+                .map(|s| s.0)
+        };
+        assert_eq!(now_w(&m), Some(90.0), "the hour keeps its sampled mean");
+        m.apply(
+            Event::Mains {
+                volts: 230.0,
+                ups_load_pct: 50.0,
+            },
+            1.0,
+        );
+        assert_eq!(now_w(&m), Some(90.0), "not sampled with the link down");
+        // the exporter going missing also stops the fallback
+        m.apply(link(LinkTarget::Prometheus, true), 2.0);
+        m.apply(mains, 2.0);
+        assert_eq!(m.live_watts(), Some(90.0));
+        m.apply(Event::NoExporter { role: Role::Mains }, 2.0);
+        assert_eq!(m.live_watts(), None, "no mains exporter");
+        assert!(m.needs_data(Role::Watts));
+        // upsd watts do not need Prometheus
+        m.apply(link(LinkTarget::Prometheus, false), 3.0);
+        let r = UpsReading {
+            load_pct: 20.0,
+            nominal_w: 900.0,
+            ..UpsReading::default()
+        };
+        m.apply(Event::UpsNut(Some(r)), 3.0);
+        assert_eq!(m.live_watts(), Some(180.0));
+        assert!(!m.needs_data(Role::Watts));
+    }
 }

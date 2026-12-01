@@ -829,12 +829,17 @@ impl Model {
         }
     }
 
-    /// Rack draw now: upsd first, else Prometheus load × nominal.
+    /// The Prometheus mains feed is live: the same rule as the mains role.
+    fn prom_mains_live(&self) -> bool {
+        self.link.prom && !self.exporter_missing(Role::Mains)
+    }
+
+    /// Rack draw now: upsd first, else Prometheus load × nominal while that
+    /// feed is live (a stale reading is not live watts).
     pub fn live_watts(&self) -> Option<f32> {
         self.nut_watts.or_else(|| {
             let n = self.ups_nominal_w?;
-            self.mains
-                .have
+            (self.mains.have && self.prom_mains_live())
                 .then_some(self.mains.ups_load_pct / 100.0 * n)
         })
     }
@@ -1485,7 +1490,7 @@ impl Model {
                     ups_load_pct,
                     have: true,
                 };
-                if self.nut_watts.is_none() {
+                if self.nut_watts.is_none() && self.prom_mains_live() {
                     if let Some(n) = self.ups_nominal_w {
                         self.sample_watts(ups_load_pct / 100.0 * n);
                     }
@@ -2759,6 +2764,13 @@ mod tests {
     fn watts_live_prefers_upsd_and_samples_the_hour() {
         use crate::power::UpsReading;
         let mut m = Model::new(Thresholds::default());
+        m.apply(
+            Event::Link {
+                target: LinkTarget::Prometheus,
+                up: true,
+            },
+            0.0,
+        );
         let t0 = 1_788_782_400;
         m.set_unix_now(t0);
         assert_eq!(m.live_watts(), None);
@@ -2886,6 +2898,13 @@ mod tests {
     #[test]
     fn history_first_keeps_the_partial_hour_until_enough_samples() {
         let mut m = Model::new(Thresholds::default());
+        m.apply(
+            Event::Link {
+                target: LinkTarget::Prometheus,
+                up: true,
+            },
+            0.0,
+        );
         let t0 = 1_788_782_400 + 600;
         m.set_unix_now(t0);
         let h = t0 / 3600;
@@ -2912,6 +2931,13 @@ mod tests {
     fn prometheus_fallback_when_upsd_has_no_nominal() {
         use crate::power::UpsReading;
         let mut m = Model::new(Thresholds::default());
+        m.apply(
+            Event::Link {
+                target: LinkTarget::Prometheus,
+                up: true,
+            },
+            0.0,
+        );
         m.set_unix_now(1_788_782_400);
         let r = UpsReading {
             load_pct: 20.0,

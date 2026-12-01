@@ -737,6 +737,13 @@ mod tests {
     #[test]
     fn watts_screen_states() {
         let mut m = Model::new(Thresholds::default());
+        m.apply(
+            Event::Link {
+                target: crate::event::LinkTarget::Prometheus,
+                up: true,
+            },
+            0.0,
+        );
         let t0 = 1_788_782_400; // 14:00 local at +2 h
         m.set_unix_now(t0);
         m.set_utc_offset_secs(7200);

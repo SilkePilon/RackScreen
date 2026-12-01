@@ -57,7 +57,11 @@ fixed watt thresholds, and a brightened own-colour current hour (G).
 2. Fallback when upsd is not live (`ups_from_nut()` false): Prometheus
    `Event::Mains { ups_load_pct, .. }` / 100 × the nominal watts from a new Prometheus
    query `max(nut_real_power_nominal_watts)` (polled with the mains query).
-   Without a nominal value from either source there are no live watts.
+   Without a nominal value from either source there are no live watts. The
+   fallback counts only while its feed is live, the same rule as the `mains`
+   role: the Prometheus link is up and the mains exporter is not missing.
+   Otherwise there are no live watts (the role waits for data) and Mains
+   readings are not watts samples.
 
 **History:** in the existing hourly refresh (`hourly_prefill` in
 `crates/sources/src/prometheus.rs`, the one feeding `MainsHistory`), one more
