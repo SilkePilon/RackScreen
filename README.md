@@ -310,6 +310,7 @@ The running service serves a website on port 8740 (`web:` in the config; `bind: 
 - **Calibrate** — rotate 0/90/180/270 and mirror per screen with the test pattern on the glass; the advanced section has the SPI bus, CS, DC, RST and clock.
 - **Integrations** — Cluster (kubeconfig, Prometheus, Argo CD, qBittorrent), Energy, Sky (location, weather, rain, ISS), Media & Jellyfin, Spotify (client ID and the login flow with a link, a QR code and the paste field), GitHub and GIFs (search GIPHY and Tenor, or paste a link).
 - **Tailscale** (under Connections) — install Tailscale, log in and manage it; see [Tailscale](#tailscale).
+- **Power** — the UPS safe shutdown: status and actions, the setup checklist, triggers with recommendations, history; see [UPS safe shutdown](#ups-safe-shutdown).
 - **Display**, **Shows**, **Logs** (live stream with level filter and search) and **System** (version and one-click update, web password, the raw YAML with validation, config backup and restore, restart).
 
 Saving validates the config, writes it atomically and restarts the monitor in-process (about a second; the panels go dark briefly) while the website stays up. A change to the `web:` block restarts the whole process; systemd brings it back and the page reconnects. Secrets (tokens, API keys, passwords) are never sent to the browser; a field shows whether one is set and can be replaced or cleared.
@@ -686,6 +687,33 @@ screens:
 - **`display`** — global brightness, frame rate, the SPI write chunk and whether screens change one at a time.
 - **`web`** — the web UI: on/off, bind address, port and an optional password.
 - **`screens`** — one entry per panel, top to bottom: which roles it cycles through, how long each is shown, and its wiring and orientation.
+
+## UPS safe shutdown
+
+With the UPS on this Pi's USB and NUT installed, RackScreen can shut the whole
+rack down cleanly when mains fails for too long, and bring it back after.
+
+- Every machine on the UPS runs NUT's `upsmon` as a secondary of this Pi
+  (k3s nodes over the LAN, TrueNAS SCALE through its built-in UPS service).
+- RackScreen reads the UPS straight from `upsd`. When a trigger fires
+  (runtime left, time on battery, charge), it pauses ArgoCD, scales the
+  apps to 0 (apps on the NAS first), waits for Longhorn volumes to detach and
+  then raises NUT's forced shutdown. Every machine powers itself off; this Pi
+  goes last and the UPS switches everything back on when mains returns.
+- After the boot, RackScreen puts the apps back and resumes ArgoCD.
+- On battery, all four panels show the outage 5 seconds in (`power.takeover_delay_secs`):
+  runtime, the next trigger, progress, and load.
+
+Set it up on the **Power** page in the web UI: run nut-setup, add `upsmon` to
+each machine with the snippets shown there, commit the ServiceAccount manifest
+and paste its token. New installs start in `dry` mode: a real outage plays
+through on the panels (marked `DRY ·`) and in the history, but no app is stopped
+and no shutdown is sent. Arm it once the setup checklist is complete, and test
+with Dry run and App stop test first; the simulator's `x` key shows the panels.
+
+Needs `sudo rackscreen install` once after updating (sudoers entry for
+`rackscreen nut-setup`). The keys are under `power` in
+[`config.example.yaml`](config.example.yaml).
 
 ## Wiring
 
