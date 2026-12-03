@@ -8,9 +8,9 @@
 //! only what changed), so the reports are merged before they are read.
 //!
 //! The printer's certificate is signed by Bambu's own CA for the printer's
-//! serial, not for its address, so on the LAN it is accepted without any
-//! check: keep the printer on a LAN you trust, as the access code crosses
-//! it. The cloud broker's certificate is checked like any other.
+//! serial, not for its address, so on the LAN it is pinned on the first
+//! connection and must be the same one after that (see `bambu_pin`). The
+//! cloud broker's certificate is checked like any other.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,6 +22,7 @@ use rackscreen_core::theme::Color;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+use crate::bambu_pin::{cert_changed, read_pin, save_pin, CertChanged, Fingerprint, PinnedCert};
 use crate::SourceCtx;
 
 pub const PORT: u16 = 8883;
@@ -48,19 +49,23 @@ pub struct BambuConfig {
     /// Cloud mode: the login's token file. Each connection reads it for
     /// the user and password, which replace `user` and `access_code`.
     pub token_file: Option<PathBuf>,
+    /// LAN mode: where the printer's certificate is pinned (see
+    /// `bambu_pin`). Without one the pin only lasts until a restart.
+    pub pin_file: Option<PathBuf>,
 }
 
 impl BambuConfig {
-    /// The printer's own broker.
-    pub fn lan(host: &str, serial: &str, access_code: &str) -> Self {
+    /// The printer's own broker, its certificate pinned in `pin_file`.
+    pub fn lan(host: &str, serial: &str, access_code: &str, pin_file: Option<PathBuf>) -> Self {
         Self {
             host: host.trim().to_string(),
             port: PORT,
             user: USER.to_string(),
             serial: serial.trim().to_string(),
             access_code: access_code.trim().to_string(),
-            tls: Tls::AnyCert,
+            tls: Tls::Pinned,
             token_file: None,
+            pin_file,
         }
     }
 
@@ -75,6 +80,7 @@ impl BambuConfig {
             access_code: String::new(),
             tls: Tls::Verified,
             token_file: Some(token_file),
+            pin_file: None,
         }
     }
 }
@@ -82,8 +88,9 @@ impl BambuConfig {
 /// How the broker's certificate is checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tls {
-    /// The printer's own: accepted as it is (see `AnyCert`).
-    AnyCert,
+    /// The printer's own: the certificate it presented on the first
+    /// connection, and only that one (see `bambu_pin`).
+    Pinned,
     /// Against the system's roots and the host name.
     Verified,
 }
@@ -308,54 +315,17 @@ pub fn to_report(merged: &Value) -> Option<PrinterReport> {
 
 // ---- TLS -------------------------------------------------------------------
 
-/// Accepts the printer's certificate as it is. It is signed by Bambu's own
-/// CA for the serial, not for the address, and some are old X.509 v1
-/// certificates webpki cannot read; checking only the handshake signature
-/// would add nothing once any certificate is accepted.
-#[derive(Debug)]
-struct AnyCert(Arc<rustls::crypto::CryptoProvider>);
-
-impl rustls::client::danger::ServerCertVerifier for AnyCert {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &rustls::pki_types::CertificateDer<'_>,
-        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
-        _server_name: &rustls::pki_types::ServerName<'_>,
-        _ocsp: &[u8],
-        _now: rustls::pki_types::UnixTime,
-    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
-    }
-    fn verify_tls12_signature(
-        &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-    }
-    fn verify_tls13_signature(
-        &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-    }
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-}
-
-fn tls_connector(tls: Tls) -> Result<tokio_rustls::TlsConnector> {
+/// `pin` is the pinned certificate for `Tls::Pinned`, `None` on the first
+/// connection.
+fn tls_connector(tls: Tls, pin: Option<Fingerprint>) -> Result<tokio_rustls::TlsConnector> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .expect("aws-lc-rs supports the default versions");
     let config = match tls {
-        Tls::AnyCert => builder
+        Tls::Pinned => builder
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(AnyCert(provider))),
+            .with_custom_certificate_verifier(Arc::new(PinnedCert::new(&provider, pin))),
         Tls::Verified => {
             let v = rustls_platform_verifier::Verifier::new(provider)
                 .context("load the system's certificate roots")?;
@@ -375,6 +345,8 @@ enum Ended {
     Refused,
     /// Cloud mode: the token file changed (a new login, a log out).
     LoginChanged,
+    /// LAN mode: the printer presented another certificate than the pinned one.
+    CertChanged(CertChanged),
     Lost(anyhow::Error),
 }
 
@@ -387,8 +359,24 @@ fn pushall() -> Vec<u8> {
     br#"{"pushing":{"sequence_id":"0","command":"pushall","version":1,"push_target":1}}"#.to_vec()
 }
 
-async fn session(cfg: &BambuConfig, creds: &Creds, ctx: &SourceCtx, connected: &mut bool) -> Ended {
-    match session_inner(cfg, creds, ctx, connected).await {
+/// The printer's pinned certificate as this run knows it.
+#[derive(Default)]
+struct Pin {
+    fp: Option<Fingerprint>,
+    /// Kept in memory only: there is no pin file, or it could not be
+    /// written. Otherwise the file is read again before every connection, so
+    /// removing a pin takes effect without a restart.
+    unsaved: bool,
+}
+
+async fn session(
+    cfg: &BambuConfig,
+    creds: &Creds,
+    ctx: &SourceCtx,
+    pin: &mut Pin,
+    connected: &mut bool,
+) -> Ended {
+    match session_inner(cfg, creds, ctx, pin, connected).await {
         Ok(e) => e,
         Err(e) => Ended::Lost(e),
     }
@@ -398,9 +386,14 @@ async fn session_inner(
     cfg: &BambuConfig,
     creds: &Creds,
     ctx: &SourceCtx,
+    pin: &mut Pin,
     connected: &mut bool,
 ) -> Result<Ended> {
     let host = creds.host.trim();
+    let serial = cfg.serial.trim();
+    if let (Tls::Pinned, Some(path), false) = (cfg.tls, &cfg.pin_file, pin.unsaved) {
+        pin.fp = read_pin(path, serial)?;
+    }
     let tcp = tokio::time::timeout(
         Duration::from_secs(5),
         tokio::net::TcpStream::connect((host, cfg.port)),
@@ -414,13 +407,32 @@ async fn session_inner(
             rustls::pki_types::ServerName::try_from(host.to_string()).context("printer host")?
         }
     };
-    let tls = tokio::time::timeout(
+    let handshake = tokio::time::timeout(
         Duration::from_secs(10),
-        tls_connector(cfg.tls)?.connect(name, tcp),
+        tls_connector(cfg.tls, pin.fp)?.connect(name, tcp),
     )
     .await
-    .context("TLS handshake timed out")?
-    .context("TLS handshake")?;
+    .context("TLS handshake timed out")?;
+    let tls = match handshake {
+        Ok(tls) => tls,
+        Err(e) => match cert_changed(&e) {
+            Some(c) => return Ok(Ended::CertChanged(*c)),
+            None => return Err(e).context("TLS handshake"),
+        },
+    };
+    // The certificate to pin on a first connection, once the printer has
+    // accepted the access code.
+    let first_use = match (cfg.tls, pin.fp) {
+        (Tls::Pinned, None) => Some(
+            tls.get_ref()
+                .1
+                .peer_certificates()
+                .and_then(|c| c.first())
+                .map(|c| Fingerprint::of(c))
+                .context("the printer sent no certificate")?,
+        ),
+        _ => None,
+    };
     let (mut rd, mut wr) = tokio::io::split(tls);
     let id = format!("rackscreen-{:08x}", fastrand::u32(..));
     send(
@@ -439,7 +451,25 @@ async fn session_inner(
         4 | 5 => return Ok(Ended::Refused),
         rc => bail!("broker refused the connection (code {rc})"),
     }
-    let serial = cfg.serial.trim();
+    if let Some(fp) = first_use {
+        tracing::info!(
+            "bambu: first connection to {serial} at {host}: pinning its certificate (sha256 {fp})"
+        );
+        pin.unsaved = match &cfg.pin_file {
+            Some(path) => match save_pin(path, serial, fp) {
+                Ok(()) => false,
+                Err(e) => {
+                    tracing::warn!("bambu: {e:#}; the pin lasts until a restart");
+                    true
+                }
+            },
+            None => {
+                tracing::warn!("bambu: no state dir; the pin lasts until a restart");
+                true
+            }
+        };
+        pin.fp = Some(fp);
+    }
     send(
         &mut wr,
         &subscribe_packet(1, &format!("device/{serial}/report")),
@@ -548,6 +578,7 @@ pub async fn run_bambu(cfg: BambuConfig, ctx: SourceCtx) {
     // a printer that is switched off is normal: say so once, not every retry
     let mut said = false;
     let mut said_logged_out = false;
+    let mut pin = Pin::default();
     loop {
         if ctx.shutdown.is_cancelled() {
             return;
@@ -571,7 +602,7 @@ pub async fn run_bambu(cfg: BambuConfig, ctx: SourceCtx) {
         };
         said_logged_out = false;
         let mut connected = false;
-        let ended = session(&cfg, &creds, &ctx, &mut connected).await;
+        let ended = session(&cfg, &creds, &ctx, &mut pin, &mut connected).await;
         if connected {
             backoff = 5;
             said = false;
@@ -581,6 +612,29 @@ pub async fn run_bambu(cfg: BambuConfig, ctx: SourceCtx) {
             Ended::LoginChanged => {
                 tracing::info!("bambu: the login changed; connecting again");
                 0
+            }
+            Ended::CertChanged(c) => {
+                // Loud every time: this is either a printer that was reset or
+                // replaced, or someone in the middle of the connection.
+                let reset = match (&cfg.pin_file, pin.unsaved) {
+                    (Some(p), false) => format!(
+                        "remove {} from {} to trust its new certificate (the next try, \
+                         within 5 minutes, picks that up)",
+                        cfg.serial.trim(),
+                        p.display()
+                    ),
+                    _ => "restart rackscreen to trust its new certificate".into(),
+                };
+                tracing::error!(
+                    "bambu: {c}; not connecting to {}, as something may be intercepting the \
+                     connection. If the printer was reset or replaced, {reset}",
+                    creds.host.trim()
+                );
+                ctx.emit(Event::Printer {
+                    status: PrinterStatus::Offline,
+                    report: None,
+                });
+                300
             }
             Ended::Refused if cloud => {
                 tracing::warn!("bambu: Bambu Lab refused the login; log in again");
@@ -756,6 +810,7 @@ mod tests {
             access_code: "public".into(),
             tls: Tls::Verified,
             token_file: None,
+            pin_file: None,
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = SourceCtx {
@@ -772,7 +827,7 @@ mod tests {
             .await
             .unwrap();
         let name = rustls::pki_types::ServerName::try_from("broker.emqx.io").unwrap();
-        let mut tls = tls_connector(Tls::Verified)
+        let mut tls = tls_connector(Tls::Verified, None)
             .unwrap()
             .connect(name, tcp)
             .await
@@ -816,8 +871,8 @@ mod tests {
 
     #[test]
     fn credentials_by_mode() {
-        let lan = BambuConfig::lan(" 192.168.1.5 ", "S1", "12345678");
-        assert_eq!((lan.host.as_str(), lan.tls), ("192.168.1.5", Tls::AnyCert));
+        let lan = BambuConfig::lan(" 192.168.1.5 ", "S1", "12345678", None);
+        assert_eq!((lan.host.as_str(), lan.tls), ("192.168.1.5", Tls::Pinned));
         let c = credentials(&lan, 0).unwrap();
         assert_eq!(
             (c.host.as_str(), c.user.as_str(), c.pass.as_str()),
@@ -859,7 +914,135 @@ mod tests {
 
     #[tokio::test]
     async fn verified_tls_loads_the_system_roots() {
-        assert!(tls_connector(Tls::Verified).is_ok());
+        assert!(tls_connector(Tls::Verified, None).is_ok());
+    }
+
+    /// A printer on 127.0.0.1 with a fresh self-signed certificate, speaking
+    /// only `versions`: CONNACK for any login, then the fixture report.
+    async fn fake_printer(
+        serial: &str,
+        versions: &[&'static rustls::SupportedProtocolVersion],
+    ) -> (u16, Fingerprint, AbortOnDrop) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec![serial.to_string()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let fp = Fingerprint::of(cert.der());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(versions)
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap(),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let topic = format!("device/{serial}/report");
+        let task = tokio::spawn(async move {
+            loop {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let (acceptor, topic) = (acceptor.clone(), topic.clone());
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    let _connect = read_packet(&mut tls).await.unwrap();
+                    send(&mut tls, &[0x20, 2, 0, 0]).await.unwrap();
+                    let _subscribe = read_packet(&mut tls).await.unwrap();
+                    let _pushall = read_packet(&mut tls).await.unwrap();
+                    send(&mut tls, &publish_packet(&topic, FULL.as_bytes()))
+                        .await
+                        .unwrap();
+                    while read_packet(&mut tls).await.is_ok() {}
+                });
+            }
+        });
+        (port, fp, AbortOnDrop(task))
+    }
+
+    /// Run the source against `cfg` until it sends a printer event.
+    async fn first_printer_event(cfg: BambuConfig) -> (PrinterStatus, Option<PrinterReport>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = SourceCtx {
+            tx,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+        };
+        let task = tokio::spawn(run_bambu(cfg, ctx.clone()));
+        let got = tokio::task::spawn_blocking(move || loop {
+            match rx.recv_timeout(Duration::from_secs(10)).expect("an event") {
+                Event::Printer { status, report } => break (status, report),
+                _ => continue,
+            }
+        })
+        .await
+        .unwrap();
+        ctx.shutdown.cancel();
+        task.await.unwrap();
+        got
+    }
+
+    #[tokio::test]
+    async fn the_printer_certificate_is_pinned_on_first_use_and_enforced() {
+        let serial = "01P00A000000001";
+        let dir = tempfile::tempdir().unwrap();
+        let pin_file = crate::bambu_pin::pin_path_in(dir.path());
+        let (port_a, fp_a, _a) = fake_printer(serial, rustls::DEFAULT_VERSIONS).await;
+        let mut cfg = BambuConfig::lan("127.0.0.1", serial, "12345678", Some(pin_file.clone()));
+        cfg.port = port_a;
+
+        // First connection: trusted and pinned.
+        let (status, report) = first_printer_event(cfg.clone()).await;
+        assert_eq!(status, PrinterStatus::Ok);
+        assert_eq!(report.unwrap().job, "Benchy");
+        assert_eq!(read_pin(&pin_file, serial).unwrap(), Some(fp_a));
+
+        // The same printer after a restart: the pin is read back.
+        let (status, _) = first_printer_event(cfg.clone()).await;
+        assert_eq!(status, PrinterStatus::Ok);
+
+        // Something else answering for it: refused, the pin is kept.
+        let (port_b, fp_b, _b) = fake_printer(serial, rustls::DEFAULT_VERSIONS).await;
+        assert_ne!(fp_a, fp_b);
+        cfg.port = port_b;
+        let (status, report) = first_printer_event(cfg.clone()).await;
+        assert_eq!((status, report), (PrinterStatus::Offline, None));
+        assert_eq!(read_pin(&pin_file, serial).unwrap(), Some(fp_a));
+
+        // After the pin is removed (a replaced printer), the new one is trusted.
+        std::fs::remove_file(&pin_file).unwrap();
+        let (status, _) = first_printer_event(cfg).await;
+        assert_eq!(status, PrinterStatus::Ok);
+        assert_eq!(read_pin(&pin_file, serial).unwrap(), Some(fp_b));
+    }
+
+    #[tokio::test]
+    async fn pinning_works_over_tls_1_2() {
+        let serial = "01P00A000000002";
+        let (port, fp, _p) = fake_printer(serial, &[&rustls::version::TLS12]).await;
+        let mut cfg = BambuConfig::lan("127.0.0.1", serial, "12345678", None);
+        cfg.port = port;
+        let (status, _) = first_printer_event(cfg).await;
+        assert_eq!(status, PrinterStatus::Ok);
+        // and a handshake against another pin fails as a CertChanged
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let name = rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap();
+        let wrong = Fingerprint::of(b"another printer");
+        let Err(e) = tls_connector(Tls::Pinned, Some(wrong))
+            .unwrap()
+            .connect(name, tcp)
+            .await
+        else {
+            panic!("another certificate than the pinned one was accepted");
+        };
+        let c = cert_changed(&e).expect("a CertChanged");
+        assert_eq!((c.pinned, c.presented), (wrong, fp));
     }
 
     #[test]

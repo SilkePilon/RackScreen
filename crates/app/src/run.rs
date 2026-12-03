@@ -404,7 +404,12 @@ fn bambu_config(cfg: &Config) -> Option<rackscreen_sources::bambu::BambuConfig> 
     }
     let b = &cfg.bambu;
     match b.mode {
-        BambuMode::Lan => Some(BambuConfig::lan(&b.host, &b.serial, &b.access_code)),
+        BambuMode::Lan => Some(BambuConfig::lan(
+            &b.host,
+            &b.serial,
+            &b.access_code,
+            crate::bambu::pin_path(),
+        )),
         BambuMode::Cloud => match crate::bambu::token_path() {
             Some(path) => Some(BambuConfig::cloud(&b.serial, path)),
             None => {
