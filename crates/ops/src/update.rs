@@ -33,7 +33,7 @@ pub const SIG_ASSET: &str = "rackscreen-aarch64.minisig";
 /// PLACEHOLDER: replace the string below with the real public key. As long as
 /// it is the placeholder, `rackscreen update` refuses every update (it never
 /// touches the installed binary); install.sh still works.
-pub const UPDATE_PUBLIC_KEY: &str = "PLACEHOLDER-replace-with-the-minisign-public-key";
+pub const UPDATE_PUBLIC_KEY: &str = "RWRifE8yC342y7LrwTogiWExGmVRMRyD/j0GdRvKSnrjjfCN1s1mJEcW";
 
 /// What the placeholder starts with, so a build without a real key is caught.
 const PLACEHOLDER: &str = "PLACEHOLDER";
