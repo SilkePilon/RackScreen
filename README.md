@@ -299,7 +299,7 @@ It downloads the latest `aarch64` release and runs `sudo rackscreen install`: th
 > [!NOTE]
 > Enabling SPI edits the boot files, so reboot the Pi afterwards before the panels light up.
 
-To upgrade, press **Update** on the web UI's System page, re-run the one-liner, or run `sudo rackscreen update`. It downloads the latest release, verifies its SHA-256, swaps `/usr/local/bin/rackscreen` and restarts the service; `rackscreen update --check` only reports (exit 0 up to date, 1 update available, 2 unknown). Your config is left alone either way.
+To upgrade, press **Update** on the web UI's System page, re-run the one-liner, or run `sudo rackscreen update`. It downloads the latest release, verifies its minisign signature against the public key built into the binary (a release that is unsigned, signed with another key or signed for another version is not installed), swaps `/usr/local/bin/rackscreen` and restarts the service; `rackscreen update --check` only reports (exit 0 up to date, 1 update available, 2 unknown). Your config is left alone either way.
 
 Config is YAML at `/etc/rackscreen/config.yaml`, with the defaults in [`config.example.yaml`](config.example.yaml). The kubeconfig defaults to `~/k8s-monitor.yaml` of the service user. Upgrading from v0.1: `~/.config/rackscreen/config.toml` is no longer read, so re-enter your settings in the web UI.
 
