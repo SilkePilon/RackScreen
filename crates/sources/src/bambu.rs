@@ -348,10 +348,10 @@ impl rustls::client::danger::ServerCertVerifier for AnyCert {
 }
 
 fn tls_connector(tls: Tls) -> Result<tokio_rustls::TlsConnector> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
-        .expect("ring supports the default versions");
+        .expect("aws-lc-rs supports the default versions");
     let config = match tls {
         Tls::AnyCert => builder
             .dangerous()

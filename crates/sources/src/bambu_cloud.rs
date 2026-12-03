@@ -325,7 +325,7 @@ pub fn login_status(tok: Option<&TokenFile>, now: i64) -> String {
 /// Bambu's own client for these calls: JSON, a longer timeout than the
 /// shared one, no redirects (an answer elsewhere is not a login).
 pub fn client() -> reqwest::Client {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())

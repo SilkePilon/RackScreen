@@ -92,7 +92,7 @@ fn gone(e: &anyhow::Error) -> Option<u16> {
 /// are followed only to the stream's hosts. It lives as long as the stream
 /// runs.
 fn stream_client() -> Result<reqwest::Client> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .user_agent(resolve::USER_AGENT)
