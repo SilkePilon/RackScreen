@@ -75,6 +75,9 @@ jobs:
         with:
           name: web-dist
           path: web/dist
+      # rustls uses aws-lc-rs (for the post-quantum key exchange). aws-lc-sys
+      # ships pregenerated bindings for aarch64-unknown-linux-gnu and builds
+      # with the runner's gcc: no cmake, clang or NASM needed.
       - run: cargo build --release --locked --no-default-features --features pi
       - run: cp target/release/rackscreen rackscreen-aarch64
       - uses: actions/upload-artifact@v4

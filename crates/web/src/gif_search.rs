@@ -255,7 +255,7 @@ fn client() -> reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             reqwest::Client::builder()
                 .timeout(TIMEOUT)
                 .user_agent(concat!("rackscreen/", env!("CARGO_PKG_VERSION")))

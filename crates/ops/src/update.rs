@@ -159,7 +159,7 @@ fn human_size(bytes: u64) -> String {
 
 fn client(timeout: Duration) -> Result<reqwest::blocking::Client> {
     // Same one-shot provider install as `rackscreen_sources::http`; a second call is a no-op.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     reqwest::blocking::Client::builder()
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(10))
