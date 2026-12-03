@@ -98,8 +98,35 @@ jobs:
         with:
           name: rackscreen-aarch64
       - run: chmod +x rackscreen-aarch64
-      # `rackscreen update` verifies the download against this file.
+      # For checking a download by hand; it proves nothing about who built it.
       - run: sha256sum rackscreen-aarch64 > rackscreen-aarch64.sha256
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes rackscreen-aarch64 rackscreen-aarch64.sha256 install.sh
+      # `rackscreen update` installs a release only when this signature
+      # verifies against UPDATE_PUBLIC_KEY in crates/ops/src/update.rs, and
+      # only for the version named in the trusted comment. No release is
+      # published unsigned, or with a key the binary would not accept.
+      - name: Sign rackscreen-aarch64 with minisign
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          pub=$(sed -n 's/^pub const UPDATE_PUBLIC_KEY: &str = "\(.*\)";$/\1/p' crates/ops/src/update.rs)
+          case "$pub" in
+            RW*) ;;
+            *) echo "::error::UPDATE_PUBLIC_KEY in crates/ops/src/update.rs is still the placeholder"; exit 1 ;;
+          esac
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "::error::the MINISIGN_SECRET_KEY repository secret is not set"; exit 1
+          fi
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+          key="$RUNNER_TEMP/minisign.key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key")
+          comment=$(printf 'timestamp:%s\tfile:rackscreen-aarch64\tversion:%s' "$(date +%s)" "$GITHUB_REF_NAME")
+          # minisign reads the password from stdin when it is not a terminal;
+          # a key made with `minisign -G -W` has none and ignores it.
+          printf '%s\n' "$MINISIGN_PASSWORD" | minisign -S -s "$key" -m rackscreen-aarch64 -x rackscreen-aarch64.minisig -t "$comment"
+          minisign -V -P "$pub" -m rackscreen-aarch64 -x rackscreen-aarch64.minisig
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes rackscreen-aarch64 rackscreen-aarch64.minisig rackscreen-aarch64.sha256 install.sh
         env:
           GH_TOKEN: ${{ github.token }}

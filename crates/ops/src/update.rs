@@ -1,8 +1,13 @@
 //! Self-update: read the GitHub releases API, download the aarch64 binary and swap it in.
 //!
-//! The pure halves (`parse_release`, `is_newer`, `parse_sha256_file`, `platform_ok`,
-//! `decide_check`) are tested without a network; the effects go through `reqwest::blocking`
-//! and the `Shell`/`Paths` seams the rest of the setup crate uses.
+//! The binary is only installed when its minisign signature verifies against
+//! [`UPDATE_PUBLIC_KEY`], the key compiled into this build. The `.sha256` asset
+//! comes from the same release as the binary, so it only ever caught a broken
+//! download; the signature is what proves the binary was built by our CI.
+//!
+//! The pure halves (`parse_release`, `is_newer`, `update_key`, `check_signature`,
+//! `platform_ok`, `decide_check`) are tested without a network; the effects go through
+//! `reqwest::blocking` and the `Shell`/`Paths` seams the rest of the setup crate uses.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -10,8 +15,8 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
-use sha2::{Digest, Sha256};
+use anyhow::{anyhow, bail, Context, Result};
+use minisign_verify::{PublicKey, Signature};
 
 use crate::paths::{service_user, Paths};
 use crate::shell::{RealShell, Shell};
@@ -19,7 +24,22 @@ use crate::systemd::Systemd;
 
 pub const LATEST_URL: &str = "https://api.github.com/repos/silkepilon/RackScreen/releases/latest";
 pub const ASSET: &str = "rackscreen-aarch64";
-pub const SHA_ASSET: &str = "rackscreen-aarch64.sha256";
+pub const SIG_ASSET: &str = "rackscreen-aarch64.minisig";
+
+/// The minisign public key the release binaries are signed with: the base64
+/// line of `minisign.pub` (it starts with `RW`). The CI release job signs with
+/// the matching secret key and refuses to publish while this is the placeholder.
+///
+/// PLACEHOLDER: replace the string below with the real public key. As long as
+/// it is the placeholder, `rackscreen update` refuses every update (it never
+/// touches the installed binary); install.sh still works.
+pub const UPDATE_PUBLIC_KEY: &str = "PLACEHOLDER-replace-with-the-minisign-public-key";
+
+/// What the placeholder starts with, so a build without a real key is caught.
+const PLACEHOLDER: &str = "PLACEHOLDER";
+
+/// A `.minisig` file is a few hundred bytes; anything much larger is not one.
+const MAX_SIG_BYTES: usize = 4096;
 
 /// What the background check on the menu knows about the latest release.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,7 +54,7 @@ pub struct Release {
     pub version: (u64, u64, u64),
     pub asset_url: String,
     pub asset_size: u64,
-    pub sha_url: Option<String>,
+    pub sig_url: Option<String>,
 }
 
 /// `v1.2.3`, `1.2.3` and `1.2.3-rc1` all parse; anything else is None.
@@ -80,24 +100,67 @@ pub fn parse_release(json: &str) -> Result<Release> {
         version,
         asset_url: url(bin).context("asset has no browser_download_url")?,
         asset_size: bin["size"].as_u64().unwrap_or(0),
-        sha_url: find(SHA_ASSET).and_then(url),
+        sig_url: find(SIG_ASSET).and_then(url),
     })
 }
 
-/// The first whitespace-separated token of a `sha256sum` file, lowercased.
-pub fn parse_sha256_file(text: &str) -> Option<String> {
-    let token = text.split_whitespace().next()?;
-    if token.len() == 64 && token.chars().all(|c| c.is_ascii_hexdigit()) {
-        Some(token.to_ascii_lowercase())
-    } else {
-        None
+/// The key that update signatures must verify against. `b64` is
+/// [`UPDATE_PUBLIC_KEY`] outside the tests; the placeholder is refused.
+pub fn update_key(b64: &str) -> Result<PublicKey> {
+    let b64 = b64.trim();
+    if b64.starts_with(PLACEHOLDER) {
+        bail!(
+            "this build has no update signing key, so updates cannot be verified; \
+             update skipped (re-run the install.sh one-liner to upgrade by hand)"
+        );
+    }
+    PublicKey::from_base64(b64)
+        .map_err(|e| anyhow!("the built-in update signing key is invalid: {e}"))
+}
+
+/// The value of `key:` in a minisign trusted comment (tab-separated `key:value` fields).
+fn comment_field<'a>(comment: &'a str, key: &str) -> Option<&'a str> {
+    comment
+        .split('\t')
+        .find_map(|f| f.strip_prefix(key)?.strip_prefix(':'))
+}
+
+/// Parse a `.minisig` file and check, before anything is downloaded, that it
+/// was made with `key` for the binary of release `tag`. The trusted comment is
+/// covered by the signature, so once [`verify_file`] passes, `file` and
+/// `version` are authentic too: an old signed binary cannot be passed off as a
+/// newer release.
+pub fn check_signature(text: &str, key: &PublicKey, tag: &str) -> Result<Signature> {
+    if text.len() > MAX_SIG_BYTES {
+        bail!("{SIG_ASSET} is larger than {MAX_SIG_BYTES} bytes");
+    }
+    let sig = Signature::decode(text)
+        .map_err(|e| anyhow!("{SIG_ASSET} is not a minisign signature: {e}"))?;
+    // Fails early on a signature from another key or in the legacy mode.
+    key.verify_stream(&sig)
+        .map_err(|e| anyhow!("{SIG_ASSET} does not match the update signing key: {e}"))?;
+    check_trusted_comment(sig.trusted_comment(), tag)?;
+    Ok(sig)
+}
+
+/// The trusted comment CI signs with is `file:rackscreen-aarch64<TAB>version:<tag>`.
+fn check_trusted_comment(comment: &str, tag: &str) -> Result<()> {
+    if comment_field(comment, "file") != Some(ASSET) {
+        bail!("{SIG_ASSET} is not for {ASSET} (trusted comment: {comment:?})");
+    }
+    match comment_field(comment, "version") {
+        Some(v) if v == tag => Ok(()),
+        Some(v) => bail!("{SIG_ASSET} is for {v}, not {tag}"),
+        None => bail!("{SIG_ASSET} names no version (trusted comment: {comment:?})"),
     }
 }
 
-/// The lowercase hex sha256 of a file's contents.
-pub fn sha256_hex(path: &Path) -> Result<String> {
+/// Verify the minisign signature over the whole file at `path`.
+pub fn verify_file(path: &Path, key: &PublicKey, sig: &Signature) -> Result<()> {
     let mut file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mut hasher = Sha256::new();
+    let mut verifier = key
+        .verify_stream(sig)
+        .map_err(|e| anyhow!("signature: {e}"))?;
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = file
@@ -106,17 +169,11 @@ pub fn sha256_hex(path: &Path) -> Result<String> {
         if n == 0 {
             break;
         }
-        hasher.update(&buf[..n]);
+        verifier.update(&buf[..n]);
     }
-    Ok(hasher
+    verifier
         .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>())
-}
-
-pub fn verify_sha256(path: &Path, hex: &str) -> Result<bool> {
-    Ok(sha256_hex(path)? == hex.trim().to_ascii_lowercase())
+        .map_err(|_| anyhow!("signature does not verify, download discarded"))
 }
 
 /// Only aarch64 machines with the binary already in place can self-update; everything else
@@ -238,6 +295,7 @@ pub fn install_new_binary(tmp: &Path, dest: &Path) -> Result<()> {
 pub enum StepId {
     Check,
     Platform,
+    Signature,
     Download,
     Verify,
     Install,
@@ -246,9 +304,10 @@ pub enum StepId {
 }
 
 impl StepId {
-    pub const ALL: [StepId; 7] = [
+    pub const ALL: [StepId; 8] = [
         StepId::Check,
         StepId::Platform,
+        StepId::Signature,
         StepId::Download,
         StepId::Verify,
         StepId::Install,
@@ -260,8 +319,9 @@ impl StepId {
         match self {
             StepId::Check => "Check the latest release",
             StepId::Platform => "Check platform",
+            StepId::Signature => "Check the release signature",
             StepId::Download => "Download rackscreen-aarch64",
-            StepId::Verify => "Verify checksum",
+            StepId::Verify => "Verify the signature",
             StepId::Install => "Install to /usr/local/bin/rackscreen",
             StepId::SpiTune => "Poll SPI1 instead of an interrupt per FIFO fill",
             StepId::Restart => "Restart the service",
@@ -358,6 +418,16 @@ impl Updater {
             platform_ok(&arch, self.paths.binary().exists()).map(|n| ((), Some(n))),
         )?;
 
+        // The signature before the binary: a release that cannot be verified
+        // is not downloaded at all, and the installed binary stays as it is.
+        let _ = events.send(Event::Started(StepId::Signature));
+        let (key, sig) = report(
+            events,
+            StepId::Signature,
+            release_signature(&release, UPDATE_PUBLIC_KEY)
+                .map(|ks| (ks, Some(format!("signed for {}", release.tag)))),
+        )?;
+
         let dest = self.paths.binary();
         let tmp = dest.with_file_name("rackscreen.new");
         let _ = events.send(Event::Started(StepId::Download));
@@ -374,35 +444,14 @@ impl Updater {
         });
         self.report_or_clean(events, StepId::Download, &tmp, downloaded)?;
 
+        // Any failure drops rackscreen.new; the running binary is never touched.
         let _ = events.send(Event::Started(StepId::Verify));
-        match release.sha_url.as_deref() {
-            // Releases from before the checksum asset existed: say so and carry on.
-            None => {
-                let _ = events.send(Event::Finished(
-                    StepId::Verify,
-                    Outcome::Warn(format!("release has no {SHA_ASSET}")),
-                ));
-            }
-            Some(url) => {
-                let actual_hex = self.report_or_clean(
-                    events,
-                    StepId::Verify,
-                    &tmp,
-                    sha256_hex(&tmp).map(|h| (h, None)),
-                )?;
-                let sha_result = fetch_text(url).map(|text| parse_sha256_file(&text));
-                let outcome = verify_outcome(sha_result, &actual_hex);
-                let failed = matches!(outcome, Outcome::Failed(_));
-                let _ = events.send(Event::Finished(StepId::Verify, outcome.clone()));
-                if failed {
-                    let _ = std::fs::remove_file(&tmp);
-                    let Outcome::Failed(msg) = outcome else {
-                        unreachable!()
-                    };
-                    bail!("{msg}");
-                }
-            }
-        }
+        self.report_or_clean(
+            events,
+            StepId::Verify,
+            &tmp,
+            verify_file(&tmp, &key, &sig).map(|()| ((), Some("minisign signature valid".into()))),
+        )?;
 
         let _ = events.send(Event::Started(StepId::Install));
         self.report_or_clean(
@@ -451,19 +500,20 @@ impl Updater {
     }
 }
 
-/// Decide the Verify step's outcome from the `.sha256` fetch and the actual hash of the
-/// downloaded file. `sha_result` is `Err` when *fetching* the checksum asset failed
-/// (network error) and `Ok(None)` when it fetched but had no parseable digest; both are
-/// treated the same as a release with no checksum asset at all — warn and keep the binary.
-/// Only an actual digest mismatch is a real failure.
-fn verify_outcome(sha_result: Result<Option<String>>, actual_hex: &str) -> Outcome {
-    match sha_result {
-        Err(_) | Ok(None) => Outcome::Warn("checksum unavailable, installed unverified".into()),
-        Ok(Some(hex)) if hex.eq_ignore_ascii_case(actual_hex) => {
-            Outcome::Done(format!("sha256 {}…", &hex[..12]))
-        }
-        Ok(Some(_)) => Outcome::Failed("checksum mismatch, download discarded".into()),
-    }
+/// The update key and the release's signature, checked for `release.tag`.
+/// Every way this can fail (placeholder key, no `.minisig` asset, a signature
+/// from another key or for another version) skips the update.
+fn release_signature(release: &Release, key_b64: &str) -> Result<(PublicKey, Signature)> {
+    let key = update_key(key_b64)?;
+    let url = release.sig_url.as_deref().with_context(|| {
+        format!(
+            "release {} has no {SIG_ASSET}, so it cannot be verified; update skipped",
+            release.tag
+        )
+    })?;
+    let text = fetch_text(url)?;
+    let sig = check_signature(&text, &key, &release.tag)?;
+    Ok((key, sig))
 }
 
 /// Send `Finished` for a step; `None` as the note means the caller reports it itself.
@@ -543,28 +593,33 @@ mod tests {
       "assets": [
         {"name": "install.sh", "browser_download_url": "https://example/install.sh", "size": 100},
         {"name": "rackscreen-aarch64", "browser_download_url": "https://example/rackscreen-aarch64", "size": 12345678},
-        {"name": "rackscreen-aarch64.sha256", "browser_download_url": "https://example/rackscreen-aarch64.sha256", "size": 90}
+        {"name": "rackscreen-aarch64.sha256", "browser_download_url": "https://example/rackscreen-aarch64.sha256", "size": 90},
+        {"name": "rackscreen-aarch64.minisig", "browser_download_url": "https://example/rackscreen-aarch64.minisig", "size": 330}
       ]
     }"#;
 
     #[test]
-    fn parses_a_release_with_both_assets() {
+    fn parses_a_release_with_the_binary_and_its_signature() {
         let r = parse_release(FIXTURE).unwrap();
         assert_eq!(r.tag, "v0.3.1");
         assert_eq!(r.version, (0, 3, 1));
         assert_eq!(r.asset_url, "https://example/rackscreen-aarch64");
         assert_eq!(r.asset_size, 12_345_678);
         assert_eq!(
-            r.sha_url.as_deref(),
-            Some("https://example/rackscreen-aarch64.sha256")
+            r.sig_url.as_deref(),
+            Some("https://example/rackscreen-aarch64.minisig")
         );
     }
 
     #[test]
-    fn missing_checksum_asset_is_not_an_error() {
-        let json = FIXTURE.replace("rackscreen-aarch64.sha256", "notes.txt");
+    fn a_release_without_a_signature_parses_but_is_never_installed() {
+        let json = FIXTURE.replace("rackscreen-aarch64.minisig", "notes.txt");
         let r = parse_release(&json).unwrap();
-        assert_eq!(r.sha_url, None);
+        assert_eq!(r.sig_url, None);
+        // Refused before anything is fetched.
+        let e = err(release_signature(&r, TEST_KEY));
+        assert!(e.contains("has no rackscreen-aarch64.minisig"), "{e}");
+        assert!(e.contains("update skipped"), "{e}");
     }
 
     #[test]
@@ -588,30 +643,93 @@ mod tests {
         assert_eq!(parse_version("1.2.3.4"), None);
     }
 
-    #[test]
-    fn parses_a_sha256sum_file() {
-        let hex = "a".repeat(64);
-        assert_eq!(
-            parse_sha256_file(&format!("{hex}  rackscreen-aarch64\n")).as_deref(),
-            Some(hex.as_str())
-        );
-        assert_eq!(
-            parse_sha256_file(&format!("{}  x\n", hex.to_uppercase())).as_deref(),
-            Some(hex.as_str())
-        );
-        assert_eq!(parse_sha256_file("garbage  file\n"), None);
-        assert_eq!(parse_sha256_file(""), None);
+    // The test vector of the minisign-verify crate: a pre-hashed signature
+    // of the four bytes `test`, trusted comment `timestamp:…<TAB>file:test`.
+    const TEST_KEY: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+    const TEST_SIG: &str = "untrusted comment: signature from minisign secret key
+RUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=
+trusted comment: timestamp:1556193335\tfile:test
+y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+bHwhEBg==";
+    /// A well-formed key with another key id.
+    const OTHER_KEY: &str = "RWQBAQEBAQEBAQICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC";
+
+    /// The error of `r`; `Signature` has no `Debug`, so no `unwrap_err`.
+    fn err<T>(r: Result<T>) -> String {
+        match r {
+            Ok(_) => panic!("expected an error"),
+            Err(e) => e.to_string(),
+        }
     }
 
     #[test]
-    fn verifies_a_file_hash() {
+    fn the_placeholder_key_refuses_every_update() {
+        let e = update_key("PLACEHOLDER-replace-with-the-minisign-public-key")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no update signing key"), "{e}");
+        assert!(e.contains("update skipped"), "{e}");
+        let r = parse_release(FIXTURE).unwrap();
+        // Refused before the signature (or the binary) is fetched.
+        let e = err(release_signature(&r, "PLACEHOLDER"));
+        assert!(e.contains("no update signing key"), "{e}");
+        assert!(update_key("not a key").is_err());
+        assert!(update_key(TEST_KEY).is_ok());
+    }
+
+    #[test]
+    fn the_built_in_key_is_the_placeholder_or_a_valid_key() {
+        if !UPDATE_PUBLIC_KEY.starts_with(PLACEHOLDER) {
+            update_key(UPDATE_PUBLIC_KEY).expect("UPDATE_PUBLIC_KEY is a minisign public key");
+        }
+    }
+
+    #[test]
+    fn a_signature_from_another_key_or_for_another_file_is_refused() {
+        let key = update_key(OTHER_KEY).unwrap();
+        let e = err(check_signature(TEST_SIG, &key, "v0.3.1"));
+        assert!(e.contains("does not match the update signing key"), "{e}");
+        // The right key, but the trusted comment names another file.
+        let key = update_key(TEST_KEY).unwrap();
+        let e = err(check_signature(TEST_SIG, &key, "v0.3.1"));
+        assert!(e.contains("is not for rackscreen-aarch64"), "{e}");
+        assert!(check_signature("garbage", &key, "v0.3.1").is_err());
+        let huge = "x".repeat(MAX_SIG_BYTES + 1);
+        assert!(check_signature(&huge, &key, "v0.3.1").is_err());
+    }
+
+    #[test]
+    fn the_trusted_comment_must_name_the_binary_and_the_release() {
+        let ok = "timestamp:1\tfile:rackscreen-aarch64\tversion:v0.24.0";
+        assert!(check_trusted_comment(ok, "v0.24.0").is_ok());
+        let e = check_trusted_comment(ok, "v0.25.0")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("is for v0.24.0, not v0.25.0"), "{e}");
+        let e = check_trusted_comment("file:rackscreen-aarch64", "v0.24.0")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("names no version"), "{e}");
+        assert!(check_trusted_comment("file:other\tversion:v0.24.0", "v0.24.0").is_err());
+        // A field is matched whole: `versions:` is not `version:`.
+        assert!(
+            check_trusted_comment("file:rackscreen-aarch64\tversions:v0.24.0", "v0.24.0").is_err()
+        );
+    }
+
+    #[test]
+    fn verify_file_checks_the_whole_download() {
+        let key = update_key(TEST_KEY).unwrap();
+        let sig = Signature::decode(TEST_SIG).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("blob");
-        std::fs::write(&f, b"hello").unwrap();
-        let hex = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
-        assert!(verify_sha256(&f, hex).unwrap());
-        assert!(!verify_sha256(&f, &"0".repeat(64)).unwrap());
-        assert!(verify_sha256(&dir.path().join("missing"), hex).is_err());
+        std::fs::write(&f, b"test").unwrap();
+        verify_file(&f, &key, &sig).unwrap();
+        std::fs::write(&f, b"Test").unwrap();
+        let e = verify_file(&f, &key, &sig).unwrap_err().to_string();
+        assert!(e.contains("does not verify"), "{e}");
+        std::fs::write(&f, b"test\n").unwrap();
+        assert!(verify_file(&f, &key, &sig).is_err());
+        assert!(verify_file(&dir.path().join("missing"), &key, &sig).is_err());
     }
 
     #[test]
@@ -657,31 +775,6 @@ mod tests {
         assert!(!tmp.exists());
         let mode = std::fs::metadata(&dest).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
-    }
-
-    #[test]
-    fn verify_outcome_only_fails_on_a_real_mismatch() {
-        let hex = "a".repeat(64);
-        // A matching digest is a plain success.
-        assert_eq!(
-            verify_outcome(Ok(Some(hex.clone())), &hex),
-            Outcome::Done(format!("sha256 {}…", &hex[..12]))
-        );
-        // A real mismatch is the only case that fails the step.
-        assert_eq!(
-            verify_outcome(Ok(Some("b".repeat(64))), &hex),
-            Outcome::Failed("checksum mismatch, download discarded".into())
-        );
-        // A network error fetching the checksum asset just warns and keeps the binary.
-        assert_eq!(
-            verify_outcome(Err(anyhow::anyhow!("network error")), &hex),
-            Outcome::Warn("checksum unavailable, installed unverified".into())
-        );
-        // A fetched-but-unparseable checksum file is treated the same way.
-        assert_eq!(
-            verify_outcome(Ok(None), &hex),
-            Outcome::Warn("checksum unavailable, installed unverified".into())
-        );
     }
 
     #[test]

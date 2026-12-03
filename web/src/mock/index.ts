@@ -780,7 +780,7 @@ async function handle(method: string, path: string, body: unknown, headers: Head
       const steps = [
         "Checking https://github.com/SilkePilon/RackScreen/releases/latest",
         `Downloading rackscreen ${state.update.latest} (aarch64)`,
-        "Verifying checksum",
+        "Verifying signature",
         "Installing to /usr/local/bin/rackscreen",
         "Restarting rackscreen@silke",
       ]

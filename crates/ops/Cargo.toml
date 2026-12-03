@@ -15,6 +15,7 @@ serde_json.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "blocking", "form"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 tempfile = "3"
+minisign-verify = "0.3.0"
 
 [dev-dependencies]
 
