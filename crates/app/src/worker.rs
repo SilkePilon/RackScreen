@@ -11,8 +11,8 @@ use rackscreen_core::scene::{Blend, Scene};
 use rackscreen_core::transition::composite;
 use rackscreen_display::Mailbox;
 use rackscreen_render::frame::{
-    brightness_lut, copy_rect, darken, dirty_rects, new_pixmap, pack_oriented, video_rects, Orient,
-    Rect,
+    copy_rect, darken, dirty_rects_565, new_pixmap, pack_oriented_into, video_rects, Orient,
+    PackLut, Rect,
 };
 use rackscreen_render::renderer::Renderer;
 use tiny_skia::Pixmap;
@@ -48,19 +48,59 @@ pub struct Done {
     pub skipped: bool,
 }
 
+/// One cached rendered side of a two-frame transition.
+struct BlendSide {
+    scene: Scene,
+    pixmap: Pixmap,
+}
+
+/// Both rendered sides of a running transition. Dropped once the transition
+/// ends so idle screens do not keep 460 KiB of transition buffers resident.
+#[derive(Default)]
+struct BlendCache {
+    from: Option<BlendSide>,
+    to: Option<BlendSide>,
+}
+
+impl BlendCache {
+    fn render_side<'a>(
+        slot: &'a mut Option<BlendSide>,
+        r: &mut Renderer,
+        scene: &Scene,
+    ) -> &'a Pixmap {
+        let hit = matches!(slot, Some(side) if side.scene == *scene);
+        if !hit {
+            match slot {
+                Some(side) => {
+                    r.render(scene, &mut side.pixmap);
+                    side.scene = scene.clone();
+                }
+                None => {
+                    let mut pixmap = new_pixmap();
+                    r.render(scene, &mut pixmap);
+                    *slot = Some(BlendSide {
+                        scene: scene.clone(),
+                        pixmap,
+                    });
+                }
+            }
+        }
+        &slot.as_ref().expect("just set").pixmap
+    }
+}
+
 /// Frame buffers and the last scene of one screen.
 pub struct ScreenFrames {
     orient: Orient,
     mailbox: Mailbox,
-    /// Brightness applied while packing.
-    lut: [u8; 256],
+    /// Pre-shifted big-endian RGB565 LUT for this screen's brightness.
+    lut: PackLut,
     /// The frame being rendered, unrotated.
     cur: Pixmap,
     /// The last pushed frame, unrotated.
     prev: Pixmap,
-    /// The two sides of a transition, kept once allocated; only touched
-    /// while a two-frame style plays.
-    sides: Option<(Pixmap, Pixmap)>,
+    /// The two sides of a transition, allocated only while a two-frame style plays.
+    sides: Option<BlendCache>,
     first: bool,
     /// Scene, blend and fade of the last rendered frame.
     last: Option<(Scene, Option<Blend>, Option<f32>)>,
@@ -75,7 +115,7 @@ impl ScreenFrames {
         Self {
             orient,
             mailbox,
-            lut: brightness_lut(brightness),
+            lut: PackLut::new(brightness),
             cur: new_pixmap(),
             prev: new_pixmap(),
             sides: None,
@@ -100,7 +140,10 @@ impl ScreenFrames {
         let Some((index, tap)) = &self.tap else {
             return;
         };
-        if !self.tap_dirty {
+        if tap.watchers() == 0 {
+            return;
+        }
+        if !self.tap_dirty && tap.has_frame(*index) {
             return;
         }
         let now = Instant::now();
@@ -128,13 +171,15 @@ impl ScreenFrames {
         }
         let t = Instant::now();
         match &job.blend {
-            None => r.render(&job.scene, &mut self.cur),
+            None => {
+                // Reclaim 460 KiB of transition buffers once idle.
+                self.sides = None;
+                r.render(&job.scene, &mut self.cur);
+            }
             Some(b) => {
-                let (from, to) = self
-                    .sides
-                    .get_or_insert_with(|| (new_pixmap(), new_pixmap()));
-                r.render(&job.scene, from);
-                r.render(&b.to, to);
+                let cache = self.sides.get_or_insert_with(BlendCache::default);
+                let from = BlendCache::render_side(&mut cache.from, r, &job.scene);
+                let to = BlendCache::render_side(&mut cache.to, r, &b.to);
                 composite(b.kind, from.data(), to.data(), self.cur.data_mut(), b.t);
             }
         }
@@ -178,7 +223,7 @@ impl ScreenFrames {
         } else if video {
             video_rects(&self.prev, &self.cur)
         } else {
-            dirty_rects(&self.prev, &self.cur)
+            dirty_rects_565(&self.prev, &self.cur, &self.lut)
         };
         self.first = false;
         if src.is_empty() {
@@ -187,9 +232,11 @@ impl ScreenFrames {
         let panel: Vec<Rect> = src.iter().map(|r| self.orient.map_rect(*r)).collect();
         let (cur, orient, lut) = (&self.cur, &self.orient, &self.lut);
         let mut sent: Vec<Rect> = Vec::new();
-        self.mailbox.put_frame(&panel, |rs| {
-            sent.extend_from_slice(rs);
-            pack_oriented(cur, orient, rs, lut)
+        self.mailbox.put_frame_into(&panel, |rs, out| {
+            if video && !first {
+                sent.extend_from_slice(rs);
+            }
+            pack_oriented_into(cur, orient, rs, lut, out);
         });
         if video && !first {
             // what the panel got: the pushed rects, plus any of an unsent

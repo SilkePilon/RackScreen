@@ -172,26 +172,33 @@ pub fn card_drawables(
                 let span = (max - min).max(1e-3);
                 let norm = |v: f32| y + h - ((v.clamp(*min, *max) - min) / span) * h;
                 let dx = w / (n as f32 - 1.0);
-                let shift = if prev.is_some() {
+                let has_prev = prev.is_some() && *scroll < 1.0;
+                let shift = if has_prev {
                     dx * (1.0 - scroll.clamp(0.0, 1.0))
                 } else {
                     0.0
                 };
-                let mut pts: Vec<(f32, f32)> = Vec::with_capacity(n + 1);
-                if let Some(p) = prev {
-                    pts.push((x - dx + shift, norm(*p)));
+                let mut pts: Vec<(f32, f32)> = Vec::with_capacity(n + usize::from(has_prev));
+                if has_prev {
+                    if let Some(p) = prev {
+                        pts.push((x - dx + shift, norm(*p)));
+                    }
                 }
                 for (i, v) in series.iter().enumerate() {
                     pts.push((x + i as f32 * dx + shift, norm(*v)));
                 }
-                let curve = clip_left(&smooth_curve(&pts), x);
+                let curve = if has_prev {
+                    clip_left(&smooth_curve(&pts), x)
+                } else {
+                    smooth_curve(&pts)
+                };
                 out.push(Drawable::Polyline {
                     points: curve.into(),
                     width: 1.8,
                     color: *color,
                     alpha: 1.0,
                 });
-                let li = now_idx.unwrap_or(n - 1).min(n - 1) + usize::from(prev.is_some());
+                let li = now_idx.unwrap_or(n - 1).min(n - 1) + usize::from(has_prev);
                 let lp = pts[li];
                 if now_idx.is_some() {
                     let mut yy = y - 2.0;

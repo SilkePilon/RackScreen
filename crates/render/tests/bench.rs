@@ -296,5 +296,152 @@ fn globe_raster() {
     println!("{:<14} {:.3} ms", "iss render", render / n);
     println!("{:<14} {:.3} ms", "iss flush", flush / n);
     println!("{:<14} {:.4} ms", "skipped frame", still / n);
-    assert_eq!(r.globe_rasters(), 2 * ITERATIONS, "one raster per second");
+    // GLOBE_STEP_SECS is 2 s, so 2 * ITERATIONS seconds step the globe ITERATIONS times.
+    assert_eq!(r.globe_rasters(), ITERATIONS, "one raster per 2-second step");
+}
+
+/// Four-screen 60 FPS stress benchmark: measures real multi-threaded render +
+/// diff + pack latency AND SPI wire bytes/frame across 4 animated screens
+/// (2 on SPI0 @ 5.8 MB/s, 2 on SPI1 @ 4.4 MB/s) simultaneously.
+#[test]
+#[ignore]
+fn four_screens_60fps_budget() {
+    use rackscreen_render::frame::{
+        dirty_rects_565, pack_oriented_into, round_rects, Orient, PackLut, Rect,
+    };
+    const FRAMES: u32 = 300; // 5 seconds at 60 fps
+    let mut m = bench_model();
+    m.apply(
+        Event::PodSnapshot {
+            running: 38,
+            pending: 2,
+            failed: 0,
+            total: 40,
+        },
+        0.0,
+    );
+    let roles = [Role::Cpu, Role::Mem, Role::Pods, Role::Health];
+    let orients = [
+        Orient::new(270, false),
+        Orient::new(270, true),
+        Orient::new(270, true),
+        Orient::new(270, true),
+    ];
+    let lut = PackLut::new(1.0);
+    let mut pack_bufs: Vec<Vec<u8>> = (0..4).map(|_| Vec::new()).collect();
+    let mut uis = [
+        ScreenUi::new(),
+        ScreenUi::new(),
+        ScreenUi::new(),
+        ScreenUi::new(),
+    ];
+    let mut renderers: Vec<_> = (0..4).map(|_| Renderer::new().unwrap()).collect();
+    let mut curs: Vec<_> = (0..4).map(|_| new_pixmap()).collect();
+    let mut prevs: Vec<_> = (0..4).map(|_| new_pixmap()).collect();
+    let mut last_scenes: Vec<Option<rackscreen_core::scene::Scene>> = vec![None; 4];
+
+    // Warm up first frame
+    for i in 0..4 {
+        let s = m.scene_for_role(roles[i], 0.0, &mut uis[i]);
+        renderers[i].render(&s, &mut prevs[i]);
+        last_scenes[i] = Some(s);
+    }
+
+    let mut build_ms = [0.0f64; 4];
+    let mut render_ms = [0.0f64; 4];
+    let mut flush_ms = [0.0f64; 4];
+    let mut pushed_bytes = [0u64; 4];
+    let mut pushed_rects = [0u64; 4];
+    let mut rendered_frames = [0u32; 4];
+    let mut pushed_frames = [0u32; 4];
+
+    for f in 1..=FRAMES {
+        let now = f as f64 / 60.0;
+        // Simulate periodic live updates across all 4 screens (every 0.5 s)
+        if f % 30 == 0 {
+            let step = (f / 30) as f32;
+            m.apply(
+                Event::Metrics {
+                    cpu_pct: 25.0 + (step * 17.0) % 60.0,
+                    mem_pct: 55.0 + (step * 11.0) % 30.0,
+                    mem_used_gb: 8.8 + (step * 1.1) % 5.0,
+                    mem_total_gb: 16.0,
+                    hot_cpu: None,
+                    hot_mem: None,
+                },
+                now,
+            );
+            m.apply(
+                Event::PodSnapshot {
+                    running: 36 + (f / 30) % 5,
+                    pending: (f / 30) % 3,
+                    failed: 0,
+                    total: 42,
+                },
+                now,
+            );
+        }
+        m.tick(now);
+
+        for i in 0..4 {
+            let t0 = Instant::now();
+            let s = m.scene_for_role(roles[i], now, &mut uis[i]);
+            build_ms[i] += t0.elapsed().as_secs_f64() * 1000.0;
+            if last_scenes[i].as_ref() == Some(&s) {
+                continue;
+            }
+            rendered_frames[i] += 1;
+            let t1 = Instant::now();
+            renderers[i].render(&s, &mut curs[i]);
+            render_ms[i] += t1.elapsed().as_secs_f64() * 1000.0;
+
+            let t2 = Instant::now();
+            let src = dirty_rects_565(&prevs[i], &curs[i], &lut);
+            if !src.is_empty() {
+                let panel: Vec<Rect> = src.iter().map(|r| orients[i].map_rect(*r)).collect();
+                let round = round_rects(&panel, 240);
+                if !round.is_empty() {
+                    pack_oriented_into(&curs[i], &orients[i], &round, &lut, &mut pack_bufs[i]);
+                    std::hint::black_box(&pack_bufs[i]);
+                    pushed_bytes[i] += pack_bufs[i].len() as u64;
+                    pushed_rects[i] += round.len() as u64;
+                    pushed_frames[i] += 1;
+                }
+            }
+            std::mem::swap(&mut prevs[i], &mut curs[i]);
+            flush_ms[i] += t2.elapsed().as_secs_f64() * 1000.0;
+            last_scenes[i] = Some(s);
+        }
+    }
+
+    println!("\n--- 4-screen 60 fps stress ({FRAMES} ticks = 5.0 s) ---");
+    for i in 0..4 {
+        let pf = pushed_frames[i].max(1) as f64;
+        let rf = rendered_frames[i].max(1) as f64;
+        let kb_per_push = pushed_bytes[i] as f64 / pf / 1024.0;
+        let rects_per_push = pushed_rects[i] as f64 / pf;
+        let bus_mbps = if i < 2 { 5.8 } else { 4.4 };
+        // ~0.15 ms window overhead per rect + wire time
+        let spi_ms = (pushed_bytes[i] as f64 / (bus_mbps * 1024.0) + pushed_rects[i] as f64 * 0.15)
+            / FRAMES as f64;
+        println!(
+            "screen {i} ({:<6}): rendered={:>3}/{FRAMES} pushed={:>3} build={:.3}ms render={:.3}ms flush={:.3}ms kb/push={:.1} rects/push={:.1} est_spi/tick={:.2}ms",
+            roles[i].name(),
+            rendered_frames[i],
+            pushed_frames[i],
+            build_ms[i] / FRAMES as f64,
+            render_ms[i] / rf,
+            flush_ms[i] / rf,
+            kb_per_push,
+            rects_per_push,
+            spi_ms,
+        );
+    }
+    let spi0_tick = (pushed_bytes[0] + pushed_bytes[1]) as f64 / (5.8 * 1024.0 * FRAMES as f64)
+        + (pushed_rects[0] + pushed_rects[1]) as f64 * 0.15 / FRAMES as f64;
+    let spi1_tick = (pushed_bytes[2] + pushed_bytes[3]) as f64 / (4.4 * 1024.0 * FRAMES as f64)
+        + (pushed_rects[2] + pushed_rects[3]) as f64 * 0.15 / FRAMES as f64;
+    println!(
+        "bus load/tick (16.67ms budget): SPI0={spi0_tick:.2}ms  SPI1={spi1_tick:.2}ms"
+    );
 }

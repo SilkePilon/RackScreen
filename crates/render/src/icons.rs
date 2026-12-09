@@ -2,6 +2,7 @@
 //! usvg, drawn as strokes and fills in any colour, size and scale.
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result};
 use rackscreen_core::theme::Color;
@@ -55,18 +56,30 @@ fn load(svg: &[u8]) -> Result<IconPaths> {
     Ok(out)
 }
 
+/// Parsed once per process and shared read-only across all render workers
+/// (4× less startup SVG parsing and 4× less icon path RAM).
+fn shared_icons() -> Result<&'static Arc<HashMap<&'static str, IconPaths>>> {
+    static ICONS: OnceLock<Arc<HashMap<&'static str, IconPaths>>> = OnceLock::new();
+    if let Some(m) = ICONS.get() {
+        return Ok(m);
+    }
+    let mut icons = HashMap::with_capacity(ICON_NAMES.len());
+    for name in ICON_NAMES {
+        let svg = icon_svg(name).context(*name)?;
+        icons.insert(*name, load(svg).with_context(|| format!("icon {name}"))?);
+    }
+    Ok(ICONS.get_or_init(|| Arc::new(icons)))
+}
+
 pub struct IconCache {
-    icons: HashMap<&'static str, IconPaths>,
+    icons: Arc<HashMap<&'static str, IconPaths>>,
 }
 
 impl IconCache {
     pub fn new() -> Result<Self> {
-        let mut icons = HashMap::new();
-        for name in ICON_NAMES {
-            let svg = icon_svg(name).context(*name)?;
-            icons.insert(*name, load(svg).with_context(|| format!("icon {name}"))?);
-        }
-        Ok(Self { icons })
+        Ok(Self {
+            icons: shared_icons()?.clone(),
+        })
     }
 
     pub fn has(&self, name: &str) -> bool {

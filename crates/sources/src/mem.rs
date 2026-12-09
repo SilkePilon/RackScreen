@@ -33,3 +33,15 @@ pub fn trim() {
         libc::malloc_trim(0);
     }
 }
+
+/// Tighten the calling thread's kernel timer slack (nanoseconds) so 60 Hz
+/// sleeps wake on schedule instead of coalescing by the default 50 µs+.
+pub fn set_timer_slack_ns(ns: u64) {
+    #[cfg(target_os = "linux")]
+    // SAFETY: prctl(PR_SET_TIMERSLACK) adjusts only this thread's sleep slack.
+    unsafe {
+        libc::prctl(libc::PR_SET_TIMERSLACK, ns as libc::c_ulong, 0, 0, 0);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = ns;
+}

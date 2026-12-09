@@ -1,6 +1,7 @@
 //! Glyph rasterising with fontdue: straight runs.
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use anyhow::Result;
 use fontdue::Metrics;
@@ -9,16 +10,27 @@ use rackscreen_core::scene::ClipRect;
 use rackscreen_core::theme::Color;
 use tiny_skia::Pixmap;
 
+type GlyphKey = (FontId, char, u32);
+type GlyphEntry = Arc<(Metrics, Box<[u8]>)>;
+
+/// Shared global glyph bitmap store so all four render workers share the exact
+/// same rasterized alpha masks in RAM instead of duplicating them 4×.
+const GLOBAL_GLYPH_CACHE: usize = 2048;
+/// Small lock-free per-worker L1 cache of `Arc` handles.
+const LOCAL_GLYPH_CACHE: usize = 512;
+
+fn shared_glyphs() -> &'static RwLock<HashMap<GlyphKey, GlyphEntry>> {
+    static CACHE: OnceLock<RwLock<HashMap<GlyphKey, GlyphEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
 /// The faces are core's parsed Outfit (`p2::font::font`), one copy shared by
 /// every render thread (2.6 MB a set).
 pub struct TextRenderer {
-    /// Glyphs keyed by face, character and size in half pixels.
-    run_cache: HashMap<(FontId, char, u32), (Metrics, Vec<u8>)>,
+    /// Per-worker L1 cache pointing into the shared glyph bitmaps: zero
+    /// cloning and zero lock contention on hits.
+    run_cache: HashMap<GlyphKey, GlyphEntry>,
 }
-
-/// Glyphs kept per renderer before the cache starts over: far more than the
-/// screens draw, a bound in case some animation sweeps sizes.
-const GLYPH_CACHE: usize = 4096;
 
 impl TextRenderer {
     pub fn new() -> Result<Self> {
@@ -28,21 +40,35 @@ impl TextRenderer {
     }
 
     /// Size quantised to half pixels, so a rolling hero does not fill the cache.
+    #[inline]
     fn half_px(px: f32) -> u32 {
         (px * 2.0).round().max(1.0) as u32
     }
 
-    fn font_glyph(&mut self, id: FontId, ch: char, px: f32) -> (Metrics, Vec<u8>) {
-        let key = (id, ch, Self::half_px(px));
-        if let Some(g) = self.run_cache.get(&key) {
-            return g.clone();
+    fn font_glyph(&mut self, id: FontId, ch: char, half: u32) -> &(Metrics, Box<[u8]>) {
+        let key = (id, ch, half);
+        if !self.run_cache.contains_key(&key) {
+            let entry = {
+                let shared = shared_glyphs();
+                let hit = shared.read().unwrap().get(&key).cloned();
+                if let Some(hit) = hit {
+                    hit
+                } else {
+                    let (m, bmp) = font(id).rasterize(ch, half as f32 * 0.5);
+                    let e: GlyphEntry = Arc::new((m, bmp.into_boxed_slice()));
+                    let mut w = shared.write().unwrap();
+                    if w.len() >= GLOBAL_GLYPH_CACHE {
+                        w.clear();
+                    }
+                    w.entry(key).or_insert_with(|| e.clone()).clone()
+                }
+            };
+            if self.run_cache.len() >= LOCAL_GLYPH_CACHE {
+                self.run_cache.clear();
+            }
+            self.run_cache.insert(key, entry);
         }
-        let g = font(id).rasterize(ch, key.2 as f32 / 2.0);
-        if self.run_cache.len() >= GLYPH_CACHE {
-            self.run_cache.clear();
-        }
-        self.run_cache.insert(key, g.clone());
-        g
+        self.run_cache.get(&key).expect("just inserted")
     }
 
     /// Draw `text` with its left edge at `x` and its baseline at `baseline`,
@@ -61,7 +87,11 @@ impl TextRenderer {
         alpha: f32,
         clip: Option<ClipRect>,
     ) {
-        if alpha <= 0.0 || text.is_empty() {
+        if alpha <= 0.0 || text.is_empty() || color.a == 0 {
+            return;
+        }
+        let eff_a = ((alpha.clamp(0.0, 1.0) * (color.a as f32 / 255.0)) * 255.0).round() as u32;
+        if eff_a == 0 {
             return;
         }
         let pw = pix.width() as i32;
@@ -75,45 +105,85 @@ impl TextRenderer {
             ),
             None => (0, 0, pw, ph),
         };
+        if cx0 >= cx1 || cy0 >= cy1 {
+            return;
+        }
+        let half = Self::half_px(px);
         let base = baseline.round() as i32;
+        let pw_usize = pw as usize;
+        let (cr, cg, cb) = (color.r as u32, color.g as u32, color.b as u32);
+        let opaque = [color.r, color.g, color.b, 255];
         let mut pen = x;
         for ch in text.chars() {
-            let (m, bitmap) = self.font_glyph(font, ch, px);
+            let (m, bitmap) = self.font_glyph(font, ch, half);
+            let m = *m;
             let gx = pen.round() as i32 + m.xmin;
             let gtop = base - (m.height as i32 + m.ymin);
-            let data = pix.data_mut();
-            for row in 0..m.height as i32 {
-                let y = gtop + row;
-                if y < cy0 || y >= cy1 {
-                    continue;
-                }
-                for col in 0..m.width as i32 {
-                    let xx = gx + col;
-                    if xx < cx0 || xx >= cx1 {
-                        continue;
+            pen += m.advance_width + letter_spacing;
+            if m.width == 0 || m.height == 0 {
+                continue;
+            }
+            let r0 = (cy0 - gtop).max(0);
+            let r1 = (cy1 - gtop).min(m.height as i32);
+            let c0 = (cx0 - gx).max(0);
+            let c1 = (cx1 - gx).min(m.width as i32);
+            if r0 >= r1 || c0 >= c1 {
+                continue;
+            }
+            let pixels = pix.data_mut().as_chunks_mut::<4>().0;
+            let (r0, r1, c0, c1) = (r0 as usize, r1 as usize, c0 as usize, c1 as usize);
+            let gw = m.width;
+            for row in r0..r1 {
+                let y = (gtop + row as i32) as usize;
+                let dst_row = &mut pixels[y * pw_usize + (gx + c0 as i32) as usize
+                    ..y * pw_usize + (gx + c1 as i32) as usize];
+                let src_row = &bitmap[row * gw + c0..row * gw + c1];
+                if eff_a == 255 {
+                    for (dst, &cov) in dst_row.iter_mut().zip(src_row) {
+                        if cov == 0 {
+                            continue;
+                        }
+                        if cov == 255 {
+                            *dst = opaque;
+                        } else {
+                            let a = cov as u32;
+                            let inv = 255 - a;
+                            let vr = dst[0] as u32 * inv + cr * a + 128;
+                            let vg = dst[1] as u32 * inv + cg * a + 128;
+                            let vb = dst[2] as u32 * inv + cb * a + 128;
+                            *dst = [
+                                ((vr + (vr >> 8)) >> 8) as u8,
+                                ((vg + (vg >> 8)) >> 8) as u8,
+                                ((vb + (vb >> 8)) >> 8) as u8,
+                                255,
+                            ];
+                        }
                     }
-                    let cov = bitmap[row as usize * m.width + col as usize];
-                    if cov == 0 {
-                        continue;
+                } else {
+                    for (dst, &cov) in dst_row.iter_mut().zip(src_row) {
+                        if cov == 0 {
+                            continue;
+                        }
+                        let t = cov as u32 * eff_a + 128;
+                        let a = (t + (t >> 8)) >> 8;
+                        if a == 0 {
+                            continue;
+                        }
+                        let inv = 255 - a;
+                        let vr = dst[0] as u32 * inv + cr * a + 128;
+                        let vg = dst[1] as u32 * inv + cg * a + 128;
+                        let vb = dst[2] as u32 * inv + cb * a + 128;
+                        *dst = [
+                            ((vr + (vr >> 8)) >> 8) as u8,
+                            ((vg + (vg >> 8)) >> 8) as u8,
+                            ((vb + (vb >> 8)) >> 8) as u8,
+                            255,
+                        ];
                     }
-                    let a = (cov as f32 / 255.0) * alpha * (color.a as f32 / 255.0);
-                    let i = ((y * pw + xx) * 4) as usize;
-                    blend(&mut data[i..i + 4], color, a);
                 }
             }
-            pen += m.advance_width + letter_spacing;
         }
     }
-}
-
-/// Source-over onto an opaque pixel.
-fn blend(dst: &mut [u8], c: Color, a: f32) {
-    let a = a.clamp(0.0, 1.0);
-    let mix = |d: u8, s: u8| (d as f32 * (1.0 - a) + s as f32 * a).round() as u8;
-    dst[0] = mix(dst[0], c.r);
-    dst[1] = mix(dst[1], c.g);
-    dst[2] = mix(dst[2], c.b);
-    dst[3] = 255;
 }
 
 #[cfg(test)]

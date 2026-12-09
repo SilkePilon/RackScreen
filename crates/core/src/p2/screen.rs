@@ -135,13 +135,16 @@ pub fn compose(s: &P2Screen, ui: &mut ScreenUi, now: Secs) -> Scene {
         s.hero_color,
         now,
     );
-    scene.items.extend(h.drawables.iter().cloned());
     if let Some(u) = &s.unit {
-        scene.push(if s.unit_below {
+        let unit_drawable = if s.unit_below {
             unit_below(u)
         } else {
             unit_superscript(&h, u)
-        });
+        };
+        scene.items.extend(h.drawables);
+        scene.push(unit_drawable);
+    } else {
+        scene.items.extend(h.drawables);
     }
     if let Some((text, color)) = &s.pill {
         scene.items.extend(pill(ui, text, *color, pill_cy, now));
@@ -152,6 +155,10 @@ pub fn compose(s: &P2Screen, ui: &mut ScreenUi, now: Secs) -> Scene {
             .extend(card_drawables(card, ui, chart_rect(pill_cy), now));
     }
     if s.live {
+        // Everything before the 60 Hz live pulse dot (ring, hero, pill, card)
+        // is static between data updates: caching it as the base avoids
+        // redrawing the entire Health screen 60 times a second.
+        scene.base_len = scene.items.len();
         let p = ((now % 2.0) / 2.0) as f32;
         scene.push(Drawable::Arc {
             cx: CX,

@@ -55,8 +55,9 @@ pub fn top_icon(name: &'static str) -> Drawable {
     }
 }
 
-/// Cell widths for a hero string: digits take the `0` cell, the rest their advance.
-fn cell_widths(text: &str, px: f32) -> Vec<f32> {
+/// Width of a hero at `scale`, for the fit tests (zero heap allocation).
+pub fn hero_width(text: &str, scale: f32) -> f32 {
+    let px = HERO_PX * scale;
     let digit = digit_width(FontId::Bold, px);
     text.chars()
         .map(|c| {
@@ -66,12 +67,7 @@ fn cell_widths(text: &str, px: f32) -> Vec<f32> {
                 advance(FontId::Bold, px, c)
             }
         })
-        .collect()
-}
-
-/// Width of a hero at `scale`, for the fit tests.
-pub fn hero_width(text: &str, scale: f32) -> f32 {
-    cell_widths(text, HERO_PX * scale).iter().sum()
+        .sum()
 }
 
 pub struct HeroLayout {
@@ -107,16 +103,53 @@ pub fn hero_at(
 ) -> HeroLayout {
     let px = HERO_PX * scale;
     let roll = ui.roll(("hero", 0), text, now);
-    let widths = cell_widths(roll.text(), px);
-    let total: f32 = widths.iter().sum();
-    let x0 = cx - total / 2.0;
-    let mut xs = Vec::with_capacity(widths.len());
-    let mut x = x0;
-    for w in &widths {
-        xs.push(x);
-        x += w;
+    let digit = digit_width(FontId::Bold, px);
+    let mut stack_w = [0.0f32; 16];
+    let mut stack_x = [0.0f32; 16];
+    let mut heap_w = Vec::new();
+    let mut heap_x = Vec::new();
+    let mut n = 0usize;
+    let mut total = 0.0f32;
+    for c in roll.text().chars() {
+        let w = if c.is_ascii_digit() {
+            digit
+        } else {
+            advance(FontId::Bold, px, c)
+        };
+        total += w;
+        if n < stack_w.len() && heap_w.is_empty() {
+            stack_w[n] = w;
+        } else {
+            if heap_w.is_empty() {
+                heap_w.extend_from_slice(&stack_w[..n]);
+            }
+            heap_w.push(w);
+        }
+        n += 1;
     }
-    let mut drawables = Vec::with_capacity(widths.len() * 2);
+    let widths: &[f32] = if heap_w.is_empty() {
+        &stack_w[..n]
+    } else {
+        &heap_w
+    };
+    let x0 = cx - total / 2.0;
+    let xs: &[f32] = if heap_w.is_empty() {
+        let mut x = x0;
+        for (slot, &w) in stack_x[..n].iter_mut().zip(widths) {
+            *slot = x;
+            x += w;
+        }
+        &stack_x[..n]
+    } else {
+        heap_x.reserve(n);
+        let mut x = x0;
+        for &w in widths {
+            heap_x.push(x);
+            x += w;
+        }
+        &heap_x
+    };
+    let mut drawables = Vec::with_capacity(n);
     for g in roll.glyphs(now) {
         let w = widths[g.cell];
         let gx = xs[g.cell] + (w - advance(FontId::Bold, px, g.ch)) / 2.0;

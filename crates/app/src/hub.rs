@@ -27,6 +27,7 @@ pub struct TappedFrame {
 }
 
 struct TapSlot {
+    seq: u64,
     frame: Option<TappedFrame>,
     last_copy: Option<Instant>,
 }
@@ -71,6 +72,7 @@ impl FrameTap {
             slots: (0..screens)
                 .map(|_| {
                     Mutex::new(TapSlot {
+                        seq: 0,
                         frame: None,
                         last_copy: None,
                     })
@@ -96,6 +98,7 @@ impl FrameTap {
         self.active.store(n, Ordering::SeqCst);
         for slot in &self.slots[n..] {
             let mut slot = slot.lock().unwrap();
+            slot.seq = 0;
             slot.frame = None;
             slot.last_copy = None;
         }
@@ -162,11 +165,19 @@ impl FrameTap {
         };
         let mut slot = slot.lock().unwrap();
         let seq = self.next_seq.fetch_add(1, Ordering::SeqCst);
+        slot.seq = seq;
         slot.frame = Some(TappedFrame {
             seq,
             rgba: Arc::from(rgba),
         });
         slot.last_copy = Some(now);
+    }
+
+    /// Whether `screen` currently holds a cached frame for live viewers.
+    pub fn has_frame(&self, screen: usize) -> bool {
+        self.slots
+            .get(screen)
+            .is_some_and(|s| s.lock().unwrap().frame.is_some())
     }
 
     /// The latest frame of `screen`, if any was published.
@@ -178,7 +189,7 @@ impl FrameTap {
     pub fn seq(&self, screen: usize) -> u64 {
         self.slots
             .get(screen)
-            .and_then(|s| s.lock().unwrap().frame.as_ref().map(|f| f.seq))
+            .map(|s| s.lock().unwrap().seq)
             .unwrap_or(0)
     }
 }
@@ -206,7 +217,16 @@ impl WatchGuard {
 impl Drop for WatchGuard {
     fn drop(&mut self) {
         self.tap.fps.lock().unwrap().by_id.remove(&self.id);
-        self.tap.watchers.fetch_sub(1, Ordering::SeqCst);
+        let prev = self.tap.watchers.fetch_sub(1, Ordering::SeqCst);
+        if prev == 1 {
+            // Last live client disconnected: release up to 8 × 230 KB of RGBA
+            // buffers instead of pinning them in RAM while idle.
+            for slot in &self.tap.slots {
+                let mut slot = slot.lock().unwrap();
+                slot.frame = None;
+                slot.last_copy = None;
+            }
+        }
         self.tap.recompute_fps();
     }
 }

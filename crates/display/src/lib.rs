@@ -61,6 +61,9 @@ pub enum DisplayCmd {
 struct Slot {
     frame: Option<PackedFrame>,
     control: Option<DisplayCmd>,
+    /// Recycled byte buffer returned by the display thread so steady-state
+    /// packing allocates nothing.
+    spare: Option<Vec<u8>>,
 }
 
 /// Push timings recorded by the display thread; read and reset by the stats logger.
@@ -134,6 +137,36 @@ impl Mailbox {
         cv.notify_one();
     }
 
+    /// Queue a rendered frame, reusing a recycled byte buffer from the display
+    /// thread so steady-state packing does not allocate.
+    pub fn put_frame_into(&self, rects: &[Rect], pack: impl FnOnce(&[Rect], &mut Vec<u8>)) {
+        let (lock, cv) = &*self.inner;
+        let mut slot = lock.lock().unwrap();
+        let full = Rect::full();
+        // Reuse the pending frame's byte buffer when coalescing, else the
+        // recycled spare buffer returned by the display thread.
+        let (merged, mut bytes) = match slot.frame.take() {
+            Some(old) => {
+                let mut all = rects.to_vec();
+                all.extend(old.rects);
+                let mut b = old.bytes;
+                b.clear();
+                (merge_pending(all, full.w, full.h), b)
+            }
+            None => (rects.to_vec(), slot.spare.take().unwrap_or_default()),
+        };
+        let rects = round_rects(&merged, full.w);
+        if rects.is_empty() {
+            // Keep the buffer for next time.
+            slot.spare = Some(bytes);
+            return;
+        }
+        pack(&rects, &mut bytes);
+        debug_assert_eq!(bytes.len(), packed_len(&rects), "packed bytes vs rects");
+        slot.frame = Some(PackedFrame { rects, bytes });
+        cv.notify_one();
+    }
+
     /// Queue a rendered frame. `rects` changed since the previous frame. When
     /// the display thread has not taken the previous frame yet, its rects join
     /// this one so no region is lost, and `pack` is called once for the merged
@@ -141,28 +174,19 @@ impl Mailbox {
     /// panel (`round_rects`), so the invisible corners are never packed or
     /// sent. Runs under the mailbox lock.
     pub fn put_frame(&self, rects: &[Rect], pack: impl FnOnce(&[Rect]) -> Vec<u8>) {
-        let (lock, cv) = &*self.inner;
+        self.put_frame_into(rects, |rs, out| {
+            *out = pack(rs);
+        });
+    }
+
+    /// Return a pushed frame's byte buffer for reuse on the next `put_frame_into`.
+    pub fn recycle(&self, mut frame: PackedFrame) {
+        let (lock, _) = &*self.inner;
         let mut slot = lock.lock().unwrap();
-        let full = Rect::full();
-        // the caller's rects are already merged; only a frame still waiting
-        // to be sent adds rects to merge with
-        let merged = match slot.frame.take() {
-            Some(old) => {
-                let mut all = rects.to_vec();
-                all.extend(old.rects);
-                merge_pending(all, full.w, full.h)
-            }
-            None => rects.to_vec(),
-        };
-        let rects = round_rects(&merged, full.w);
-        if rects.is_empty() {
-            // every change (and any pending one) lies outside the circle
-            return;
+        if slot.spare.is_none() {
+            frame.bytes.clear();
+            slot.spare = Some(frame.bytes);
         }
-        let bytes = pack(&rects);
-        debug_assert_eq!(bytes.len(), packed_len(&rects), "packed bytes vs rects");
-        slot.frame = Some(PackedFrame { rects, bytes });
-        cv.notify_one();
     }
 
     pub fn take(&self) -> DisplayCmd {
@@ -199,10 +223,11 @@ pub fn spawn_display_thread(
             let result = match mailbox.take() {
                 DisplayCmd::Frame(f) => {
                     let t0 = std::time::Instant::now();
+                    let bytes = f.bytes.len() as u64;
                     let r = display.push(&f);
+                    mailbox.recycle(f);
                     if r.is_ok() {
-                        mailbox
-                            .record_push(t0.elapsed().as_secs_f64() * 1000.0, f.bytes.len() as u64);
+                        mailbox.record_push(t0.elapsed().as_secs_f64() * 1000.0, bytes);
                     } else {
                         // these rects never reached the panel
                         mailbox.set_needs_full();

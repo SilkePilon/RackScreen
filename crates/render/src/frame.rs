@@ -62,12 +62,11 @@ pub fn new_pixmap() -> Pixmap {
 
 /// Maps destination pixels to source pixels for a rotation (clockwise, multiples of 90)
 /// followed by an optional horizontal flip.
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Orient {
     size: u32,
     rotate: u32,
     hflip: bool,
-    map: Vec<u32>,
 }
 
 impl Orient {
@@ -80,30 +79,49 @@ impl Orient {
     }
 
     pub fn new_sized(size: u32, rotate_cw: u32, hflip: bool) -> Orient {
-        let n = size;
-        let mut map = Vec::with_capacity((n * n) as usize);
-        for y in 0..n {
-            for x in 0..n {
-                let (rx, ry) = if hflip { (n - 1 - x, y) } else { (x, y) };
-                let (sx, sy) = match rotate_cw % 360 {
-                    0 => (rx, ry),
-                    90 => (ry, n - 1 - rx),
-                    180 => (n - 1 - rx, n - 1 - ry),
-                    270 => (n - 1 - ry, rx),
-                    other => panic!("rotate must be a multiple of 90, got {other}"),
-                };
-                map.push(sy * n + sx);
-            }
-        }
+        let rot = rotate_cw % 360;
+        assert!(
+            matches!(rot, 0 | 90 | 180 | 270),
+            "rotate must be a multiple of 90, got {rot}"
+        );
         Orient {
-            size: n,
-            rotate: rotate_cw % 360,
+            size,
+            rotate: rot,
             hflip,
-            map,
+        }
+    }
+
+    /// Source pixel `(sx, sy)` read for panel pixel `(dx, dy)`.
+    #[inline]
+    pub fn dst_to_src(&self, dx: u32, dy: u32) -> (u32, u32) {
+        let n = self.size;
+        let (rx, ry) = if self.hflip { (n - 1 - dx, dy) } else { (dx, dy) };
+        match self.rotate {
+            0 => (rx, ry),
+            90 => (ry, n - 1 - rx),
+            180 => (n - 1 - rx, n - 1 - ry),
+            270 => (n - 1 - ry, rx),
+            _ => unreachable!("checked in new_sized"),
+        }
+    }
+
+    /// Linear pixel index strides `(step_x, step_y)` in source pixels when
+    /// stepping panel `dx += 1` or `dy += 1`.
+    #[inline]
+    fn strides(&self) -> (isize, isize) {
+        let n = self.size as isize;
+        let drx: isize = if self.hflip { -1 } else { 1 };
+        match self.rotate {
+            0 => (drx, n),
+            90 => (-drx * n, 1),
+            180 => (-drx, -n),
+            270 => (drx * n, -1),
+            _ => unreachable!("checked in new_sized"),
         }
     }
 
     /// Where source pixel (sx, sy) lands on the panel.
+    #[inline]
     pub fn src_to_dst(&self, sx: u32, sy: u32) -> (u32, u32) {
         let n = self.size;
         let (rx, ry) = match self.rotate {
@@ -140,23 +158,37 @@ impl Orient {
     /// undone by the opposite one.
     pub fn inverse(&self) -> Orient {
         if self.hflip {
-            self.clone()
+            *self
         } else {
             Orient::new_sized(self.size, (360 - self.rotate) % 360, false)
         }
     }
 
     pub fn is_identity(&self) -> bool {
-        self.map.iter().enumerate().all(|(i, &m)| i as u32 == m)
+        self.rotate == 0 && !self.hflip
     }
 
     pub fn apply(&self, src: &Pixmap, dst: &mut Pixmap) {
         debug_assert_eq!(src.width(), self.size);
         let s = src.data();
         let d = dst.data_mut();
-        for (i, &m) in self.map.iter().enumerate() {
-            let (di, si) = (i * 4, m as usize * 4);
-            d[di..di + 4].copy_from_slice(&s[si..si + 4]);
+        if self.is_identity() {
+            d.copy_from_slice(s);
+            return;
+        }
+        let n = self.size as usize;
+        let (sx0, sy0) = self.dst_to_src(0, 0);
+        let (step_x, step_y) = self.strides();
+        let mut row_src = (sy0 as usize * n + sx0 as usize) as isize;
+        for y in 0..n {
+            let mut si = row_src;
+            let dst_row = &mut d[y * n * 4..(y + 1) * n * 4];
+            for px in dst_row.as_chunks_mut::<4>().0 {
+                let off = si as usize * 4;
+                px.copy_from_slice(&s[off..off + 4]);
+                si += step_x;
+            }
+            row_src += step_y;
         }
     }
 }
@@ -220,8 +252,15 @@ pub const MAX_RECTS: usize = 4;
 /// Changed rows within this many rows of each other (8 rows apart still
 /// counts) end up in one rect.
 const BAND_GAP_ROWS: u32 = 8;
+/// Horizontal gap (in pixels) below which changed pixels on the same row
+/// share a span; wider gaps split so opposite sides of a ring don't pull the
+/// untouched middle across SPI.
+const H_GAP_PX: u32 = 16;
 /// Above this share of the frame, one full window write is cheaper.
 const FULL_FRACTION: f64 = 0.70;
+/// Maximum dirty rects for the panel-side RGB565 diff.
+const PANEL_MAX_RECTS: usize = 8;
+const PANEL_FULL_FRACTION: f64 = 0.80;
 
 fn merge_overlaps(rects: &mut Vec<Rect>) {
     'again: loop {
@@ -241,26 +280,31 @@ fn merge_overlaps(rects: &mut Vec<Rect>) {
 /// Overlaps merged, at most `MAX_RECTS` (closest pairs merged first: least
 /// added area), one full rect when they cover more than 70 % of `w`×`h`.
 pub fn merge_rects(rects: Vec<Rect>, w: u32, h: u32) -> Vec<Rect> {
-    merge_rects_max(rects, w, h, MAX_RECTS, FULL_FRACTION)
+    merge_rects_max(rects, w, h, MAX_RECTS, FULL_FRACTION, false)
 }
 
 /// `merge_rects` for a frame merged with one still waiting to be sent: as
 /// many rects as a video frame may have, so its fine bands survive.
 pub fn merge_pending(rects: Vec<Rect>, w: u32, h: u32) -> Vec<Rect> {
-    merge_rects_max(rects, w, h, VIDEO_MAX_RECTS, VIDEO_FULL_FRACTION)
+    merge_rects_max(rects, w, h, VIDEO_MAX_RECTS, VIDEO_FULL_FRACTION, true)
 }
 
-/// `merge_rects` with its limits given.
+/// `merge_rects` with its limits given. When `merge_cheap` is true, also merge
+/// pairs whose added pixels cost less than one extra SPI window (`WINDOW_COST_PX`).
 fn merge_rects_max(
     mut rects: Vec<Rect>,
     w: u32,
     h: u32,
     max_rects: usize,
     full_fraction: f64,
+    merge_cheap: bool,
 ) -> Vec<Rect> {
     rects.retain(|r| !r.is_empty());
     merge_overlaps(&mut rects);
-    while rects.len() > max_rects {
+    loop {
+        if rects.len() <= 1 {
+            break;
+        }
         let mut best = (0, 1, u64::MAX);
         for i in 0..rects.len() {
             for j in i + 1..rects.len() {
@@ -273,6 +317,9 @@ fn merge_rects_max(
                 }
             }
         }
+        if rects.len() <= max_rects && (!merge_cheap || best.2 > WINDOW_COST_PX) {
+            break;
+        }
         rects[best.0] = rects[best.0].union(rects[best.1]);
         rects.remove(best.1);
         merge_overlaps(&mut rects);
@@ -282,6 +329,42 @@ fn merge_rects_max(
         return vec![Rect { x: 0, y: 0, w, h }];
     }
     rects
+}
+
+/// Add a horizontal span `[x0, x1]` on row `y` into the active 2D rect bands,
+/// merging with any open band within `v_gap` rows and `h_gap` columns.
+fn add_span(bands: &mut Vec<Rect>, x0: u32, x1: u32, y: u32, v_gap: u32, h_gap: u32) {
+    let span = Rect {
+        x: x0,
+        y,
+        w: x1 - x0 + 1,
+        h: 1,
+    };
+    let mut target: Option<usize> = None;
+    let mut i = 0;
+    while i < bands.len() {
+        let b = bands[i];
+        let v_ok = y <= b.y + b.h - 1 + v_gap;
+        let h_ok = x0 <= b.x + b.w + h_gap && b.x <= x1 + 1 + h_gap;
+        if v_ok && h_ok {
+            match target {
+                None => {
+                    bands[i] = b.union(span);
+                    target = Some(i);
+                    i += 1;
+                }
+                Some(t) => {
+                    bands[t] = bands[t].union(b);
+                    bands.swap_remove(i);
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    if target.is_none() {
+        bands.push(span);
+    }
 }
 
 /// Video frames: changed rows within this many rows of each other share a
@@ -298,7 +381,8 @@ const VIDEO_TOLERANCE_STEPS: u8 = 1;
 
 /// The panel's 565 steps of an 8-bit channel value: red and blue keep 5
 /// bits, green 6 (counted in 5-bit steps by halving).
-fn steps_differ(a: &[u8], b: &[u8]) -> bool {
+#[inline(always)]
+fn steps_differ(a: [u8; 4], b: [u8; 4]) -> bool {
     let d = |x: u8, y: u8, shift: u32| (x >> shift).abs_diff(y >> shift);
     d(a[0], b[0], 3) > VIDEO_TOLERANCE_STEPS
         || d(a[1], b[1], 2) > 2 * VIDEO_TOLERANCE_STEPS
@@ -317,25 +401,31 @@ pub fn video_rects(shown: &Pixmap, next: &Pixmap) -> Vec<Rect> {
     for y in 0..h {
         let ra = &a[y * w * 4..(y + 1) * w * 4];
         let rb = &b[y * w * 4..(y + 1) * w * 4];
-        let differs = |x: usize| steps_differ(&ra[x * 4..x * 4 + 3], &rb[x * 4..x * 4 + 3]);
+        if ra == rb {
+            continue;
+        }
         // only what the round panel shows: outside it nothing is ever sent
         let (lo, hi) = round_span(w as u32, y as u32, y as u32 + 1);
         let (lo, hi) = (lo as usize, hi as usize);
-        let Some(x0) = (lo..hi).find(|&x| differs(x)) else {
-            continue;
-        };
-        let x1 = (x0..hi).rev().find(|&x| differs(x)).unwrap_or(x0);
-        let row = Rect {
-            x: x0 as u32,
-            y: y as u32,
-            w: (x1 - x0 + 1) as u32,
-            h: 1,
-        };
-        match bands.last_mut() {
-            Some(last) if (y as u32) <= last.y + last.h - 1 + VIDEO_GAP_ROWS => {
-                *last = last.union(row)
+        let pa = &ra.as_chunks::<4>().0[lo..hi];
+        let pb = &rb.as_chunks::<4>().0[lo..hi];
+        let mut span: Option<(u32, u32)> = None;
+        for (off, (&ca, &cb)) in pa.iter().zip(pb).enumerate() {
+            if ca == cb || !steps_differ(ca, cb) {
+                continue;
             }
-            _ => bands.push(row),
+            let x = (lo + off) as u32;
+            match span {
+                Some((s0, s1)) if x <= s1 + H_GAP_PX => span = Some((s0, x)),
+                Some((s0, s1)) => {
+                    add_span(&mut bands, s0, s1, y as u32, VIDEO_GAP_ROWS, H_GAP_PX);
+                    span = Some((x, x));
+                }
+                None => span = Some((x, x)),
+            }
+        }
+        if let Some((s0, s1)) = span {
+            add_span(&mut bands, s0, s1, y as u32, VIDEO_GAP_ROWS, H_GAP_PX);
         }
     }
     merge_rects_max(
@@ -344,6 +434,7 @@ pub fn video_rects(shown: &Pixmap, next: &Pixmap) -> Vec<Rect> {
         h as u32,
         VIDEO_MAX_RECTS,
         VIDEO_FULL_FRACTION,
+        true,
     )
 }
 
@@ -399,13 +490,14 @@ fn round_clip(size: u32, r: Rect) -> Option<Rect> {
 /// windows. Rects wholly outside the circle are dropped. The circle is
 /// symmetric, so this works the same in panel and source space.
 pub fn round_rects(rects: &[Rect], size: u32) -> Vec<Rect> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(rects.len());
+    let mut bands = Vec::with_capacity(8);
     for &r in rects {
         if r.is_empty() {
             continue;
         }
         let one = round_clip(size, r);
-        let mut bands = Vec::new();
+        bands.clear();
         let mut y = r.y;
         while y < r.y + r.h {
             let end = ((y / ROUND_BAND_ROWS + 1) * ROUND_BAND_ROWS).min(r.y + r.h);
@@ -418,7 +510,7 @@ pub fn round_rects(rects: &[Rect], size: u32) -> Vec<Rect> {
         let bands_cost = bands.iter().map(Rect::area).sum::<u64>()
             + bands.len().saturating_sub(1) as u64 * WINDOW_COST_PX;
         if bands.len() > 1 && bands_cost < one_cost {
-            out.extend(bands);
+            out.extend_from_slice(&bands);
         } else {
             out.extend(one);
         }
@@ -426,7 +518,7 @@ pub fn round_rects(rects: &[Rect], size: u32) -> Vec<Rect> {
     out
 }
 
-/// Changed regions between two frames, grouped into row bands.
+/// Changed regions between two frames, grouped into 2D bands.
 pub fn dirty_rects(prev: &Pixmap, next: &Pixmap) -> Vec<Rect> {
     let w = prev.width() as usize;
     let h = prev.height() as usize;
@@ -438,29 +530,111 @@ pub fn dirty_rects(prev: &Pixmap, next: &Pixmap) -> Vec<Rect> {
         if ra == rb {
             continue;
         }
-        let differs = |x: usize| ra[x * 4..x * 4 + 4] != rb[x * 4..x * 4 + 4];
-        let x0 = (0..w).find(|&x| differs(x)).unwrap() as u32;
-        let x1 = (0..w).rev().find(|&x| differs(x)).unwrap() as u32;
-        let row = Rect {
-            x: x0,
-            y: y as u32,
-            w: x1 - x0 + 1,
-            h: 1,
-        };
-        match bands.last_mut() {
-            Some(last) if (y as u32) <= last.y + last.h - 1 + BAND_GAP_ROWS => {
-                *last = last.union(row)
+        let pa = ra.as_chunks::<4>().0;
+        let pb = rb.as_chunks::<4>().0;
+        let mut span: Option<(u32, u32)> = None;
+        for (x, (&ca, &cb)) in pa.iter().zip(pb).enumerate() {
+            if ca == cb {
+                continue;
             }
-            _ => bands.push(row),
+            let x = x as u32;
+            match span {
+                Some((s0, s1)) if x <= s1 + H_GAP_PX => span = Some((s0, x)),
+                Some((s0, s1)) => {
+                    add_span(&mut bands, s0, s1, y as u32, BAND_GAP_ROWS, H_GAP_PX);
+                    span = Some((x, x));
+                }
+                None => span = Some((x, x)),
+            }
+        }
+        if let Some((s0, s1)) = span {
+            add_span(&mut bands, s0, s1, y as u32, BAND_GAP_ROWS, H_GAP_PX);
         }
     }
     merge_rects(bands, w as u32, h as u32)
+}
+
+/// Changed regions whose packed big-endian RGB565 output through `lut` actually
+/// differs, grouped into 2D bands with cost-aware merging so opposite sides of a
+/// ring don't drag untouched interior pixels over SPI.
+pub fn dirty_rects_565(prev: &Pixmap, next: &Pixmap, lut: &PackLut) -> Vec<Rect> {
+    let w = prev.width() as usize;
+    let h = prev.height() as usize;
+    let (a, b) = (prev.data(), next.data());
+    let mut bands: Vec<Rect> = Vec::new();
+    for y in 0..h {
+        let ra = &a[y * w * 4..(y + 1) * w * 4];
+        let rb = &b[y * w * 4..(y + 1) * w * 4];
+        if ra == rb {
+            continue;
+        }
+        let pa = ra.as_chunks::<4>().0;
+        let pb = rb.as_chunks::<4>().0;
+        let mut span: Option<(u32, u32)> = None;
+        for (x, (&ca, &cb)) in pa.iter().zip(pb).enumerate() {
+            if ca == cb || lut.pixel_be(ca) == lut.pixel_be(cb) {
+                continue;
+            }
+            let x = x as u32;
+            match span {
+                Some((s0, s1)) if x <= s1 + H_GAP_PX => span = Some((s0, x)),
+                Some((s0, s1)) => {
+                    add_span(&mut bands, s0, s1, y as u32, BAND_GAP_ROWS, H_GAP_PX);
+                    span = Some((x, x));
+                }
+                None => span = Some((x, x)),
+            }
+        }
+        if let Some((s0, s1)) = span {
+            add_span(&mut bands, s0, s1, y as u32, BAND_GAP_ROWS, H_GAP_PX);
+        }
+    }
+    merge_rects_max(
+        bands,
+        w as u32,
+        h as u32,
+        PANEL_MAX_RECTS,
+        PANEL_FULL_FRACTION,
+        true,
+    )
 }
 
 /// `out[v] = v × brightness`, truncated like `pack_rgb565`.
 pub fn brightness_lut(brightness: f32) -> [u8; 256] {
     let k = brightness.clamp(0.0, 1.0);
     std::array::from_fn(|v| (v as f32 * k) as u8)
+}
+
+/// Pre-shifted big-endian RGB565 lookup tables for a fixed brightness (1.5 KB).
+#[derive(Clone, Copy)]
+pub struct PackLut {
+    r: [u16; 256],
+    g: [u16; 256],
+    b: [u16; 256],
+}
+
+impl PackLut {
+    pub fn new(brightness: f32) -> Self {
+        Self::from_lut(&brightness_lut(brightness))
+    }
+
+    pub fn from_lut(lut: &[u8; 256]) -> Self {
+        let mut r = [0u16; 256];
+        let mut g = [0u16; 256];
+        let mut b = [0u16; 256];
+        for i in 0..256 {
+            let v = lut[i] as u16;
+            r[i] = ((v & 0xF8) << 8).to_be();
+            g[i] = ((v & 0xFC) << 3).to_be();
+            b[i] = (v >> 3).to_be();
+        }
+        Self { r, g, b }
+    }
+
+    #[inline(always)]
+    pub fn pixel_be(&self, px: [u8; 4]) -> u16 {
+        self.r[px[0] as usize] | self.g[px[1] as usize] | self.b[px[2] as usize]
+    }
 }
 
 /// Multiply every colour channel by `k` (0 = black, 1 = unchanged); alpha stays.
@@ -476,27 +650,66 @@ pub fn darken(px: &mut Pixmap, k: f32) {
     }
 }
 
+/// Pack panel-space `rects` as big-endian RGB565 into `out` (cleared first,
+/// reusing its capacity), reading the unrotated `src` through `orient`.
+pub fn pack_oriented_into(
+    src: &Pixmap,
+    orient: &Orient,
+    rects: &[Rect],
+    lut: &PackLut,
+    out: &mut Vec<u8>,
+) {
+    let n = orient.size as usize;
+    let pixels = src.data().as_chunks::<4>().0;
+    let total: usize = rects.iter().map(|r| r.area() as usize * 2).sum();
+    out.clear();
+    out.resize(total, 0);
+    let dst = out.as_chunks_mut::<2>().0;
+    let mut pos = 0usize;
+
+    if orient.is_identity() {
+        for r in rects {
+            let (rx, rw) = (r.x as usize, r.w as usize);
+            for y in r.y as usize..(r.y + r.h) as usize {
+                let row = &pixels[y * n + rx..y * n + rx + rw];
+                let out_row = &mut dst[pos..pos + rw];
+                for (o, &p) in out_row.iter_mut().zip(row) {
+                    *o = lut.pixel_be(p).to_ne_bytes();
+                }
+                pos += rw;
+            }
+        }
+        return;
+    }
+
+    let (step_x, step_y) = orient.strides();
+    for r in rects {
+        if r.is_empty() {
+            continue;
+        }
+        let rw = r.w as usize;
+        let (sx0, sy0) = orient.dst_to_src(r.x, r.y);
+        let mut row_idx = (sy0 as usize * n + sx0 as usize) as isize;
+        for _ in 0..r.h {
+            let mut idx = row_idx;
+            let out_row = &mut dst[pos..pos + rw];
+            for o in out_row {
+                let p = pixels[idx as usize];
+                *o = lut.pixel_be(p).to_ne_bytes();
+                idx += step_x;
+            }
+            pos += rw;
+            row_idx += step_y;
+        }
+    }
+}
+
 /// Big-endian RGB565 of panel-space `rects`, read from the unrotated `src`
 /// through `orient`; the bytes of each rect follow the previous one.
 pub fn pack_oriented(src: &Pixmap, orient: &Orient, rects: &[Rect], lut: &[u8; 256]) -> Vec<u8> {
-    let n = orient.size as usize;
-    let data = src.data();
-    let cap: usize = rects.iter().map(|r| r.area() as usize * 2).sum();
-    let mut out = Vec::with_capacity(cap);
-    for r in rects {
-        for y in r.y..r.y + r.h {
-            let row =
-                &orient.map[y as usize * n + r.x as usize..y as usize * n + (r.x + r.w) as usize];
-            for &m in row {
-                let i = m as usize * 4;
-                let red = lut[data[i] as usize] as u16;
-                let green = lut[data[i + 1] as usize] as u16;
-                let blue = lut[data[i + 2] as usize] as u16;
-                let v = ((red & 0xF8) << 8) | ((green & 0xFC) << 3) | (blue >> 3);
-                out.extend_from_slice(&v.to_be_bytes());
-            }
-        }
-    }
+    let pack = PackLut::from_lut(lut);
+    let mut out = Vec::new();
+    pack_oriented_into(src, orient, rects, &pack, &mut out);
     out
 }
 
@@ -723,11 +936,30 @@ mod tests {
             let o = Orient::new_sized(5, rot, flip);
             for dy in 0..5 {
                 for dx in 0..5 {
-                    let src = o.map[(dy * 5 + dx) as usize];
-                    assert_eq!(o.src_to_dst(src % 5, src / 5), (dx, dy), "{rot} {flip}");
+                    let (sx, sy) = o.dst_to_src(dx, dy);
+                    assert_eq!(o.src_to_dst(sx, sy), (dx, dy), "{rot} {flip}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn dirty_rects_565_splits_horizontal_gaps_and_skips_sub_565_noise() {
+        let a = new_pixmap();
+        let mut b = new_pixmap();
+        let lut = PackLut::new(1.0);
+        // Sub-RGB565 difference (red 0 vs 3, green 0 vs 1, blue 0 vs 5) -> identical 565
+        px(&mut b, 100, 100, (3, 1, 5));
+        assert!(dirty_rects_565(&a, &b, &lut).is_empty());
+        // Opposite sides of a tall band (like left & right ring arcs) split into 2 rects
+        // because merging would drag > WINDOW_COST_PX untouched interior pixels over SPI.
+        for y in 115..125 {
+            px(&mut b, 15, y, (255, 0, 0));
+            px(&mut b, 225, y, (0, 255, 0));
+        }
+        let rs = dirty_rects_565(&a, &b, &lut);
+        assert_eq!(rs.len(), 2, "{rs:?}");
+        assert_eq!(rs.iter().map(Rect::area).sum::<u64>(), 20);
     }
 
     #[test]

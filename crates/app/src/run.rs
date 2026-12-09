@@ -162,7 +162,7 @@ impl Monitor {
                 ScreenSlot::new(
                     i,
                     h.first_role(),
-                    h.orient.clone(),
+                    h.orient,
                     h.mailbox.clone(),
                     cfg.display.brightness,
                 )

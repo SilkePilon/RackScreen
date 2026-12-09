@@ -279,8 +279,9 @@ pub fn portwatch_scene(model: &Model, now: Secs, ui: &mut ScreenUi) -> Scene {
             0.0,
         );
     let h = hero_at(ui, &text, scale, CX - unit_w / 2.0, HERO_BASE, TEXT, now);
-    scene.items.extend(h.drawables.iter().cloned());
-    scene.push(unit_superscript(&h, "%"));
+    let unit_drawable = unit_superscript(&h, "%");
+    scene.items.extend(h.drawables);
+    scene.push(unit_drawable);
     scene.items.extend(pill(s, ui, now));
     scene.items.extend(tiles(s));
     scene

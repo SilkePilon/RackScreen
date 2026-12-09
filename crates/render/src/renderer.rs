@@ -1,5 +1,7 @@
 //! Turns a `Scene` into pixels.
 
+use std::sync::{Arc, Mutex, OnceLock};
+
 use anyhow::Result;
 use rackscreen_core::event::CoverRef;
 use rackscreen_core::gif::GifFrames;
@@ -10,8 +12,8 @@ use tiny_skia::{FillRule, FilterQuality, Paint, Pattern, Pixmap, SpreadMode, Tra
 
 use crate::icons::IconCache;
 use crate::prims::{
-    arc_points, ellipse_path, fill, polygon_path, polyline_path, rounded_rect, skia_color, stroke,
-    stroke_dashed,
+    arc_path, ellipse_path, fill, polygon_path, polyline_path, rounded_rect, skia_color, stroke,
+    stroke_arc, stroke_dashed,
 };
 use crate::text::TextRenderer;
 
@@ -88,13 +90,22 @@ impl Renderer {
     }
 }
 
+type CoverCache = Vec<(CoverRef, Arc<Pixmap>)>;
+
+/// Global premultiplied cover pixmap cache shared across all render workers so
+/// album art is never duplicated or premultiplied 4× in RAM.
+fn shared_covers() -> &'static Mutex<CoverCache> {
+    static COVERS: OnceLock<Mutex<CoverCache>> = OnceLock::new();
+    COVERS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
 /// The caches a single drawable needs; separate from `Renderer` so the base
 /// cache can be borrowed alongside them.
 struct Painter {
     icons: IconCache,
     text: TextRenderer,
-    /// Premultiplied pixmaps of the last few covers, newest last.
-    covers: Vec<(CoverRef, Pixmap)>,
+    /// Premultiplied pixmaps of the last few covers, newest last (shared via `Arc`).
+    covers: Vec<(CoverRef, Arc<Pixmap>)>,
     /// Globes rasterised so far (the costly drawable; tests count them).
     globes: u32,
 }
@@ -103,34 +114,62 @@ struct Painter {
 const COVER_CACHE: usize = 4;
 
 impl Painter {
-    /// The cover's premultiplied pixmap, built once per key.
+    /// The cover's premultiplied pixmap, built once per key and shared across workers.
     fn cover(&mut self, cover: &CoverRef) -> Option<&Pixmap> {
         if let Some(i) = self.covers.iter().position(|(c, _)| c == cover) {
             let hit = self.covers.remove(i);
             self.covers.push(hit);
         } else {
-            let c = &cover.0;
-            let mut pm = Pixmap::new(c.size, c.size)?;
-            if c.rgba.len() != pm.data().len() {
-                return None;
-            }
-            for (dst, src) in pm
-                .data_mut()
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(c.rgba.as_chunks::<4>().0)
-            {
-                let a = src[3] as u32;
-                let pre = |v: u8| ((v as u32 * a + 127) / 255) as u8;
-                dst.copy_from_slice(&[pre(src[0]), pre(src[1]), pre(src[2]), src[3]]);
-            }
+            let shared = shared_covers();
+            let existing = {
+                let mut g = shared.lock().unwrap();
+                if let Some(i) = g.iter().position(|(c, _)| c == cover) {
+                    let hit = g.remove(i);
+                    let pm = hit.1.clone();
+                    g.push(hit);
+                    Some(pm)
+                } else {
+                    None
+                }
+            };
+            let pm = match existing {
+                Some(pm) => pm,
+                None => {
+                    let c = &cover.0;
+                    let mut pm = Pixmap::new(c.size, c.size)?;
+                    if c.rgba.len() != pm.data().len() {
+                        return None;
+                    }
+                    for (dst, src) in pm
+                        .data_mut()
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(c.rgba.as_chunks::<4>().0)
+                    {
+                        let a = src[3] as u32;
+                        let pre = |v: u8| ((v as u32 * a + 127) / 255) as u8;
+                        dst.copy_from_slice(&[pre(src[0]), pre(src[1]), pre(src[2]), src[3]]);
+                    }
+                    let pm = Arc::new(pm);
+                    let mut g = shared.lock().unwrap();
+                    if let Some(i) = g.iter().position(|(c, _)| c == cover) {
+                        g[i].1.clone()
+                    } else {
+                        if g.len() >= COVER_CACHE {
+                            g.remove(0);
+                        }
+                        g.push((cover.clone(), pm.clone()));
+                        pm
+                    }
+                }
+            };
             if self.covers.len() >= COVER_CACHE {
                 self.covers.remove(0);
             }
             self.covers.push((cover.clone(), pm));
         }
-        self.covers.last().map(|(_, p)| p)
+        self.covers.last().map(|(_, p)| p.as_ref())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -209,8 +248,8 @@ impl Painter {
                 color,
                 alpha,
             } => {
-                if let Some(p) = polyline_path(&arc_points(*cx, *cy, *r, *start_deg, *sweep_deg)) {
-                    stroke(px, &p, *width, *color, *alpha);
+                if let Some(p) = arc_path(*cx, *cy, *r, *start_deg, *sweep_deg) {
+                    stroke_arc(px, &p, *width, *color, *alpha);
                 }
             }
             Drawable::RoundRect {
@@ -328,19 +367,35 @@ fn blit_world(px: &mut Pixmap, world: &WorldFrame, x0: u32) {
     let stride = w as usize * 4;
     // The panel pixels the world covers; a slice past the world's right
     // edge is cut off there.
+    let world_cols = world.width.saturating_sub(x0).min(w.div_ceil(SCALE)) as usize;
     let cols = (world.width.saturating_sub(x0) * SCALE).min(w) as usize;
-    let mut row = vec![0u8; cols * 4];
+    if cols == 0 {
+        return;
+    }
+    // Stack buffer for up to a 240-px panel row (no heap allocation per frame).
+    let mut stack_row = [[0u8; 4]; 240];
+    let mut heap_row;
+    let row_px: &mut [[u8; 4]] = if cols <= stack_row.len() {
+        &mut stack_row[..cols]
+    } else {
+        heap_row = vec![[0u8; 4]; cols];
+        &mut heap_row
+    };
+    let scale = SCALE as usize;
     for wy in 0..h.div_ceil(SCALE).min(WORLD_H) {
-        // Scale one world row once...
-        let src = &world.rgba[(wy * world.width) as usize * 4..];
-        for (pxx, out) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let s = (x0 as usize + pxx / SCALE as usize) * 4;
-            out.copy_from_slice(&src[s..s + 4]);
+        // Scale one world row once by splatting each world pixel SCALE times...
+        let src_row = &world.rgba[(wy * world.width + x0) as usize * 4..];
+        let src_px = src_row.as_chunks::<4>().0;
+        for (wx, &p) in src_px.iter().enumerate().take(world_cols) {
+            let base = wx * scale;
+            let end = (base + scale).min(cols);
+            row_px[base..end].fill(p);
         }
+        let row_bytes: &[u8] = row_px.as_flattened();
         // ...then copy it into its SCALE scanlines.
         for py in wy * SCALE..((wy + 1) * SCALE).min(h) {
             let dst = py as usize * stride;
-            data[dst..dst + row.len()].copy_from_slice(&row);
+            data[dst..dst + row_bytes.len()].copy_from_slice(row_bytes);
         }
     }
 }

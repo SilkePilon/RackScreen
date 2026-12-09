@@ -56,6 +56,9 @@ const LIGHTS_HI: f32 = 0.60 * 255.0;
 const LIMB: f32 = 0.88;
 
 const CLASS_MASK: u8 = 0x07;
+/// No city light exceeds `LIGHTS_LO` anywhere in this texel's 3×3 neighbourhood
+/// in the lights map, so night-side pixels can skip `bilinear_lights` entirely.
+const DARK: u8 = 0x20;
 /// The texel and its neighbourhood are one class: a pixel that looks
 /// straight down on it (`NEAR`: normal z from `NEAR_Z` up) or at a slant
 /// (`FAR`: from `FAR_Z` up) needs one sample only.
@@ -64,10 +67,48 @@ const FAR: u8 = 0x80;
 const NEAR_Z: f32 = 0.5;
 const FAR_Z: f32 = 0.2;
 
-/// The class map with its one-class flags, decoded on first use.
+/// The class map with its one-class and dark-sky flags, decoded on first use.
 fn classes() -> &'static [u8] {
     static MAP: OnceLock<Box<[u8]>> = OnceLock::new();
-    MAP.get_or_init(|| flag_uniform(decode_rle(CLASSES_RLE), MAP_W, MAP_H, 95.0))
+    MAP.get_or_init(|| {
+        let mut cls = flag_uniform(decode_rle(CLASSES_RLE), MAP_W, MAP_H, 95.0);
+        flag_dark(&mut cls);
+        cls
+    })
+}
+
+/// Set `DARK` on every class-map texel whose 3×3 neighbourhood in `LIGHTS`
+/// never exceeds `LIGHTS_LO`: bilinear sampling around it can never cross
+/// `LIGHTS_LO`, so night-side shading skips `bilinear_lights`.
+fn flag_dark(cls: &mut [u8]) {
+    let thr = LIGHTS_LO as u8;
+    for ly in 0..LIGHTS_H {
+        let y0 = ly.saturating_sub(1);
+        let y1 = (ly + 1).min(LIGHTS_H - 1);
+        for lx in 0..LIGHTS_W {
+            let x_prev = if lx == 0 { LIGHTS_W - 1 } else { lx - 1 };
+            let x_next = if lx + 1 == LIGHTS_W { 0 } else { lx + 1 };
+            let mut dark = true;
+            'check: for yy in y0..=y1 {
+                let row = yy * LIGHTS_W;
+                if LIGHTS[row + x_prev] > thr
+                    || LIGHTS[row + lx] > thr
+                    || LIGHTS[row + x_next] > thr
+                {
+                    dark = false;
+                    break 'check;
+                }
+            }
+            if dark {
+                let my0 = ly * 2;
+                let mx0 = lx * 2;
+                cls[my0 * MAP_W + mx0] |= DARK;
+                cls[my0 * MAP_W + mx0 + 1] |= DARK;
+                cls[(my0 + 1) * MAP_W + mx0] |= DARK;
+                cls[(my0 + 1) * MAP_W + mx0 + 1] |= DARK;
+            }
+        }
+    }
 }
 
 /// `(run, class)` byte pairs, row-major, into one byte per texel.
@@ -222,13 +263,19 @@ fn fast_asin(z: f32) -> f32 {
     (PI / 2.0 - (1.0 - a).sqrt() * p).copysign(z)
 }
 
-/// A view of the globe: the camera's axes and the sun, Earth-fixed.
+/// A view of the globe: the camera's axes and the sun, Earth-fixed plus in
+/// camera-local coordinates `(dot(east, sun), dot(north, sun), dot(front, sun))`.
 struct View {
     east: [f32; 3],
     north: [f32; 3],
     front: [f32; 3],
-    sun: [f32; 3],
+    sun_local: [f32; 3],
 }
+
+const U_SCALE: f32 = 0.5 * MAP_W as f32 / PI;
+const U_BIAS: f32 = 0.5 * MAP_W as f32;
+const V_SCALE: f32 = -(MAP_H as f32) / PI;
+const V_BIAS: f32 = 0.5 * MAP_H as f32;
 
 impl View {
     fn new(cam_lat: f32, cam_lon: f32, sun_lat: f32, sun_lon: f32) -> View {
@@ -236,36 +283,41 @@ impl View {
         let (sl, cl) = cam_lon.to_radians().sin_cos();
         let (ss, cs) = sun_lat.to_radians().sin_cos();
         let (sm, cm) = sun_lon.to_radians().sin_cos();
+        let east = [-sl, cl, 0.0];
+        let north = [-sp * cl, -sp * sl, cp];
+        let front = [cp * cl, cp * sl, sp];
+        let sun = [cs * cm, cs * sm, ss];
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         View {
-            east: [-sl, cl, 0.0],
-            north: [-sp * cl, -sp * sl, cp],
-            front: [cp * cl, cp * sl, sp],
-            sun: [cs * cm, cs * sm, ss],
+            east,
+            north,
+            front,
+            sun_local: [dot(east, sun), dot(north, sun), dot(front, sun)],
         }
     }
 
     /// The ground normal under the disc point `(x, y, z)` (y up).
-    #[inline]
+    #[inline(always)]
     fn world(&self, x: f32, y: f32, z: f32) -> [f32; 3] {
         [
             x * self.east[0] + y * self.north[0] + z * self.front[0],
             x * self.east[1] + y * self.north[1] + z * self.front[1],
-            x * self.east[2] + y * self.north[2] + z * self.front[2],
+            y * self.north[2] + z * self.front[2],
         ]
     }
 
-    /// Map coordinates in texels of a `w` × `h` map.
-    #[inline]
-    fn uv(n: [f32; 3], w: f32, h: f32) -> (f32, f32) {
+    /// Map coordinates in texels of the class map.
+    #[inline(always)]
+    fn uv_map(n: [f32; 3]) -> (f32, f32) {
         let lon = fast_atan2(n[1], n[0]);
         let lat = fast_asin(n[2]);
-        ((lon / PI + 1.0) * 0.5 * w, (0.5 - lat / PI) * h)
+        (lon * U_SCALE + U_BIAS, lat * V_SCALE + V_BIAS)
     }
 
-    /// Day, twilight or night on `base`, the city lights, the limb. Most
-    /// of the globe is plain day or plain night: those skip the blends.
-    #[inline]
-    fn shade(&self, base: [f32; 3], uv: (f32, f32), k: f32, z: f32) -> [f32; 3] {
+    /// Day, twilight or night on `base`, the city lights (skipped when `dark`),
+    /// and the limb. Most of the globe is plain day or plain dark night.
+    #[inline(always)]
+    fn shade_opt(&self, base: [f32; 3], uv: (f32, f32), k: f32, z: f32, dark: bool) -> [f32; 3] {
         let e = limb(z);
         if k >= BAND + BLEND {
             return [base[0] * e, base[1] * e, base[2] * e];
@@ -283,10 +335,17 @@ impl View {
             let blue = 1.0 + BLUE_BOOST * (1.0 - band) / (1.0 - NIGHT);
             [base[0] * band, base[1] * band, base[2] * band * blue]
         };
-        if k < LIGHTS_FROM {
+        if !dark && k < LIGHTS_FROM {
             lights(&mut c, uv, k);
         }
         [c[0] * e, c[1] * e, c[2] * e]
+    }
+
+    /// Day, twilight or night on `base`, the city lights, the limb.
+    #[cfg(test)]
+    #[inline(always)]
+    fn shade(&self, base: [f32; 3], uv: (f32, f32), k: f32, z: f32) -> [f32; 3] {
+        self.shade_opt(base, uv, k, z, false)
     }
 }
 
@@ -342,19 +401,32 @@ fn corners(u: f32, v: f32, w: usize, h: usize) -> ([usize; 4], [f32; 4]) {
 #[inline]
 fn bilinear_lights(u: f32, v: f32) -> f32 {
     let (i, k) = corners(u, v, LIGHTS_W, LIGHTS_H);
-    LIGHTS[i[0]] as f32 * k[0]
-        + LIGHTS[i[1]] as f32 * k[1]
-        + LIGHTS[i[2]] as f32 * k[2]
-        + LIGHTS[i[3]] as f32 * k[3]
+    let (l0, l1, l2, l3) = (LIGHTS[i[0]], LIGHTS[i[1]], LIGHTS[i[2]], LIGHTS[i[3]]);
+    let thr = LIGHTS_LO as u8;
+    if l0 <= thr && l1 <= thr && l2 <= thr && l3 <= thr {
+        return 0.0;
+    }
+    l0 as f32 * k[0] + l1 as f32 * k[1] + l2 as f32 * k[2] + l3 as f32 * k[3]
 }
 
-/// The palette colours of the four texels around `(u, v)`, blended.
+/// The palette colours of the four texels around `(u, v)`, blended, plus
+/// whether all four texels are marked `DARK` (skipping `bilinear_lights`).
 #[inline]
-fn bilinear_colour(map: &[u8], u: f32, v: f32) -> [f32; 3] {
+fn bilinear_colour(map: &[u8], u: f32, v: f32) -> ([f32; 3], bool) {
     let (i, k) = corners(u, v, MAP_W, MAP_H);
-    let c = i.map(|i| (map[i] & CLASS_MASK) as usize);
+    let t0 = map[i[0]];
+    let t1 = map[i[1]];
+    let t2 = map[i[2]];
+    let t3 = map[i[3]];
+    let dark = (t0 & t1 & t2 & t3 & DARK) != 0;
+    let c = [
+        (t0 & CLASS_MASK) as usize,
+        (t1 & CLASS_MASK) as usize,
+        (t2 & CLASS_MASK) as usize,
+        (t3 & CLASS_MASK) as usize,
+    ];
     if c[0] == c[1] && c[0] == c[2] && c[0] == c[3] {
-        return PALETTE[c[0]];
+        return (PALETTE[c[0]], dark);
     }
     let mut out = [0.0; 3];
     for (c, k) in c.iter().zip(k) {
@@ -363,7 +435,7 @@ fn bilinear_colour(map: &[u8], u: f32, v: f32) -> [f32; 3] {
         out[1] += p[1] * k;
         out[2] += p[2] * k;
     }
-    out
+    (out, dark)
 }
 
 /// Sub-sample offsets in pixels: a regular 2 × 2 grid.
@@ -382,9 +454,15 @@ pub fn draw_globe(px: &mut Pixmap, cam_lat: f32, cam_lon: f32, sun_lat: f32, sun
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
     let inv_r = 1.0 / r;
     let outer = r + 0.5;
+    let inner_r2 = (r - 0.5).max(0.0).powi(2);
     let data = px.data_mut();
     let y0 = (cy - outer).floor().max(0.0) as usize;
     let y1 = ((cy + outer).ceil() as usize).min(h);
+    let (e0, e1) = (view.east[0], view.east[1]);
+    let (f0, f1, f2) = (view.front[0], view.front[1], view.front[2]);
+    let (se, sn, sf) = (view.sun_local[0], view.sun_local[1], view.sun_local[2]);
+    let half_w = w / 2;
+    let even_w = w % 2 == 0;
     for y in y0..y1 {
         let dy = y as f32 + 0.5 - cy;
         let half = (outer * outer - dy * dy).max(0.0).sqrt();
@@ -392,25 +470,44 @@ pub fn draw_globe(px: &mut Pixmap, cam_lat: f32, cam_lon: f32, sun_lat: f32, sun
         let x1 = ((cx + half).ceil() as usize).min(w);
         let iy = dy.abs() as usize;
         let py = -dy * inv_r;
+        let py2 = py * py;
+        let row_n0 = py * view.north[0];
+        let row_n1 = py * view.north[1];
+        let row_n2 = py * view.north[2];
+        let row_sun_n = py * sn;
+        let z_row = table.map(|t| &t.z[iy * t.n..(iy + 1) * t.n]);
         let row = &mut data[(y * w + x0) * 4..(y * w + x1) * 4];
         for (i, out) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let dx = (x0 + i) as f32 + 0.5 - cx;
+            let xx = x0 + i;
+            let dx = xx as f32 + 0.5 - cx;
             let px_ = dx * inv_r;
-            let q = px_ * px_ + py * py;
+            let q = px_ * px_ + py2;
             // one sample where the pixel sees a single land class
             if q <= 1.0 - FAR_Z * FAR_Z {
-                let z = match table {
-                    Some(t) => t.z[iy * t.n + dx.abs() as usize],
+                let z = match z_row {
+                    Some(zr) if even_w => {
+                        let ix = if xx >= half_w {
+                            xx - half_w
+                        } else {
+                            half_w - 1 - xx
+                        };
+                        zr[ix]
+                    }
+                    Some(zr) => zr[dx.abs() as usize],
                     None => (1.0 - q).sqrt(),
                 };
-                let n = view.world(px_, py, z);
-                let (u, v) = View::uv(n, MAP_W as f32, MAP_H as f32);
+                let n = [
+                    px_ * e0 + row_n0 + z * f0,
+                    px_ * e1 + row_n1 + z * f1,
+                    row_n2 + z * f2,
+                ];
+                let (u, v) = View::uv_map(n);
                 let texel = map[(v as usize).min(MAP_H - 1) * MAP_W + (u as usize).min(MAP_W - 1)];
                 let need = if z >= NEAR_Z { NEAR | FAR } else { FAR };
                 if texel & need != 0 {
                     let class = (texel & CLASS_MASK) as usize;
-                    let k = n[0] * view.sun[0] + n[1] * view.sun[1] + n[2] * view.sun[2];
-                    let c = view.shade(PALETTE[class], (u, v), k, z);
+                    let k = px_ * se + row_sun_n + z * sf;
+                    let c = view.shade_opt(PALETTE[class], (u, v), k, z, texel & DARK != 0);
                     *out = [
                         (c[0] + 0.5) as u8,
                         (c[1] + 0.5) as u8,
@@ -434,29 +531,40 @@ pub fn draw_globe(px: &mut Pixmap, cam_lat: f32, cam_lon: f32, sun_lat: f32, sun
                 }
                 let z = (1.0 - q).sqrt();
                 let n = view.world(sx, sy, z);
-                let (u, v) = View::uv(n, MAP_W as f32, MAP_H as f32);
-                let k = n[0] * view.sun[0] + n[1] * view.sun[1] + n[2] * view.sun[2];
-                let s = view.shade(bilinear_colour(map, u, v), (u, v), k, z);
+                let (u, v) = View::uv_map(n);
+                let k = sx * se + sy * sn + z * sf;
+                let (base, dark) = bilinear_colour(map, u, v);
+                let s = view.shade_opt(base, (u, v), k, z, dark);
                 c[0] += s[0];
                 c[1] += s[1];
                 c[2] += s[2];
             }
             let c = [c[0] * 0.25, c[1] * 0.25, c[2] * 0.25];
-            // coverage of the pixel by the disc
-            let a = (outer - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
-            if a >= 1.0 {
+            let d2 = dx * dx + dy * dy;
+            if d2 <= inner_r2 {
                 *out = [
                     (c[0] + 0.5) as u8,
                     (c[1] + 0.5) as u8,
                     (c[2] + 0.5) as u8,
                     255,
                 ];
-            } else if a > 0.0 {
-                // premultiplied source over
-                for ch in 0..3 {
-                    out[ch] = (c[ch] * a + out[ch] as f32 * (1.0 - a) + 0.5) as u8;
+            } else {
+                // coverage of the pixel by the disc
+                let a = (outer - d2.sqrt()).clamp(0.0, 1.0);
+                if a >= 1.0 {
+                    *out = [
+                        (c[0] + 0.5) as u8,
+                        (c[1] + 0.5) as u8,
+                        (c[2] + 0.5) as u8,
+                        255,
+                    ];
+                } else if a > 0.0 {
+                    // premultiplied source over
+                    for ch in 0..3 {
+                        out[ch] = (c[ch] * a + out[ch] as f32 * (1.0 - a) + 0.5) as u8;
+                    }
+                    out[3] = (255.0 * a + out[3] as f32 * (1.0 - a) + 0.5) as u8;
                 }
-                out[3] = (255.0 * a + out[3] as f32 * (1.0 - a) + 0.5) as u8;
             }
         }
     }
@@ -716,8 +824,10 @@ mod tests {
                         (lon / PI + 1.0) * 0.5 * MAP_W as f32,
                         (0.5 - lat / PI) * MAP_H as f32,
                     );
-                    let k = n[0] * view.sun[0] + n[1] * view.sun[1] + n[2] * view.sun[2];
-                    let s = view.shade(bilinear_colour(map, u, v), (u, v), k, z);
+                    let k =
+                        sx * view.sun_local[0] + sy * view.sun_local[1] + z * view.sun_local[2];
+                    let (base, _) = bilinear_colour(map, u, v);
+                    let s = view.shade(base, (u, v), k, z);
                     for ch in 0..3 {
                         c[ch] += s[ch] / 4.0;
                     }

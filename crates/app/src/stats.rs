@@ -8,11 +8,15 @@ use rackscreen_display::PushStats;
 #[derive(Clone, Debug, Default)]
 pub struct Window {
     samples: Vec<f32>,
+    sum: f64,
+    cached_p95: Option<f32>,
 }
 
 impl Window {
     pub fn push(&mut self, ms: f32) {
         self.samples.push(ms);
+        self.sum += ms as f64;
+        self.cached_p95 = None;
     }
     pub fn len(&self) -> usize {
         self.samples.len()
@@ -24,20 +28,43 @@ impl Window {
         if self.samples.is_empty() {
             return 0.0;
         }
-        self.samples.iter().sum::<f32>() / self.samples.len() as f32
+        (self.sum / self.samples.len() as f64) as f32
     }
-    /// Nearest-rank 95th percentile.
+    /// Nearest-rank 95th percentile in O(N) expected time using quickselect.
     pub fn p95(&self) -> f32 {
+        if let Some(v) = self.cached_p95 {
+            return v;
+        }
         if self.samples.is_empty() {
             return 0.0;
         }
-        let mut v = self.samples.clone();
-        v.sort_by(|a, b| a.total_cmp(b));
+        let mut scratch = self.samples.clone();
+        Self::select_p95(&mut scratch)
+    }
+    /// Cached nearest-rank 95th percentile reusing `scratch` (zero heap
+    /// allocation in steady state, O(1) when no new samples were pushed).
+    pub fn p95_cached(&mut self, scratch: &mut Vec<f32>) -> f32 {
+        if let Some(v) = self.cached_p95 {
+            return v;
+        }
+        if self.samples.is_empty() {
+            return 0.0;
+        }
+        scratch.clear();
+        scratch.extend_from_slice(&self.samples);
+        let v = Self::select_p95(scratch);
+        self.cached_p95 = Some(v);
+        v
+    }
+    fn select_p95(v: &mut [f32]) -> f32 {
         let rank = ((0.95 * v.len() as f32).ceil() as usize).clamp(1, v.len());
-        v[rank - 1]
+        let (_, nth, _) = v.select_nth_unstable_by(rank - 1, |a, b| a.total_cmp(b));
+        *nth
     }
     pub fn clear(&mut self) {
         self.samples.clear();
+        self.sum = 0.0;
+        self.cached_p95 = None;
     }
 }
 
@@ -47,6 +74,15 @@ pub struct ScreenStats {
     pub render: Window,
     pub flush: Window,
     pub skipped: u32,
+}
+
+impl ScreenStats {
+    pub fn clear(&mut self) {
+        self.build.clear();
+        self.render.clear();
+        self.flush.clear();
+        self.skipped = 0;
+    }
 }
 
 pub struct FrameStats {
@@ -103,7 +139,7 @@ impl FrameStats {
     }
     pub fn reset(&mut self, now: Secs) {
         for s in &mut self.screens {
-            *s = ScreenStats::default();
+            s.clear();
         }
         self.since = now;
     }

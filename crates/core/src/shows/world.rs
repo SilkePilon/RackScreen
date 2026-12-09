@@ -114,13 +114,16 @@ impl World<'_> {
         let (y, h) = if h < 0 { (y + h, -h) } else { (y, h) };
         let (x1, y1) = ((x + w).min(self.w()), (y + h).min(self.h()));
         let (x, y) = (x.max(0), y.max(0));
+        if x >= x1 || y >= y1 {
+            return;
+        }
         let px = [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255];
-        for yy in y..y1 {
-            let row = (yy as usize) * self.frame.width as usize;
-            for xx in x..x1 {
-                let i = (row + xx as usize) * 4;
-                self.frame.rgba[i..i + 4].copy_from_slice(&px);
-            }
+        let stride = self.frame.width as usize;
+        let pixels = self.frame.rgba.as_chunks_mut::<4>().0;
+        let (x0, x1) = (x as usize, x1 as usize);
+        for yy in y as usize..y1 as usize {
+            let row = yy * stride;
+            pixels[row + x0..row + x1].fill(px);
         }
     }
 
@@ -132,15 +135,35 @@ impl World<'_> {
     /// A string sprite: each char is a palette key; `.` and space are clear.
     pub fn spr(&mut self, rows: &[&str], pal: &[(char, u32)], x: f64, y: f64, flip: bool) {
         let (x, y) = (js_round(x), js_round(y));
+        let (fw, fh) = (self.w(), self.h());
+        let stride = self.frame.width as usize;
+        let pixels = self.frame.rgba.as_chunks_mut::<4>().0;
         for (r, row) in rows.iter().enumerate() {
-            let chars: Vec<char> = row.chars().collect();
-            for c in 0..chars.len() {
-                let ch = chars[if flip { chars.len() - 1 - c } else { c }];
+            let yy = y + r as i32;
+            if yy < 0 || yy >= fh {
+                continue;
+            }
+            let row_off = yy as usize * stride;
+            let mut put = |c: usize, ch: char| {
                 if ch == '.' || ch == ' ' {
-                    continue;
+                    return;
+                }
+                let xx = x + c as i32;
+                if xx < 0 || xx >= fw {
+                    return;
                 }
                 if let Some(&(_, col)) = pal.iter().find(|(k, _)| *k == ch) {
-                    self.fill(col, x + c as i32, y + r as i32, 1, 1);
+                    pixels[row_off + xx as usize] =
+                        [(col >> 16) as u8, (col >> 8) as u8, col as u8, 255];
+                }
+            };
+            if flip {
+                for (c, ch) in row.chars().rev().enumerate() {
+                    put(c, ch);
+                }
+            } else {
+                for (c, ch) in row.chars().enumerate() {
+                    put(c, ch);
                 }
             }
         }

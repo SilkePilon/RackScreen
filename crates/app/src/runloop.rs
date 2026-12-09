@@ -392,8 +392,13 @@ fn apply_play(req: Request, model: &mut Model, phase: NightPhase) {
     }
 }
 
+/// How often the local wall clock (`chrono::Local::now()`) is re-read;
+/// avoiding 60 `localtime_r` calls/sec while keeping 1-second accuracy.
+const CLOCK_POLL: Duration = Duration::from_millis(500);
+
 impl RenderLoop {
     pub fn run(mut self) -> Result<()> {
+        rackscreen_sources::mem::set_timer_slack_ns(1_000);
         let _guard = ShutdownGuard::new(
             self.screens.iter().map(|s| s.mailbox.clone()).collect(),
             self.stop.clone(),
@@ -407,7 +412,7 @@ impl RenderLoop {
             .map(|s| {
                 ScreenWorker::spawn(
                     s.index,
-                    s.orient.clone(),
+                    s.orient,
                     s.mailbox.clone(),
                     s.brightness,
                     tap.clone(),
@@ -467,11 +472,19 @@ impl RenderLoop {
         let mut heard: HashSet<LinkTarget> = HashSet::new();
         let mut pattern: Option<(PatternKind, Instant)> = None;
         let mut power_seen = 0u64;
+        let mut cached_clock = clock();
+        let mut next_clock = Instant::now() + CLOCK_POLL;
+        let mut p95_scratch: Vec<f32> = Vec::new();
 
         while !self.stop.load(Ordering::Relaxed) {
-            let now = start.elapsed().as_secs_f64();
+            let tick_now = Instant::now();
+            let now = tick_now.duration_since(start).as_secs_f64();
             // the clock first: events bucketed by local day and hour read it
-            let (minutes, unix, offset) = clock();
+            if tick_now >= next_clock {
+                cached_clock = clock();
+                next_clock = tick_now + CLOCK_POLL;
+            }
+            let (minutes, unix, offset) = cached_clock;
             model.set_unix_now(unix);
             model.set_utc_offset_secs(offset);
             while let Ok(ev) = self.rx.try_recv() {
@@ -530,7 +543,7 @@ impl RenderLoop {
                 }
             }
             if let Some((_, until)) = pattern {
-                if Instant::now() >= until {
+                if tick_now >= until {
                     pattern = None;
                     tracing::info!("test pattern off");
                 }
@@ -565,16 +578,16 @@ impl RenderLoop {
             if phase != prev {
                 tracing::info!("night mode: {prev:?} -> {phase:?}");
             }
-            if self.spotify_token.is_some() && Instant::now() >= next_login_poll {
-                next_login_poll = Instant::now() + LOGIN_POLL;
+            if self.spotify_token.is_some() && tick_now >= next_login_poll {
+                next_login_poll = tick_now + LOGIN_POLL;
                 model.set_music_configured(music_ready(
                     self.music_configured,
                     self.spotify_token.as_deref(),
                 ));
             }
             if let Some(path) = &self.play_path {
-                if Instant::now() >= next_play_poll {
-                    next_play_poll = Instant::now() + PLAY_POLL;
+                if tick_now >= next_play_poll {
+                    next_play_poll = tick_now + PLAY_POLL;
                     poll_play(path, &mut model, phase);
                 }
             }
@@ -588,8 +601,8 @@ impl RenderLoop {
                 demand.send_if_modified(|on| std::mem::replace(on, want) != want);
             }
             if let Some(hub) = &self.hub {
-                if Instant::now() >= next_status {
-                    let t = Instant::now();
+                if tick_now >= next_status {
+                    let t = tick_now;
                     let secs = t.duration_since(last_status).as_secs_f32().max(1e-3);
                     last_status = t;
                     next_status = t + STATUS_EVERY;
@@ -599,7 +612,7 @@ impl RenderLoop {
                         web_stats[i] = ScreenStat {
                             index: i,
                             render_ms: st.render.avg(),
-                            render_p95_ms: st.render.p95(),
+                            render_p95_ms: st.render.p95_cached(&mut p95_scratch),
                             push_ms: if p.frames > 0 {
                                 (p.total_ms / p.frames as f64) as f32
                             } else {
@@ -626,8 +639,9 @@ impl RenderLoop {
                 for w in &workers {
                     w.wait()?;
                 }
-                deadline = advance(deadline, tick, Instant::now());
-                if let Some(d) = deadline.checked_duration_since(Instant::now()) {
+                let end_now = Instant::now();
+                deadline = advance(deadline, tick, end_now);
+                if let Some(d) = deadline.checked_duration_since(end_now) {
                     std::thread::sleep(d);
                 }
                 continue;
@@ -716,8 +730,9 @@ impl RenderLoop {
                 stats.reset(now);
             }
 
-            deadline = advance(deadline, tick, Instant::now());
-            if let Some(d) = deadline.checked_duration_since(Instant::now()) {
+            let end_now = Instant::now();
+            deadline = advance(deadline, tick, end_now);
+            if let Some(d) = deadline.checked_duration_since(end_now) {
                 std::thread::sleep(d);
             }
         }

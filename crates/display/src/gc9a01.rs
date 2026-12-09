@@ -153,8 +153,13 @@ pub fn bus_chunk(bus: u8, chunk: usize) -> usize {
 pub struct Gc9a01 {
     spi: Spi,
     dc: OutputPin,
+    dc_high: bool,
     rst: OutputPin,
     chunk: usize,
+    /// Last programmed CASET/RASET bounds: GC9A01 retains them across RAMWR,
+    /// so consecutive rects sharing columns or rows skip redundant commands.
+    last_col: Option<(u16, u16)>,
+    last_row: Option<(u16, u16)>,
 }
 
 impl Gc9a01 {
@@ -186,8 +191,11 @@ impl Gc9a01 {
         let mut d = Self {
             spi,
             dc,
+            dc_high: false,
             rst,
             chunk: chunk.max(64),
+            last_col: None,
+            last_row: None,
         };
         d.reset();
         d.init()?;
@@ -195,7 +203,21 @@ impl Gc9a01 {
         Ok(d)
     }
 
+    #[inline]
+    fn set_dc(&mut self, high: bool) {
+        if self.dc_high != high {
+            if high {
+                self.dc.set_high();
+            } else {
+                self.dc.set_low();
+            }
+            self.dc_high = high;
+        }
+    }
+
     fn reset(&mut self) {
+        self.last_col = None;
+        self.last_row = None;
         self.rst.set_high();
         sleep(Duration::from_millis(10));
         self.rst.set_low();
@@ -205,17 +227,17 @@ impl Gc9a01 {
     }
 
     fn cmd(&mut self, c: u8, data: &[u8]) -> Result<()> {
-        self.dc.set_low();
+        self.set_dc(false);
         self.spi.write(&[c]).context("spi cmd")?;
         if !data.is_empty() {
-            self.dc.set_high();
+            self.set_dc(true);
             self.spi.write(data).context("spi cmd data")?;
         }
         Ok(())
     }
 
     fn data(&mut self, bytes: &[u8]) -> Result<()> {
-        self.dc.set_high();
+        self.set_dc(true);
         for part in bytes.chunks(self.chunk) {
             self.spi.write(part).context("spi data")?;
         }
@@ -223,6 +245,8 @@ impl Gc9a01 {
     }
 
     fn init(&mut self) -> Result<()> {
+        self.last_col = None;
+        self.last_row = None;
         for step in INIT {
             match step {
                 Cmd(c, d) => self.cmd(*c, d)?,
@@ -233,20 +257,39 @@ impl Gc9a01 {
     }
 
     fn set_window(&mut self, r: Rect) -> Result<()> {
-        let (col, row) = window_bytes(
-            r.x as u16,
-            r.y as u16,
-            (r.x + r.w - 1) as u16,
-            (r.y + r.h - 1) as u16,
-        );
-        self.cmd(0x2A, &col)?;
-        self.cmd(0x2B, &row)?;
+        let (x0, x1) = (r.x as u16, (r.x + r.w - 1) as u16);
+        let (y0, y1) = (r.y as u16, (r.y + r.h - 1) as u16);
+        let (col, row) = window_bytes(x0, y0, x1, y1);
+        if self.last_col != Some((x0, x1)) {
+            if let Err(e) = self.cmd(0x2A, &col) {
+                self.last_col = None;
+                return Err(e);
+            }
+            self.last_col = Some((x0, x1));
+        }
+        if self.last_row != Some((y0, y1)) {
+            if let Err(e) = self.cmd(0x2B, &row) {
+                self.last_row = None;
+                return Err(e);
+            }
+            self.last_row = Some((y0, y1));
+        }
         self.cmd(0x2C, &[])
     }
 
     fn clear(&mut self) -> Result<()> {
         self.set_window(Rect::full())?;
-        self.data(&vec![0u8; 240 * 240 * 2])
+        // Stream zeroes in fixed chunks instead of allocating 115 KiB.
+        const ZEROS: [u8; 4096] = [0u8; 4096];
+        let mut remaining = 240 * 240 * 2;
+        self.set_dc(true);
+        let step = self.chunk.min(ZEROS.len());
+        while remaining > 0 {
+            let n = remaining.min(step);
+            self.spi.write(&ZEROS[..n]).context("spi clear")?;
+            remaining -= n;
+        }
+        Ok(())
     }
 }
 
@@ -256,13 +299,18 @@ impl Display for Gc9a01 {
             if r.is_empty() {
                 continue;
             }
-            self.set_window(r)?;
-            self.data(bytes)?;
+            if let Err(e) = self.set_window(r).and_then(|()| self.data(bytes)) {
+                self.last_col = None;
+                self.last_row = None;
+                return Err(e);
+            }
         }
         Ok(())
     }
 
     fn sleep(&mut self) -> Result<()> {
+        self.last_col = None;
+        self.last_row = None;
         self.clear()?;
         self.cmd(0x28, &[])?;
         sleep(Duration::from_millis(20));
@@ -272,6 +320,8 @@ impl Display for Gc9a01 {
     }
 
     fn wake(&mut self) -> Result<()> {
+        self.last_col = None;
+        self.last_row = None;
         self.cmd(0x11, &[])?;
         sleep(Duration::from_millis(120));
         self.cmd(0x29, &[])?;

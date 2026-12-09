@@ -59,6 +59,51 @@ pub fn arc_points(cx: f32, cy: f32, r: f32, start_deg: f32, sweep_deg: f32) -> V
         .collect()
 }
 
+/// Circular arc stroked as fixed-angle chord steps written directly into a
+/// `PathBuilder` (no intermediate `Vec`, only 2 trig calls via rotation recurrence).
+///
+/// Stepping in fixed increments from `start_deg` means growing `sweep_deg` leaves
+/// every earlier vertex bit-for-bit identical, eliminating anti-aliasing jitter along
+/// the stationary part of a gliding ring and drastically shrinking SPI dirty rects.
+pub fn arc_path(cx: f32, cy: f32, r: f32, start_deg: f32, sweep_deg: f32) -> Option<Path> {
+    // 2° steps match `arc_points` on the main rings (r ~ 100); tiny rings (e.g.
+    // Health's 2..7 px pulse) need far fewer segments for the same sub-pixel sagitta.
+    let step_deg = if r >= 20.0 {
+        2.0
+    } else if r >= 8.0 {
+        6.0
+    } else {
+        15.0
+    };
+    let abs_sweep = sweep_deg.abs();
+    let full_steps = (abs_sweep / step_deg).floor() as usize;
+    let mut pb = PathBuilder::new();
+    let a0 = start_deg.to_radians();
+    let (mut sa, mut ca) = a0.sin_cos();
+    pb.move_to(cx + r * sa, cy - r * ca);
+    if abs_sweep == 0.0 {
+        pb.line_to(cx + r * sa, cy - r * ca);
+        return pb.finish();
+    }
+    let dir = sweep_deg.signum();
+    let d_rad = (step_deg * dir).to_radians();
+    let (sd, cd) = d_rad.sin_cos();
+    for _ in 0..full_steps {
+        // Rotate (sa, ca) by d_rad without calling sin/cos in the loop.
+        let nsa = sa * cd + ca * sd;
+        let nca = ca * cd - sa * sd;
+        sa = nsa;
+        ca = nca;
+        pb.line_to(cx + r * sa, cy - r * ca);
+    }
+    if abs_sweep - full_steps as f32 * step_deg > 1e-4 {
+        let a1 = (start_deg + sweep_deg).to_radians();
+        let (sa1, ca1) = a1.sin_cos();
+        pb.line_to(cx + r * sa1, cy - r * ca1);
+    }
+    pb.finish()
+}
+
 pub fn polyline_path(points: &[(f32, f32)]) -> Option<Path> {
     let (first, rest) = points.split_first()?;
     if rest.is_empty() {
@@ -111,6 +156,24 @@ pub fn stroke(px: &mut Pixmap, path: &Path, width: f32, c: Color, alpha: f32) {
         Transform::identity(),
         None,
     );
+}
+
+/// Stroke a dense arc polyline with round caps and bevel joins.
+///
+/// Adjacent chords turn by at most 2° on the main rings, so a bevel join
+/// differs from a round join by < 0.001 px while avoiding hundreds of extra
+/// cubic-Bezier join segments inside `tiny-skia`.
+pub fn stroke_arc(px: &mut Pixmap, path: &Path, width: f32, c: Color, alpha: f32) {
+    if alpha <= 0.0 || width <= 0.0 {
+        return;
+    }
+    let st = Stroke {
+        width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Bevel,
+        ..Stroke::default()
+    };
+    px.stroke_path(path, &paint(c, alpha), &st, Transform::identity(), None);
 }
 
 /// Stroke `path` as round-capped dashes `on` long, `off` apart.

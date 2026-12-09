@@ -376,18 +376,95 @@ fn edge(d: f32) -> u32 {
     ((d / SOFT_PX + 0.5).clamp(0.0, 1.0) * 256.0) as u32
 }
 
-/// `out = from` where `cov` is 0, `to` where it is 256, blended between.
-fn blend_map(from: &[u8], to: &[u8], out: &mut [u8], mut cov: impl FnMut(usize, usize) -> u32) {
+const LANE_MASK: u64 = 0x00FF_00FF_00FF_00FF;
+
+#[inline(always)]
+fn pack4(p: [u8; 4]) -> u64 {
+    (p[0] as u64) | ((p[1] as u64) << 16) | ((p[2] as u64) << 32) | ((p[3] as u64) << 48)
+}
+
+#[inline(always)]
+fn unpack4(v: u64) -> [u8; 4] {
+    [
+        v as u8,
+        (v >> 16) as u8,
+        (v >> 32) as u8,
+        (v >> 48) as u8,
+    ]
+}
+
+/// Blend a whole row of `W` pixels by `a/256` using 4-channel SWAR.
+#[inline]
+fn blend_row_const(f: &[[u8; 4]], t: &[[u8; 4]], o: &mut [[u8; 4]], a: u32) {
+    let a = a as u64;
+    let b = 256 - a;
+    for (dst, (&fp, &tp)) in o.iter_mut().zip(f.iter().zip(t.iter())) {
+        let v = (pack4(fp) * b + pack4(tp) * a) >> 8;
+        *dst = unpack4(v);
+    }
+}
+
+/// Apply row-constant coverage `cov[y]` (`0..=256`) using whole-row copies for
+/// solid rows.
+fn blend_rows(from: &[u8], to: &[u8], out: &mut [u8], cov: &[u32; W]) {
+    let (f, t, o) = (px(from), px(to), px_mut(out));
+    for (y, &a) in cov.iter().enumerate() {
+        let row = y * W;
+        let dst = &mut o[row..row + W];
+        match a {
+            0 => dst.copy_from_slice(&f[row..row + W]),
+            256 => dst.copy_from_slice(&t[row..row + W]),
+            a => blend_row_const(&f[row..row + W], &t[row..row + W], dst, a),
+        }
+    }
+}
+
+/// Apply column-constant coverage `cov[x]` (`0..=256`), coalescing solid runs
+/// into slice copies per row.
+fn blend_cols(from: &[u8], to: &[u8], out: &mut [u8], cov: &[u32; W]) {
+    // Coalesce into (x0, x1, kind): kind 0 = copy from, 256 = copy to, 1 = blend.
+    let mut spans = [(0usize, 0usize, 0u32); W];
+    let mut n_spans = 0usize;
+    let mut x = 0usize;
+    while x < W {
+        let kind = match cov[x] {
+            0 => 0,
+            256 => 256,
+            _ => 1,
+        };
+        let x0 = x;
+        x += 1;
+        while x < W {
+            let k = match cov[x] {
+                0 => 0,
+                256 => 256,
+                _ => 1,
+            };
+            if k != kind {
+                break;
+            }
+            x += 1;
+        }
+        spans[n_spans] = (x0, x, kind);
+        n_spans += 1;
+    }
+    let spans = &spans[..n_spans];
     let (f, t, o) = (px(from), px(to), px_mut(out));
     for y in 0..W {
         let row = y * W;
-        for x in 0..W {
-            let i = row + x;
-            o[i] = match cov(x, y) {
-                0 => f[i],
-                256 => t[i],
-                a => mix(f[i], t[i], a),
-            };
+        let fr = &f[row..row + W];
+        let tr = &t[row..row + W];
+        let or = &mut o[row..row + W];
+        for &(x0, x1, kind) in spans {
+            match kind {
+                0 => or[x0..x1].copy_from_slice(&fr[x0..x1]),
+                256 => or[x0..x1].copy_from_slice(&tr[x0..x1]),
+                _ => {
+                    for xx in x0..x1 {
+                        or[xx] = mix(fr[xx], tr[xx], cov[xx]);
+                    }
+                }
+            }
         }
     }
 }
@@ -448,10 +525,16 @@ fn noise() -> &'static [u8] {
 
 fn crossfade(from: &[u8], to: &[u8], out: &mut [u8], e: f32) {
     let a = (e * 256.0).round() as u32;
-    let (f, t, o) = (px(from), px(to), px_mut(out));
-    for i in 0..N {
-        o[i] = mix(f[i], t[i], a);
+    if a == 0 {
+        out.copy_from_slice(from);
+        return;
     }
+    if a >= 256 {
+        out.copy_from_slice(to);
+        return;
+    }
+    let (f, t, o) = (px(from), px(to), px_mut(out));
+    blend_row_const(f, t, o, a);
 }
 
 /// Rows of `src` from `y0` go to rows of `dst` from `dy0`, `rows` of them,
@@ -562,19 +645,24 @@ fn cover(from: &[u8], to: &[u8], out: &mut [u8], e: f32, dir: Direction) {
 fn wipe(from: &[u8], to: &[u8], out: &mut [u8], e: f32, dir: Direction) {
     // the edge travels the panel plus the soft edge, so both ends are clean
     let p = e * (W as f32 + 2.0 * SOFT_PX) - SOFT_PX;
-    let cov: Vec<u32> = (0..W)
-        .map(|v| {
-            let v = v as f32 + 0.5;
-            edge(match dir {
-                Direction::Left | Direction::Up => v - (W as f32 - p),
-                Direction::Right | Direction::Down => p - v,
-                _ => unreachable!("wipe takes left, right, up or down"),
-            })
-        })
-        .collect();
+    let mut cov = [0u32; W];
     match dir {
-        Direction::Left | Direction::Right => blend_map(from, to, out, |x, _| cov[x]),
-        _ => blend_map(from, to, out, |_, y| cov[y]),
+        Direction::Left | Direction::Up => {
+            let cut = W as f32 - p;
+            for (v, slot) in cov.iter_mut().enumerate() {
+                *slot = edge((v as f32 + 0.5) - cut);
+            }
+        }
+        Direction::Right | Direction::Down => {
+            for (v, slot) in cov.iter_mut().enumerate() {
+                *slot = edge(p - (v as f32 + 0.5));
+            }
+        }
+        _ => unreachable!("wipe takes left, right, up or down"),
+    }
+    match dir {
+        Direction::Left | Direction::Right => blend_cols(from, to, out, &cov),
+        _ => blend_rows(from, to, out, &cov),
     }
 }
 
@@ -587,39 +675,90 @@ fn iris(from: &[u8], to: &[u8], out: &mut [u8], e: f32, dir: Direction) {
         Direction::Out => e * IRIS_R,
         _ => (1.0 - e) * IRIS_R,
     };
-    blend_map(from, to, out, |x, y| {
-        let dist = (polar[y * W + x].1 as f32 / 256.0).min(rim);
-        edge(match dir {
-            Direction::Out => r - dist,
-            _ => dist - r,
-        })
-    });
+    let lo = ((r - 1.05).max(0.0) * 256.0) as u32;
+    let hi = ((r + 1.05).min(rim) * 256.0).ceil() as u32;
+    let hi_clamped = r + 1.05 < rim;
+    let (f, t, o) = (px(from), px(to), px_mut(out));
+    if dir == Direction::Out {
+        for i in 0..N {
+            let pr = polar[i].1 as u32;
+            if pr <= lo {
+                o[i] = t[i];
+            } else if hi_clamped && pr >= hi {
+                o[i] = f[i];
+            } else {
+                let dist = (pr as f32 * (1.0 / 256.0)).min(rim);
+                o[i] = match edge(r - dist) {
+                    0 => f[i],
+                    256 => t[i],
+                    a => mix(f[i], t[i], a),
+                };
+            }
+        }
+    } else {
+        for i in 0..N {
+            let pr = polar[i].1 as u32;
+            if pr <= lo {
+                o[i] = f[i];
+            } else if hi_clamped && pr >= hi {
+                o[i] = t[i];
+            } else {
+                let dist = (pr as f32 * (1.0 / 256.0)).min(rim);
+                o[i] = match edge(dist - r) {
+                    0 => f[i],
+                    256 => t[i],
+                    a => mix(f[i], t[i], a),
+                };
+            }
+        }
+    }
 }
 
 fn clock(from: &[u8], to: &[u8], out: &mut [u8], e: f32, dir: Direction) {
     let polar = polar();
-    let s = e * std::f32::consts::TAU;
-    let scale = std::f32::consts::TAU / 65536.0;
-    blend_map(from, to, out, |x, y| {
-        let (ang, r) = polar[y * W + x];
-        let mut a = ang as f32 * scale;
-        if dir == Direction::Ccw && a > 0.0 {
-            a = std::f32::consts::TAU - a;
+    let s_u = e * 65536.0;
+    let scale_r = std::f32::consts::TAU / (65536.0 * 256.0);
+    let (f, t, o) = (px(from), px(to), px_mut(out));
+    if dir == Direction::Ccw {
+        for i in 0..N {
+            let (ang, r) = polar[i];
+            let a_u = if ang == 0 { 0.0 } else { (65536 - ang as u32) as f32 };
+            let d = (s_u - a_u) * (r as f32 * scale_r);
+            o[i] = if d <= -1.0 {
+                f[i]
+            } else if d >= 1.0 {
+                t[i]
+            } else {
+                mix(f[i], t[i], edge(d))
+            };
         }
-        // the sweep line is `s`; the arc from it to this pixel is `d` px
-        let d = (s - a) * (r as f32 / 256.0);
-        edge(d)
-    });
+    } else {
+        for i in 0..N {
+            let (ang, r) = polar[i];
+            let d = (s_u - ang as f32) * (r as f32 * scale_r);
+            o[i] = if d <= -1.0 {
+                f[i]
+            } else if d >= 1.0 {
+                t[i]
+            } else {
+                mix(f[i], t[i], edge(d))
+            };
+        }
+    }
 }
 
 fn dissolve(from: &[u8], to: &[u8], out: &mut [u8], e: f32) {
     let noise = noise();
     let lead = e * (1.0 + DISSOLVE_SOFT);
+    let inv_soft = 1.0 / DISSOLVE_SOFT;
+    let mut lut = [0u32; 256];
+    for (n, slot) in lut.iter_mut().enumerate() {
+        let thr = n as f32 * (1.0 / 255.0);
+        *slot = (((lead - thr) * inv_soft).clamp(0.0, 1.0) * 256.0) as u32;
+    }
     let (f, t, o) = (px(from), px(to), px_mut(out));
     for i in 0..N {
-        let thr = noise[i] as f32 / 255.0;
-        let a = (((lead - thr) / DISSOLVE_SOFT).clamp(0.0, 1.0) * 256.0) as u32;
-        o[i] = match a {
+        o[i] = match lut[noise[i] as usize] {
             0 => f[i],
             256 => t[i],
             a => mix(f[i], t[i], a),
@@ -629,40 +768,51 @@ fn dissolve(from: &[u8], to: &[u8], out: &mut [u8], e: f32) {
 
 fn blinds(from: &[u8], to: &[u8], out: &mut [u8], e: f32, dir: Direction) {
     let span = BLIND_PX as f32 + 2.0 * SOFT_PX;
-    let cov: Vec<u32> = (0..W)
-        .map(|v| {
-            let strip = v / BLIND_PX;
-            let local = (v % BLIND_PX) as f32 + 0.5;
-            let start = strip as f32 * BLIND_STAGGER / (BLIND_COUNT - 1) as f32;
-            let p = ((e - start) / (1.0 - BLIND_STAGGER)).clamp(0.0, 1.0);
-            edge(p * span - SOFT_PX - local)
-        })
-        .collect();
+    let mut cov = [0u32; W];
+    for (v, slot) in cov.iter_mut().enumerate() {
+        let strip = v / BLIND_PX;
+        let local = (v % BLIND_PX) as f32 + 0.5;
+        let start = strip as f32 * BLIND_STAGGER / (BLIND_COUNT - 1) as f32;
+        let p = ((e - start) / (1.0 - BLIND_STAGGER)).clamp(0.0, 1.0);
+        *slot = edge(p * span - SOFT_PX - local);
+    }
     match dir {
-        Direction::Vertical => blend_map(from, to, out, |x, _| cov[x]),
-        _ => blend_map(from, to, out, |_, y| cov[y]),
+        Direction::Vertical => blend_cols(from, to, out, &cov),
+        _ => blend_rows(from, to, out, &cov),
     }
 }
 
 /// Source coordinate of each output row/column when the frame is scaled by
 /// `s` about its centre: the integer part and a 0..256 fraction.
-fn scale_axis(s: f32) -> Vec<(i32, u32)> {
+fn scale_axis(s: f32) -> [(i32, u32); W] {
     let c = W as f32 / 2.0;
-    (0..W)
-        .map(|v| {
-            let src = c + (v as f32 + 0.5 - c) / s - 0.5;
-            let fixed = (src * 256.0).round() as i32;
-            (fixed.div_euclid(256), fixed.rem_euclid(256) as u32)
-        })
-        .collect()
+    let inv_s = 1.0 / s;
+    let mut axis = [(0i32, 0u32); W];
+    for (v, slot) in axis.iter_mut().enumerate() {
+        let src = c + (v as f32 + 0.5 - c) * inv_s - 0.5;
+        let fixed = (src * 256.0).round() as i32;
+        *slot = (fixed.div_euclid(256), fixed.rem_euclid(256) as u32);
+    }
+    axis
 }
 
-/// Bilinear sample of `src` scaled by `s` at output pixel `(x, y)`, black
-/// outside the frame.
+/// Range `lo..hi` of indices in `axis` whose 2×2 bilinear footprint stays
+/// strictly inside `0..W` (zero bounds checks required).
+fn interior_range(axis: &[(i32, u32); W]) -> (usize, usize) {
+    let mut lo = 0;
+    while lo < W && (axis[lo].0 < 0 || axis[lo].0 + 1 >= W as i32) {
+        lo += 1;
+    }
+    let mut hi = W;
+    while hi > lo && (axis[hi - 1].0 < 0 || axis[hi - 1].0 + 1 >= W as i32) {
+        hi -= 1;
+    }
+    (lo, hi)
+}
+
+/// Bilinear sample of `src` at `(xi, fx)` / `(yi, fy)`, black outside `0..W`.
 #[inline]
-fn sample(src: &[[u8; 4]], axis: &[(i32, u32)], x: usize, y: usize) -> [u8; 4] {
-    let (xi, fx) = axis[x];
-    let (yi, fy) = axis[y];
+fn sample_edge(src: &[[u8; 4]], xi: i32, fx: u32, yi: i32, fy: u32) -> [u8; 4] {
     let tap = |xi: i32, yi: i32| -> [u8; 4] {
         if xi < 0 || yi < 0 || xi >= W as i32 || yi >= W as i32 {
             [0, 0, 0, 255]
@@ -676,17 +826,27 @@ fn sample(src: &[[u8; 4]], axis: &[(i32, u32)], x: usize, y: usize) -> [u8; 4] {
         tap(xi, yi + 1),
         tap(xi + 1, yi + 1),
     );
-    let (w00, w10, w01, w11) = (
-        (256 - fx) * (256 - fy),
-        fx * (256 - fy),
-        (256 - fx) * fy,
-        fx * fy,
-    );
-    let ch = |i: usize| {
-        ((p00[i] as u32 * w00 + p10[i] as u32 * w10 + p01[i] as u32 * w01 + p11[i] as u32 * w11)
-            >> 16) as u8
-    };
-    [ch(0), ch(1), ch(2), ch(3)]
+    let ifx = 256 - fx;
+    let ify = 256 - fy;
+    let (w00, w10, w01, w11) = (ifx * ify, fx * ify, ifx * fy, fx * fy);
+    [
+        ((p00[0] as u32 * w00 + p10[0] as u32 * w10 + p01[0] as u32 * w01 + p11[0] as u32 * w11)
+            >> 16) as u8,
+        ((p00[1] as u32 * w00 + p10[1] as u32 * w10 + p01[1] as u32 * w01 + p11[1] as u32 * w11)
+            >> 16) as u8,
+        ((p00[2] as u32 * w00 + p10[2] as u32 * w10 + p01[2] as u32 * w01 + p11[2] as u32 * w11)
+            >> 16) as u8,
+        ((p00[3] as u32 * w00 + p10[3] as u32 * w10 + p01[3] as u32 * w01 + p11[3] as u32 * w11)
+            >> 16) as u8,
+    ]
+}
+
+/// Vertically blend two rows of `W` pixels into 4-channel 16-bit SWAR lanes.
+#[inline]
+fn blend_vert_row(row0: &[[u8; 4]; W], row1: &[[u8; 4]; W], ify: u64, fy: u64, dst: &mut [u64; W]) {
+    for x in 0..W {
+        dst[x] = ((pack4(row0[x]) * ify + pack4(row1[x]) * fy) >> 8) & LANE_MASK;
+    }
 }
 
 fn zoom(from: &[u8], to: &[u8], out: &mut [u8], e: f32, dir: Direction) {
@@ -695,13 +855,68 @@ fn zoom(from: &[u8], to: &[u8], out: &mut [u8], e: f32, dir: Direction) {
         _ => (1.0 - 0.15 * e, 1.2 - 0.2 * e),
     };
     let (af, at) = (scale_axis(sf), scale_axis(st));
+    let (fl, fh) = interior_range(&af);
+    let (tl, th) = interior_range(&at);
+    let ix0 = fl.max(tl);
+    let ix1 = fh.min(th).max(ix0);
     let a = (e * 256.0).round() as u32;
+    let a64 = a as u64;
+    let b64 = 256 - a64;
     let (f, t, o) = (px(from), px(to), px_mut(out));
+    let mut vf = [0u64; W];
+    let mut vt = [0u64; W];
     for y in 0..W {
-        for x in 0..W {
-            let pf = sample(f, &af, x, y);
-            let pt = sample(t, &at, x, y);
-            o[y * W + x] = mix(pf, pt, a);
+        let (yif, fyf) = af[y];
+        let (yit, fyt) = at[y];
+        let dst_row = &mut o[y * W..(y + 1) * W];
+        if yif >= 0 && yif + 1 < W as i32 && yit >= 0 && yit + 1 < W as i32 {
+            let yfu = yif as usize;
+            let ytu = yit as usize;
+            let rf0: &[[u8; 4]; W] = (&f[yfu * W..(yfu + 1) * W]).try_into().unwrap();
+            let rf1: &[[u8; 4]; W] = (&f[(yfu + 1) * W..(yfu + 2) * W]).try_into().unwrap();
+            let rt0: &[[u8; 4]; W] = (&t[ytu * W..(ytu + 1) * W]).try_into().unwrap();
+            let rt1: &[[u8; 4]; W] = (&t[(ytu + 1) * W..(ytu + 2) * W]).try_into().unwrap();
+            blend_vert_row(rf0, rf1, 256 - fyf as u64, fyf as u64, &mut vf);
+            blend_vert_row(rt0, rt1, 256 - fyt as u64, fyt as u64, &mut vt);
+            for x in 0..ix0 {
+                let (xif, fxf) = af[x];
+                let (xit, fxt) = at[x];
+                dst_row[x] = mix(
+                    sample_edge(f, xif, fxf, yif, fyf),
+                    sample_edge(t, xit, fxt, yit, fyt),
+                    a,
+                );
+            }
+            for x in ix0..ix1 {
+                let (xif, fxf) = af[x];
+                let (xit, fxt) = at[x];
+                let xif = (xif as usize).min(W - 2);
+                let xit = (xit as usize).min(W - 2);
+                let fxf = fxf as u64;
+                let fxt = fxt as u64;
+                let pf = ((vf[xif] * (256 - fxf) + vf[xif + 1] * fxf) >> 8) & LANE_MASK;
+                let pt = ((vt[xit] * (256 - fxt) + vt[xit + 1] * fxt) >> 8) & LANE_MASK;
+                dst_row[x] = unpack4((pf * b64 + pt * a64) >> 8);
+            }
+            for x in ix1..W {
+                let (xif, fxf) = af[x];
+                let (xit, fxt) = at[x];
+                dst_row[x] = mix(
+                    sample_edge(f, xif, fxf, yif, fyf),
+                    sample_edge(t, xit, fxt, yit, fyt),
+                    a,
+                );
+            }
+        } else {
+            for x in 0..W {
+                let (xif, fxf) = af[x];
+                let (xit, fxt) = at[x];
+                dst_row[x] = mix(
+                    sample_edge(f, xif, fxf, yif, fyf),
+                    sample_edge(t, xit, fxt, yit, fyt),
+                    a,
+                );
+            }
         }
     }
 }

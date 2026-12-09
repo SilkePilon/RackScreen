@@ -74,6 +74,26 @@ pub fn pack_frame(rgba: &[u8]) -> Box<[u8]> {
     lz4_flex::block::compress(&px).into_boxed_slice()
 }
 
+const EXPAND5: [u8; 32] = {
+    let mut t = [0u8; 32];
+    let mut i = 0;
+    while i < 32 {
+        t[i] = ((i << 3) | (i >> 2)) as u8;
+        i += 1;
+    }
+    t
+};
+
+const EXPAND6: [u8; 64] = {
+    let mut t = [0u8; 64];
+    let mut i = 0;
+    while i < 64 {
+        t[i] = ((i << 2) | (i >> 4)) as u8;
+        i += 1;
+    }
+    t
+};
+
 /// Unpack a `pack_frame` frame into `out` (`FRAME_BYTES`) as opaque RGBA,
 /// each channel widened so that packing it again gives the same RGB565.
 /// False (and `out` unspecified) when the frame does not unpack.
@@ -89,13 +109,18 @@ fn unpack_into(packed: &[u8], out: &mut [u8]) -> bool {
     }
     for i in (0..FRAME_PX).rev() {
         let v = u16::from_le_bytes([out[2 * i], out[2 * i + 1]]);
-        let (r, g, b) = ((v >> 11) as u8, ((v >> 5) & 0x3F) as u8, (v & 0x1F) as u8);
-        out[4 * i..4 * i + 4].copy_from_slice(&[
-            (r << 3) | (r >> 2),
-            (g << 2) | (g >> 4),
-            (b << 3) | (b >> 2),
-            255,
-        ]);
+        let dst = 4 * i;
+        if v == 0 {
+            out[dst] = 0;
+            out[dst + 1] = 0;
+            out[dst + 2] = 0;
+            out[dst + 3] = 255;
+        } else {
+            out[dst] = EXPAND5[(v >> 11) as usize];
+            out[dst + 1] = EXPAND6[((v >> 5) & 0x3F) as usize];
+            out[dst + 2] = EXPAND5[(v & 0x1F) as usize];
+            out[dst + 3] = 255;
+        }
     }
     true
 }
@@ -105,6 +130,8 @@ fn unpack_into(packed: &[u8], out: &mut [u8]) -> bool {
 pub struct GifFrames {
     frames: Vec<Box<[u8]>>,
     delays_ms: Vec<u32>,
+    /// Cumulative end time of each frame in ms, for O(log N) `frame_at`.
+    ends_ms: Vec<u64>,
     total_ms: u64,
 }
 
@@ -127,10 +154,16 @@ impl GifFrames {
             return Err("no frames".into());
         }
         let (frames, delays_ms): (Vec<Box<[u8]>>, Vec<u32>) = frames.into_iter().unzip();
-        let total_ms = delays_ms.iter().map(|d| *d as u64).sum();
+        let mut ends_ms = Vec::with_capacity(delays_ms.len());
+        let mut total_ms = 0u64;
+        for &d in &delays_ms {
+            total_ms += d as u64;
+            ends_ms.push(total_ms);
+        }
         Ok(GifFrames {
             frames,
             delays_ms,
+            ends_ms,
             total_ms,
         })
     }
@@ -163,15 +196,10 @@ impl GifFrames {
         if self.total_ms == 0 || elapsed <= 0.0 {
             return 0;
         }
-        let mut t = ((elapsed * 1000.0).round() as u64) % self.total_ms;
-        for (i, d) in self.delays_ms.iter().enumerate() {
-            let d = *d as u64;
-            if t < d {
-                return i;
-            }
-            t -= d;
-        }
-        self.frames.len() - 1
+        let t = ((elapsed * 1000.0).round() as u64) % self.total_ms;
+        self.ends_ms
+            .partition_point(|&end| end <= t)
+            .min(self.frames.len() - 1)
     }
 }
 
