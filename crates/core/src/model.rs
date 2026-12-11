@@ -471,6 +471,8 @@ pub struct Model {
     location_present: bool,
     /// A GitHub token is set; without one `gh-activity` shows a key.
     github_token_present: bool,
+    ai_models_token_present: bool,
+    ai_models_page_secs: Secs,
     night_override: Option<bool>,
     /// One entry per physical screen, top to bottom.
     screens: Vec<ScreenState>,
@@ -516,6 +518,7 @@ pub struct Model {
     gifs: Vec<crate::gif::GifState>,
     sen: SenState,
     portwatch: Option<crate::portwatch::PortWatchSnapshot>,
+    ai_models: Option<crate::ai_models::AiModelsSnapshot>,
     /// The power controller's outage view.
     power: Option<crate::power::machine::PowerView>,
     /// Night during a takeover: the outage view is dimmed.
@@ -591,6 +594,8 @@ impl Model {
             utc_offset_secs: 0,
             location_present: false,
             github_token_present: false,
+            ai_models_token_present: false,
+            ai_models_page_secs: 12.0,
             night_override: None,
             screens: [Role::Cpu, Role::Mem, Role::Pods, Role::Health]
                 .into_iter()
@@ -616,6 +621,7 @@ impl Model {
             gifs: Vec::new(),
             sen: SenState::default(),
             portwatch: None,
+            ai_models: None,
             power: None,
             power_dim: false,
             ups_nut: false,
@@ -628,6 +634,9 @@ impl Model {
     }
     pub fn portwatch(&self) -> Option<&crate::portwatch::PortWatchSnapshot> {
         self.portwatch.as_ref()
+    }
+    pub fn ai_models(&self) -> Option<&crate::ai_models::AiModelsSnapshot> {
+        self.ai_models.as_ref()
     }
     /// The SEN picture to draw: the newest one while it is fresh. A little
     /// after the last one it still shows, so a screen leaving the role fades
@@ -949,6 +958,18 @@ impl Model {
     }
     pub fn github_token_present(&self) -> bool {
         self.github_token_present
+    }
+    pub fn set_ai_models_token_present(&mut self, present: bool) {
+        self.ai_models_token_present = present;
+    }
+    pub fn ai_models_token_present(&self) -> bool {
+        self.ai_models_token_present
+    }
+    pub fn set_ai_models_page_secs(&mut self, secs: Secs) {
+        self.ai_models_page_secs = secs.max(4.0);
+    }
+    pub fn ai_models_page_secs(&self) -> Secs {
+        self.ai_models_page_secs
     }
 
     /// Replace the per-screen role lists, every role of screen `i` dwelling
@@ -1617,6 +1638,7 @@ impl Model {
                 crate::event::SenEvent::Stopped => self.sen = SenState::default(),
             },
             Event::PortWatch(snap) => self.portwatch = Some(snap),
+            Event::AiModels(snap) => self.ai_models = Some(*snap),
             Event::GifFailed { index, reason } => {
                 let slot = self.gif_slot(index);
                 // A GIF that plays keeps playing.

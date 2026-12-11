@@ -122,6 +122,13 @@ export const PAGES: Page[] = [
     keywords: "token ci contributions",
   },
   {
+    path: "/integrations/ai-models",
+    title: "AI Models",
+    group: "Integrations",
+    icon: SparklesIcon,
+    keywords: "artificial analysis ai llm models leaderboard benchmark",
+  },
+  {
     path: "/integrations/gifs",
     title: "GIFs",
     group: "Integrations",

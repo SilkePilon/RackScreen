@@ -1,5 +1,6 @@
 //! Role builders: `Model` → `P2Screen`, plain data the composer draws.
 
+pub mod ai_models;
 pub mod cluster;
 pub mod github;
 pub mod home;
@@ -52,7 +53,13 @@ pub fn screen(model: &Model, role: Role, now: Secs) -> Option<P2Screen> {
         Role::Printer => home::printer(model, now),
         // the icon follows the entity's device class
         Role::Ha(i) => return Some(home::ha(model, i, now)),
-        Role::PowerMix | Role::Music | Role::Iss | Role::Gif(_) | Role::Sen | Role::PortWatch => {
+        Role::PowerMix
+        | Role::Music
+        | Role::Iss
+        | Role::Gif(_)
+        | Role::Sen
+        | Role::PortWatch
+        | Role::AiModels => {
             return None
         }
     };

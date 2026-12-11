@@ -930,6 +930,7 @@ impl FakeState {
             self.printer(),
             self.home_assistant(),
             self.portwatch(),
+            self.ai_models(),
         ]
         .into_iter()
         .chain(self.music())
@@ -949,6 +950,61 @@ impl FakeState {
             gpus: vec![Gpu::Amd],
             updated_unix: self.unix_start - 2 * 3600,
         })
+    }
+
+    /// Representative Artificial Analysis snapshot for the fake/demo source.
+    fn ai_models(&self) -> Event {
+        use rackscreen_core::ai_models::{snapshot, RawAiModel};
+        let raw = vec![
+            RawAiModel {
+                name: "Claude Fable 5.2 (Max, Default Fallback)".into(),
+                creator_name: "Anthropic".into(),
+                creator_color: Some("#cc785c".into()),
+                intelligence_index: 65.0,
+                output_tps: Some(109.0),
+                price_input_1m: Some(8.0),
+                price_output_1m: Some(40.0),
+            },
+            RawAiModel {
+                name: "GPT-6.3 Astra (Max)".into(),
+                creator_name: "OpenAI".into(),
+                creator_color: Some("#1f1f1f".into()),
+                intelligence_index: 64.0,
+                output_tps: Some(78.0),
+                price_input_1m: Some(8.0),
+                price_output_1m: Some(40.0),
+            },
+            RawAiModel {
+                name: "Gemini 4 Neon (Xhigh)".into(),
+                creator_name: "Google".into(),
+                creator_color: Some("#34A853".into()),
+                intelligence_index: 62.0,
+                output_tps: Some(114.0),
+                price_input_1m: Some(3.0),
+                price_output_1m: Some(15.0),
+            },
+            RawAiModel {
+                name: "Muse Wonder Full (Max)".into(),
+                creator_name: "Meta".into(),
+                creator_color: Some("#0089f4".into()),
+                intelligence_index: 50.0,
+                output_tps: Some(160.0),
+                price_input_1m: Some(2.0),
+                price_output_1m: Some(8.0),
+            },
+            RawAiModel {
+                name: "MiniMax-M4 (Max)".into(),
+                creator_name: "MiniMax".into(),
+                creator_color: Some("#EB3568".into()),
+                intelligence_index: 47.0,
+                output_tps: Some(83.0),
+                price_input_1m: Some(0.8),
+                price_output_1m: Some(3.1),
+            },
+        ];
+        Event::AiModels(Box::new(
+            snapshot(&raw, self.unix_start - 3600).expect("non-empty fake models"),
+        ))
     }
 
     /// A print that runs for ten minutes, finishes and starts again. Built

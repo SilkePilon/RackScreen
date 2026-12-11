@@ -644,6 +644,8 @@ pub enum Event {
     Sen(SenEvent),
     /// The PortWatch VI leader, scored; sent when tracker.json changed.
     PortWatch(crate::portwatch::PortWatchSnapshot),
+    /// Top AI language models from Artificial Analysis.
+    AiModels(Box<crate::ai_models::AiModelsSnapshot>),
 }
 
 /// What the SEN stream source reports.

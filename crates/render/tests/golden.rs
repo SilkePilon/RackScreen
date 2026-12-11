@@ -170,6 +170,7 @@ fn full_model() -> Model {
     m.set_token_present(true);
     m.set_location_present(true);
     m.set_github_token_present(true);
+    m.set_ai_models_token_present(true);
     m.set_jellyfin_configured(true);
     m.set_music_configured(true);
     for t in [
@@ -632,6 +633,62 @@ fn full_model() -> Model {
         }),
         0.0,
     );
+    m.apply(
+        Event::AiModels(Box::new(
+            rackscreen_core::ai_models::snapshot(
+                &[
+                    rackscreen_core::ai_models::RawAiModel {
+                        name: "Claude Fable 5.2 (Max, Default Fallback)".into(),
+                        creator_name: "Anthropic".into(),
+                        creator_color: Some("#cc785c".into()),
+                        intelligence_index: 65.0,
+                        output_tps: Some(109.0),
+                        price_input_1m: Some(8.0),
+                        price_output_1m: Some(40.0),
+                    },
+                    rackscreen_core::ai_models::RawAiModel {
+                        name: "GPT-6.3 Astra (Max)".into(),
+                        creator_name: "OpenAI".into(),
+                        creator_color: Some("#1f1f1f".into()),
+                        intelligence_index: 64.0,
+                        output_tps: Some(78.0),
+                        price_input_1m: Some(8.0),
+                        price_output_1m: Some(40.0),
+                    },
+                    rackscreen_core::ai_models::RawAiModel {
+                        name: "Gemini 4 Neon (Xhigh)".into(),
+                        creator_name: "Google".into(),
+                        creator_color: Some("#34A853".into()),
+                        intelligence_index: 62.0,
+                        output_tps: Some(114.0),
+                        price_input_1m: Some(3.0),
+                        price_output_1m: Some(15.0),
+                    },
+                    rackscreen_core::ai_models::RawAiModel {
+                        name: "Muse Wonder Full (Max)".into(),
+                        creator_name: "Meta".into(),
+                        creator_color: Some("#0089f4".into()),
+                        intelligence_index: 50.0,
+                        output_tps: Some(160.0),
+                        price_input_1m: Some(2.0),
+                        price_output_1m: Some(8.0),
+                    },
+                    rackscreen_core::ai_models::RawAiModel {
+                        name: "MiniMax-M4 (Max)".into(),
+                        creator_name: "MiniMax".into(),
+                        creator_color: Some("#EB3568".into()),
+                        intelligence_index: 47.0,
+                        output_tps: Some(83.0),
+                        price_input_1m: Some(0.8),
+                        price_output_1m: Some(3.1),
+                    },
+                ],
+                UNIX - 3600,
+            )
+            .unwrap(),
+        )),
+        0.0,
+    );
     m.tick(0.0);
     m
 }
@@ -831,6 +888,27 @@ fn portwatch_states() {
             &format!("p2_portwatch_{name}"),
             &render(&m, Role::PortWatch, 120.0),
         );
+    }
+}
+
+#[test]
+fn ai_models_all_pages() {
+    let m = full_model();
+    let snap = m.ai_models().expect("full_model has ai_models");
+    let mut r = Renderer::new().unwrap();
+    for (page, name) in [
+        (1, "p2_ai-models_top4"),
+        (2, "p2_ai-models_duel"),
+        (3, "p2_ai-models_best"),
+        (4, "p2_ai-models_labs"),
+    ] {
+        let mut ui = ScreenUi::new();
+        let scene = rackscreen_core::p2::roles::ai_models::ai_models_page_scene(
+            snap, page, 120.0, &mut ui,
+        );
+        let mut px = new_pixmap();
+        r.render(&scene, &mut px);
+        check(name, &px);
     }
 }
 
@@ -1675,6 +1753,7 @@ fn contrast_floor_on_every_role() {
     bare.set_token_present(true);
     bare.set_location_present(true);
     bare.set_github_token_present(true);
+    bare.set_ai_models_token_present(true);
     bare.set_jellyfin_configured(true);
     bare.set_music_configured(true);
     link(&mut bare, LinkTarget::K8sApi);

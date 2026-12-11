@@ -18,6 +18,7 @@ const S = "/integrations/sky"
 const M = "/integrations/media"
 const SP = "/integrations/spotify"
 const G = "/integrations/github"
+const AI = "/integrations/ai-models"
 const GF = "/integrations/gifs"
 const H = "/integrations/home"
 const D = "/display"
@@ -374,6 +375,34 @@ export const SETTINGS: Record<string, SettingMeta> = {
     page: G,
     section: "GitHub",
     def: [],
+  },
+
+  "ai_models.enabled": {
+    title: "AI Models",
+    description: "Fetch top language model rankings from the Artificial Analysis free API.",
+    page: AI,
+    section: "Artificial Analysis",
+    def: false,
+  },
+  "ai_models.api_key": {
+    title: "API key",
+    description: "Free Artificial Analysis API key (100 requests/day limit).",
+    page: AI,
+    section: "Artificial Analysis",
+  },
+  "ai_models.poll_secs": {
+    title: "Poll interval",
+    description: "Seconds between API refreshes, at least 1800 (default 21600 = 6 h).",
+    page: AI,
+    section: "Artificial Analysis",
+    def: 21600,
+  },
+  "ai_models.page_secs": {
+    title: "Page dwell",
+    description: "Seconds each of the 5 pages stays on screen before rotating.",
+    page: AI,
+    section: "Artificial Analysis",
+    def: 12,
   },
 
   "display.brightness": {

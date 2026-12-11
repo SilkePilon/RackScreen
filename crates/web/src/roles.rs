@@ -29,6 +29,7 @@ pub fn group(role: Role) -> &'static str {
         Role::Gif(_) => "GIFs",
         Role::Printer | Role::Ha(_) => "Home",
         Role::PortWatch => "Gaming",
+        Role::AiModels => "AI",
         _ => "Cluster",
     }
 }
@@ -98,6 +99,9 @@ pub fn description(role: Role) -> &'static str {
             "How close the GTA VI PC port is: the leading effort's score from PortWatch VI, its milestone, fps and GPU."
         }
         Role::Watts => "Rack power draw from the UPS, today as a 24-hour clock.",
+        Role::AiModels => {
+            "Top AI language models from Artificial Analysis: leader dial, top 4, #1 vs #2, best by category and top 5 labs."
+        }
     }
 }
 
@@ -133,6 +137,7 @@ pub fn needs(cfg: &Config, role: Role) -> Option<&'static str> {
         Role::GhActivity | Role::Ci => {
             (!cfg.github.enabled || cfg.github.token.trim().is_empty()).then_some("GitHub token")
         }
+        Role::AiModels => (!cfg.ai_models.ready()).then_some("Artificial Analysis key"),
         Role::Deploys => (!cfg.argocd.enabled).then_some("Argo CD on"),
         Role::Jellyfin => {
             (!cfg.jellyfin.enabled || cfg.jellyfin.url.trim().is_empty()).then_some("Jellyfin URL")

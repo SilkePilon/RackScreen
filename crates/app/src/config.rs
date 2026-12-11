@@ -36,6 +36,9 @@ pub struct Config {
     pub sen: SenCfg,
     #[serde(default, skip_serializing_if = "PortWatchCfg::is_default")]
     pub portwatch: PortWatchCfg,
+    /// Artificial Analysis language model leaderboards (`ai-models` role).
+    #[serde(default)]
+    pub ai_models: AiModelsCfg,
     /// UPS safe shutdown (NUT + the cluster). See the Power page.
     #[serde(default, skip_serializing_if = "PowerCfg::is_default")]
     pub power: PowerCfg,
@@ -409,6 +412,42 @@ impl PortWatchCfg {
     }
     pub fn effective_poll_secs(&self) -> u64 {
         self.poll_secs.max(PORTWATCH_MIN_POLL_SECS)
+    }
+}
+
+/// Artificial Analysis (`ai-models` role): free API key, poll interval and
+/// per-page dwell time across its 5 rotating views.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct AiModelsCfg {
+    pub enabled: bool,
+    pub api_key: String,
+    pub poll_secs: u64,
+    pub page_secs: f64,
+}
+
+pub const AI_MODELS_MIN_POLL_SECS: u64 = 1800;
+
+impl Default for AiModelsCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            api_key: String::new(),
+            poll_secs: 21_600,
+            page_secs: 12.0,
+        }
+    }
+}
+
+impl AiModelsCfg {
+    pub fn ready(&self) -> bool {
+        self.enabled && !self.api_key.trim().is_empty()
+    }
+    pub fn effective_poll_secs(&self) -> u64 {
+        self.poll_secs.max(AI_MODELS_MIN_POLL_SECS)
+    }
+    pub fn effective_page_secs(&self) -> Secs {
+        self.page_secs.max(4.0)
     }
 }
 

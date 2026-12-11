@@ -72,6 +72,12 @@ export const ROLE_DEFS: R[] = [
   ["music", "MUSIC", "Media", "Now playing from Spotify or Jellyfin."],
   ["printer", "3D PRINTER", "Home", "Bambu Lab print progress, time left and temperatures."],
   ["portwatch", "PORTWATCH", "Gaming", "How close the GTA VI PC port is, from PortWatch VI."],
+  [
+    "ai-models",
+    "AI MODELS",
+    "AI",
+    "Top AI language models from Artificial Analysis across 5 rotating pages.",
+  ],
   ["gh-activity", "CONTRIBUTIONS", "Developer", "Your GitHub contribution graph."],
   ["ci", "CI", "Developer", "Latest GitHub Actions runs."],
 ]
@@ -85,6 +91,10 @@ export function rolesFor(cfg: Config, secretSet: (p: string) => boolean): RoleIn
       return loc ? null : "Location"
     if (name === "sen") return !loc ? "Location" : cfg.iss.enabled ? null : "ISS on"
     if (name === "gh-activity" || name === "ci") return secretSet("github.token") ? null : "GitHub token"
+    if (name === "ai-models")
+      return cfg.ai_models?.enabled && secretSet("ai_models.api_key")
+        ? null
+        : "Artificial Analysis key"
     if (name === "deploys") return cfg.argocd.enabled ? null : "Argo CD"
     if (name === "jellyfin") return cfg.jellyfin.enabled && cfg.jellyfin.url ? null : "Jellyfin address"
     if (name === "printer")
@@ -179,6 +189,7 @@ export function defaultConfig(): Config {
       tailnet_address: "100.125.40.71",
     },
     github: { enabled: true, token: null, poll_secs: 60, ci_repos: ["SilkePilon/RackScreen"] },
+    ai_models: { enabled: false, api_key: null, poll_secs: 21600, page_secs: 12 },
     argocd: { enabled: true, namespace: "argocd" },
     media: {
       enabled: false,

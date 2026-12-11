@@ -17,10 +17,11 @@ use serde_json::{Map, Value};
 use crate::{ApiError, ApiResult, AppState};
 
 /// Dotted paths of the fields that never reach the browser.
-pub const SECRET_PATHS: [&str; 12] = [
+pub const SECRET_PATHS: [&str; 13] = [
     "qbittorrent.pass",
     "electricity.token",
     "github.token",
+    "ai_models.api_key",
     "media.radarr.api_key",
     "media.sonarr.api_key",
     "media.lidarr.api_key",

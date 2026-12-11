@@ -192,6 +192,13 @@ export interface ScreenCfg {
   hflip: boolean
   hz: number
 }
+export interface AiModelsCfg {
+  enabled: boolean
+  api_key: Secret
+  poll_secs: number
+  page_secs: number
+}
+
 export interface WebCfg {
   enabled: boolean
   bind: string
@@ -215,6 +222,7 @@ export interface Config {
   sen?: { fps: number }
   /** Always sent by GET /api/config, even when the file leaves it out. */
   power: PowerCfg
+  ai_models: AiModelsCfg
   github: GithubCfg
   argocd: ArgocdCfg
   media: MediaCfg
@@ -236,6 +244,7 @@ export const SECRET_PATHS = [
   "qbittorrent.pass",
   "electricity.token",
   "github.token",
+  "ai_models.api_key",
   "media.radarr.api_key",
   "media.sonarr.api_key",
   "media.lidarr.api_key",

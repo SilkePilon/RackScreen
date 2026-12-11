@@ -92,6 +92,8 @@ pub enum Role {
     PortWatch,
     /// Rack power draw from the UPS, today as a 24-hour clock.
     Watts,
+    /// Top AI language models from Artificial Analysis (5 rotating pages).
+    AiModels,
     /// `gif:<name>`: the GIF at this index of the config's `gifs:` list. Not
     /// in `ALL`; the config knows which exist and what they are called.
     Gif(u16),
@@ -101,7 +103,7 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Role; 33] = [
+    pub const ALL: [Role; 34] = [
         Role::Cpu,
         Role::Mem,
         Role::Pods,
@@ -135,6 +137,7 @@ impl Role {
         Role::Sen,
         Role::PortWatch,
         Role::Watts,
+        Role::AiModels,
     ];
 
     /// Position in `ALL`; `Gif(i)` and `Ha(i)` count on after it, taking
@@ -190,6 +193,7 @@ impl Role {
             Role::Sen => "SEN LIVE",
             Role::PortWatch => "PORTWATCH",
             Role::Watts => "WATTS",
+            Role::AiModels => "AI MODELS",
             Role::Gif(_) => "GIF",
             Role::Ha(_) => "HOME",
         }
@@ -232,6 +236,7 @@ impl Role {
             Role::Sen => "ms-videocam",
             Role::PortWatch => "ms-sports_esports",
             Role::Watts => "ms-bolt",
+            Role::AiModels => "ms-psychology",
             Role::Gif(_) => "ms-gif_box",
             // the screen picks one by the entity's domain and device class
             Role::Ha(_) => "ms-home",
@@ -273,6 +278,7 @@ impl Role {
             Role::Sen => "sen",
             Role::PortWatch => "portwatch",
             Role::Watts => "watts",
+            Role::AiModels => "ai-models",
             // `gif:<name>` and `ha:<name>` come from the config (`Config::role_name`).
             Role::Gif(_) => "gif",
             Role::Ha(_) => "ha",
@@ -446,10 +452,15 @@ mod tests {
     }
 
     #[test]
-    fn thirty_three_roles_with_unique_names() {
-        assert_eq!(Role::ALL.len(), 33);
+    fn thirty_four_roles_with_unique_names() {
+        assert_eq!(Role::ALL.len(), 34);
         let names: std::collections::HashSet<&str> = Role::ALL.iter().map(|r| r.name()).collect();
-        assert_eq!(names.len(), 33);
+        assert_eq!(names.len(), 34);
+        assert_eq!(Role::parse("ai-models"), Some(Role::AiModels));
+        assert_eq!(Role::AiModels.icon(), "ms-psychology");
+        assert_eq!(Role::AiModels.title(), "AI MODELS");
+        assert!(!Role::AiModels.is_cluster() && !Role::AiModels.is_sky());
+        assert_eq!(Role::ALL[33], Role::AiModels);
         assert_eq!(Role::parse("watts"), Some(Role::Watts));
         assert_eq!(Role::Watts.icon(), "ms-bolt");
         assert_eq!(Role::Watts.title(), "WATTS");

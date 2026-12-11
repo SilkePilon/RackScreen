@@ -195,6 +195,8 @@ impl Monitor {
             location_present: matches!(source, SourceKind::Fake) || cfg.location().is_some(),
             github_token_present: matches!(source, SourceKind::Fake)
                 || (cfg.github.enabled && !cfg.github.token.is_empty()),
+            ai_models_token_present: matches!(source, SourceKind::Fake) || cfg.ai_models.ready(),
+            ai_models_page_secs: cfg.ai_models.effective_page_secs(),
             arr_configured: matches!(source, SourceKind::Fake) || cfg.media.keyed(),
             jellyfin_configured: matches!(source, SourceKind::Fake)
                 || (cfg.jellyfin.enabled && !cfg.jellyfin.url.trim().is_empty()),
@@ -429,6 +431,17 @@ fn spawn_external_sources(runtime: &tokio::runtime::Runtime, cfg: &Config, ctx: 
             },
             ctx.clone(),
         ));
+    }
+    if cfg.ai_models.ready() {
+        runtime.spawn(rackscreen_sources::ai_models::run_ai_models(
+            rackscreen_sources::ai_models::AiModelsConfig {
+                api_key: cfg.ai_models.api_key.trim().to_string(),
+                poll_secs: cfg.ai_models.effective_poll_secs(),
+            },
+            ctx.clone(),
+        ));
+    } else if cfg.ai_models.enabled {
+        tracing::warn!("ai_models enabled but no api_key set; ai-models screen stays on set-token");
     }
     if cfg.jellyfin.enabled && !cfg.jellyfin.url.trim().is_empty() {
         runtime.spawn(rackscreen_sources::jellyfin::run_jellyfin(

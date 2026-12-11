@@ -79,9 +79,23 @@ icons!(
     "ms-lock",
     "ms-schedule",
     "ms-sports_esports",
+    "ms-psychology",
     "brand-amd",
     "brand-nvidia",
     "brand-intel",
+    "ai-sparkle",
+    "ai-anthropic",
+    "ai-openai",
+    "ai-google",
+    "ai-xai",
+    "ai-deepseek",
+    "ai-meta",
+    "ai-minimax",
+    "ai-kimi",
+    "ai-qwen",
+    "ai-mistral",
+    "ai-zhipu",
+    "ai-stepfun",
 );
 
 #[cfg(test)]

@@ -176,6 +176,8 @@ fn four_screens_sustain_60fps_on_shared_spi_buses() {
         token_present: false,
         location_present: false,
         github_token_present: false,
+        ai_models_token_present: false,
+        ai_models_page_secs: 12.0,
         arr_configured: false,
         jellyfin_configured: false,
         music_configured: false,

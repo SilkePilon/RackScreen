@@ -1,4 +1,5 @@
 //! RackScreen core: state, events, animation and scene description. No I/O.
+pub mod ai_models;
 pub mod anim;
 pub mod electricity;
 pub mod event;

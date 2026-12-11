@@ -34,6 +34,7 @@ const router = createBrowserRouter([
       { path: "integrations/media", element: lazy(() => import("@/pages/integrations/media")) },
       { path: "integrations/spotify", element: lazy(() => import("@/pages/integrations/spotify")) },
       { path: "integrations/github", element: lazy(() => import("@/pages/integrations/github")) },
+      { path: "integrations/ai-models", element: lazy(() => import("@/pages/integrations/ai-models")) },
       { path: "integrations/gifs", element: lazy(() => import("@/pages/integrations/gifs")) },
       { path: "connections/tailscale", element: lazy(() => import("@/pages/connections/tailscale")) },
       { path: "logs", element: lazy(() => import("@/pages/logs")) },

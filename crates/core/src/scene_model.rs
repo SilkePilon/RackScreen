@@ -73,6 +73,7 @@ impl crate::model::Model {
             // without a picture it draws the ISS globe, with that role's states
             Role::Sen => false,
             Role::PortWatch => self.portwatch().is_none(),
+            Role::AiModels => self.ai_models().is_none(),
             Role::Watts => self.live_watts().is_none(),
         }
     }
@@ -239,6 +240,7 @@ impl crate::model::Model {
         let why = if role.is_sky() && !self.location_present() {
             NoData::Location
         } else if (matches!(role, Role::GhActivity | Role::Ci) && !self.github_token_present())
+            || (role == Role::AiModels && !self.ai_models_token_present())
             || (electricity && !self.token_present())
         {
             NoData::Token

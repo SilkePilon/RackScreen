@@ -302,6 +302,10 @@ pub struct RenderLoop {
     pub location_present: bool,
     /// A GitHub token is configured; without one `gh-activity` shows a key.
     pub github_token_present: bool,
+    /// An Artificial Analysis API key is configured; without one `ai-models` shows a key.
+    pub ai_models_token_present: bool,
+    /// Seconds each page of the `ai-models` screen stays up before rotating.
+    pub ai_models_page_secs: Secs,
     /// An arr API key is configured: the media card never shows the torrent.
     pub arr_configured: bool,
     /// `jellyfin.url` is set; without it the role says "Check config".
@@ -437,6 +441,8 @@ impl RenderLoop {
         model.set_token_present(self.token_present);
         model.set_location_present(self.location_present);
         model.set_github_token_present(self.github_token_present);
+        model.set_ai_models_token_present(self.ai_models_token_present);
+        model.set_ai_models_page_secs(self.ai_models_page_secs);
         model.set_arr_configured(self.arr_configured);
         model.set_jellyfin_configured(self.jellyfin_configured);
         model.set_printer_configured(self.printer_configured);
