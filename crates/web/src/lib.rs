@@ -5,6 +5,7 @@
 pub mod auth;
 pub mod bambu;
 pub mod config_api;
+pub mod config_patch;
 pub mod control;
 pub mod gif_memory;
 pub mod gif_search;
@@ -85,7 +86,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/shows/{id}/card.png", get(show_cards::card))
         .route(
             "/config",
-            get(config_api::get_config).put(config_api::put_config),
+            get(config_api::get_config)
+                .put(config_api::put_config)
+                .patch(config_api::patch_config),
         )
         .route(
             "/config/yaml",

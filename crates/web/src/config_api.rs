@@ -1,19 +1,23 @@
-//! `/api/config`: the config as JSON with secrets masked, saving with a hot
-//! restart, the raw YAML, and validation without saving.
+//! `/api/config`: the config as JSON with secrets masked, saving (whole or
+//! some paths) and applying it, the raw YAML, and validation without saving.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::State;
 use axum::http::header::SET_COOKIE;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use rackscreen_app::config::Config;
 use rackscreen_app::hub::SupervisorCmd;
+use rackscreen_app::live::{apply_kind, ApplyKind};
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 
+use crate::config_patch::{patched, unexpected, PatchBody};
 use crate::{ApiError, ApiResult, AppState};
 
 /// Dotted paths of the fields that never reach the browser.
@@ -33,8 +37,12 @@ pub const SECRET_PATHS: [&str; 13] = [
     "gif_search.tenor_key",
 ];
 
-fn get_path<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
-    path.split('.').try_fold(v, |cur, k| cur.get(k))
+/// The value at a dotted path; a number is a place in a list.
+pub fn get_path<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
+    path.split('.').try_fold(v, |cur, k| match cur {
+        Value::Array(a) => a.get(k.parse::<usize>().ok()?),
+        _ => cur.get(k),
+    })
 }
 
 fn get_path_mut<'a>(v: &'a mut Value, path: &str) -> Option<&'a mut Value> {
@@ -92,33 +100,44 @@ pub fn merge_secrets(incoming: &mut Value, stored: &Value) {
     }
 }
 
-/// `{ "config": ..., "secrets": ... }` for `cfg`.
-pub fn masked(cfg: &Config) -> Result<(Value, Map<String, Value>), ApiError> {
+/// `cfg` as JSON, secrets included.
+pub fn to_json(cfg: &Config) -> Result<Value, ApiError> {
     let mut v = serde_json::to_value(cfg).map_err(|e| ApiError::internal(e.to_string()))?;
     // a default `power:` block is skipped in the file; the UI still needs it
     if v.get("power").is_none() {
         v["power"] =
             serde_json::to_value(&cfg.power).map_err(|e| ApiError::internal(e.to_string()))?;
     }
+    Ok(v)
+}
+
+/// `cfg` as JSON without its secrets, and which of them are set.
+pub fn masked(cfg: &Config) -> Result<(Value, Map<String, Value>), ApiError> {
+    let mut v = to_json(cfg)?;
     let secrets = mask_secrets(&mut v);
     Ok((v, secrets))
 }
 
-/// What a save needs: the monitor only, the whole process (the `web:`
-/// block changed), or nothing (no change, or only `gif_search:`, which the
-/// web server reads from the file on every search).
-pub fn restart_kind(old: &Config, new: &Config) -> &'static str {
-    let monitor_sees = Config {
-        gif_search: new.gif_search.clone(),
-        ..old.clone()
-    };
-    if old.web != new.web {
-        "process"
-    } else if monitor_sees != *new {
-        "monitor"
-    } else {
-        "none"
+/// What of the running service starts over: `none`, `monitor` or `process`.
+fn restart(kind: ApplyKind) -> &'static str {
+    match kind {
+        ApplyKind::None | ApplyKind::Live => "none",
+        ApplyKind::Monitor | ApplyKind::Process => kind.name(),
     }
+}
+
+/// A short hash of the config file, so a client sees that it changed, also
+/// when it was edited over SSH.
+pub fn config_rev(path: &Path) -> String {
+    let text = std::fs::read(path).unwrap_or_default();
+    hex::encode(&Sha256::digest(&text)[..8])
+}
+
+/// `{ "config": ..., "secrets": ..., "rev": ... }` for the stored `cfg`.
+fn answer(state: &AppState, cfg: &Config) -> Result<Value, ApiError> {
+    let (config, secrets) = masked(cfg)?;
+    let rev = config_rev(&state.hub.config_path);
+    Ok(json!({ "config": config, "secrets": secrets, "rev": rev }))
 }
 
 fn load_stored(state: &AppState) -> Result<Config, ApiError> {
@@ -128,10 +147,7 @@ fn load_stored(state: &AppState) -> Result<Config, ApiError> {
 
 pub async fn get_config(State(state): State<Arc<AppState>>) -> ApiResult<Value> {
     let cfg = load_stored(&state)?;
-    let (config, secrets) = masked(&cfg)?;
-    Ok(Json(
-        serde_json::json!({ "config": config, "secrets": secrets }),
-    ))
+    Ok(Json(answer(&state, &cfg)?))
 }
 
 #[derive(Deserialize)]
@@ -178,7 +194,7 @@ fn check_armed(stored: &Config, cfg: &Config) -> Result<(), ApiError> {
     let unguarded = |c: &Config| c.power.mode == Mode::Armed && c.web.password.is_empty();
     if unguarded(cfg) && !unguarded(stored) {
         return Err(ApiError(
-            axum::http::StatusCode::FORBIDDEN,
+            StatusCode::FORBIDDEN,
             crate::power::NEEDS_PASSWORD.into(),
         ));
     }
@@ -187,20 +203,16 @@ fn check_armed(stored: &Config, cfg: &Config) -> Result<(), ApiError> {
 
 /// Every candidate config, from the form or the YAML editor, goes through
 /// here before it is called valid or saved: validation plus the bind check.
-/// Returns the restart a save would need.
-fn check(state: &AppState, stored: &Config, cfg: &Config) -> Result<&'static str, ApiError> {
+fn check(state: &AppState, stored: &Config, cfg: &Config) -> Result<(), ApiError> {
     cfg.validate()?;
     check_armed(stored, cfg)?;
-    check_bind(stored, cfg, state.port)?;
-    Ok(restart_kind(stored, cfg))
+    check_bind(stored, cfg, state.port)
 }
 
 /// The incoming JSON merged with the stored secrets, normalised and checked.
 fn parse_incoming(state: &AppState, mut incoming: Value) -> Result<(Config, Config), ApiError> {
     let stored = load_stored(state)?;
-    let stored_json =
-        serde_json::to_value(&stored).map_err(|e| ApiError::internal(e.to_string()))?;
-    merge_secrets(&mut incoming, &stored_json);
+    merge_secrets(&mut incoming, &to_json(&stored)?);
     let mut cfg: Config = serde_json::from_value(incoming)
         .map_err(|e| ApiError::bad_request(format!("config: {e}")))?;
     cfg.normalize()?;
@@ -216,16 +228,16 @@ fn parse_yaml(state: &AppState, yaml: &str) -> Result<(Config, Config), ApiError
     Ok((stored, cfg))
 }
 
-/// Save `cfg`, update the password, ask the supervisor, answer. A password
+/// Save `cfg`, update the password, have it applied, answer. A password
 /// change keeps the session that made it (or starts one when the request
 /// had none, e.g. the first password set) and ends every other.
-async fn save_and_restart(
+async fn save_and_apply(
     state: &Arc<AppState>,
     headers: &HeaderMap,
     stored: Config,
     cfg: Config,
 ) -> Result<Response, ApiError> {
-    let kind = restart_kind(&stored, &cfg);
+    let kind = apply_kind(&stored, &cfg);
     let mut new_cookie = None;
     if stored != cfg {
         cfg.save(&state.hub.config_path)
@@ -237,14 +249,20 @@ async fn save_and_restart(
             new_cookie = Some(state.new_session());
         }
     }
-    let (config, secrets) = masked(&cfg)?;
-    match kind {
-        "monitor" => {
-            if !state.hub.request(SupervisorCmd::RestartMonitor) {
-                tracing::warn!("config saved, but no supervisor to restart the monitor");
-            }
+    let mut body = answer(state, &cfg)?;
+    body["restart"] = restart(kind).into();
+    body["apply"] = kind.name().into();
+    let ask = |cmd| {
+        if !state.hub.request(cmd) {
+            tracing::warn!("config saved, but no supervisor to apply it");
         }
-        "process" => {
+    };
+    match kind {
+        ApplyKind::None => {}
+        // the supervisor compares with what runs, and restarts the monitor
+        // when it has to; two quick saves then restart it only once
+        ApplyKind::Live | ApplyKind::Monitor => ask(SupervisorCmd::Apply),
+        ApplyKind::Process => {
             let hub = state.hub.clone();
             // let the answer leave first
             tokio::spawn(async move {
@@ -254,14 +272,8 @@ async fn save_and_restart(
                 }
             });
         }
-        _ => {}
     }
-    let mut resp = Json(serde_json::json!({
-        "config": config,
-        "secrets": secrets,
-        "restart": kind,
-    }))
-    .into_response();
+    let mut resp = Json(body).into_response();
     if let Some(id) = new_cookie {
         resp.headers_mut().insert(
             SET_COOKIE,
@@ -278,7 +290,27 @@ pub async fn put_config(
 ) -> Result<Response, ApiError> {
     let _lock = state.config_lock.lock().await;
     let (stored, cfg) = parse_incoming(&state, body.config)?;
-    save_and_restart(&state, &headers, stored, cfg).await
+    save_and_apply(&state, &headers, stored, cfg).await
+}
+
+/// Change some paths (`PatchBody`), all or none. When an expected value is
+/// no longer stored the answer is 409 with the config as it is now.
+pub async fn patch_config(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<PatchBody>,
+) -> Result<Response, ApiError> {
+    let _lock = state.config_lock.lock().await;
+    let stored = load_stored(&state)?;
+    let mut now = answer(&state, &stored)?;
+    if let Some(path) = unexpected(&now["config"], &body.expect) {
+        now["error"] = format!("{path} was changed somewhere else").into();
+        return Ok((StatusCode::CONFLICT, Json(now)).into_response());
+    }
+    let mut cfg = patched(&stored, body.set)?;
+    cfg.normalize()?;
+    check(&state, &stored, &cfg)?;
+    save_and_apply(&state, &headers, stored, cfg).await
 }
 
 /// `{"config": ...}` or `{"yaml": "..."}`: the same checks as the save.
@@ -299,9 +331,10 @@ pub async fn validate(
     };
     Ok(Json(match r {
         Ok((stored, cfg)) => {
-            serde_json::json!({ "ok": true, "restart": restart_kind(&stored, &cfg) })
+            let kind = apply_kind(&stored, &cfg);
+            json!({ "ok": true, "restart": restart(kind), "apply": kind.name() })
         }
-        Err(e) => serde_json::json!({ "ok": false, "error": e.1 }),
+        Err(e) => json!({ "ok": false, "error": e.1 }),
     }))
 }
 
@@ -315,7 +348,7 @@ pub async fn get_yaml(State(state): State<Arc<AppState>>) -> ApiResult<Value> {
             .to_yaml()
             .map_err(|e| ApiError::internal(format!("{e:#}")))?
     };
-    Ok(Json(serde_json::json!({ "yaml": yaml })))
+    Ok(Json(json!({ "yaml": yaml })))
 }
 
 #[derive(Deserialize)]
@@ -330,7 +363,7 @@ pub async fn put_yaml(
 ) -> Result<Response, ApiError> {
     let _lock = state.config_lock.lock().await;
     let (stored, cfg) = parse_yaml(&state, &body.yaml)?;
-    save_and_restart(&state, &headers, stored, cfg).await
+    save_and_apply(&state, &headers, stored, cfg).await
 }
 
 #[cfg(test)]
@@ -410,24 +443,23 @@ mod tests {
     }
 
     #[test]
-    fn restart_kind_follows_what_changed() {
-        let a = Config::default();
-        assert_eq!(restart_kind(&a, &a), "none");
-        let mut b = a.clone();
-        b.display.fps = 30;
-        assert_eq!(restart_kind(&a, &b), "monitor");
-        let mut c = a.clone();
-        c.web.port = 1;
-        assert_eq!(restart_kind(&a, &c), "process");
-        let mut d = b.clone();
-        d.web.password = "x".into();
-        assert_eq!(restart_kind(&a, &d), "process");
-        let mut e = a.clone();
-        e.gif_search.giphy_key = "k".into();
-        assert_eq!(
-            restart_kind(&a, &e),
-            "none",
-            "the search keys need no restart"
-        );
+    fn only_a_monitor_or_process_change_is_a_restart() {
+        use ApplyKind::*;
+        assert_eq!([None, Live].map(restart), ["none", "none"]);
+        assert_eq!([Monitor, Process].map(restart), ["monitor", "process"]);
+    }
+
+    #[test]
+    fn the_rev_follows_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let missing = config_rev(&path);
+        std::fs::write(&path, "a: 1\n").unwrap();
+        let a = config_rev(&path);
+        assert_eq!(a.len(), 16);
+        assert_ne!(a, missing);
+        assert_eq!(a, config_rev(&path));
+        std::fs::write(&path, "a: 2\n").unwrap();
+        assert_ne!(a, config_rev(&path));
     }
 }

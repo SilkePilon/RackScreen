@@ -206,7 +206,17 @@ async fn status_has_the_documented_shape() {
     let (st, _, body) = send(&f.app, get("/api/status")).await;
     assert_eq!(st, StatusCode::OK);
     for key in [
-        "monitor", "night", "screens", "links", "stats", "tiles", "host", "age_ms",
+        "monitor",
+        "night",
+        "screens",
+        "play",
+        "next_show_secs",
+        "links",
+        "stats",
+        "tiles",
+        "host",
+        "age_ms",
+        "config_rev",
     ] {
         assert!(body.get(key).is_some(), "{key} missing: {body}");
     }
@@ -252,7 +262,7 @@ async fn config_round_trip_masks_merges_and_asks_for_a_restart() {
     assert_eq!(body["config"]["display"]["fps"], 30);
     assert_eq!(body["config"]["jellyfin"]["api_key"], Value::Null);
     assert_eq!(body["secrets"]["jellyfin.api_key"], true);
-    assert_eq!(rx.try_recv().unwrap(), SupervisorCmd::RestartMonitor);
+    assert_eq!(rx.try_recv().unwrap(), SupervisorCmd::Apply);
     let stored = Config::load_or_default(&f.hub.config_path).unwrap();
     assert_eq!(stored.display.fps, 30);
     assert_eq!(
@@ -344,6 +354,97 @@ async fn config_round_trip_masks_merges_and_asks_for_a_restart() {
         StatusCode::UNAUTHORIZED,
         "the new password applies at once"
     );
+}
+
+fn patch(body: Value) -> Request<Body> {
+    post_json("PATCH", "/api/config", body, true, None)
+}
+
+#[tokio::test]
+async fn a_patch_sets_some_paths_and_applies_them() {
+    let f = fixture("");
+    let rx = f.hub.supervisor_mailbox();
+    let (_, _, before) = send(&f.app, get("/api/config")).await;
+    let (st, _, body) = send(
+        &f.app,
+        patch(json!({
+            "set": {"screens.0.roles": ["moon", "cpu"], "shows.every_mins": 20},
+            "expect": {"shows.every_mins": before["config"]["shows"]["every_mins"]},
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        (&body["apply"], &body["restart"]),
+        (&json!("live"), &json!("none"))
+    );
+    assert_eq!(
+        body["config"]["screens"][0]["roles"],
+        json!(["moon", "cpu"])
+    );
+    assert_eq!(body["config"]["github"]["token"], Value::Null);
+    assert_eq!(rx.try_recv().unwrap(), SupervisorCmd::Apply);
+    let stored = Config::load_or_default(&f.hub.config_path).unwrap();
+    assert_eq!(stored.shows.every_mins, 20);
+    assert_eq!(stored.github.token, "ghp_stored");
+    // the revision is the one the status and the config report
+    assert_ne!(body["rev"], before["rev"]);
+    let (_, _, status) = send(&f.app, get("/api/status")).await;
+    assert_eq!(status["config_rev"], body["rev"]);
+    let (_, _, now) = send(&f.app, get("/api/config")).await;
+    assert_eq!(now["rev"], body["rev"]);
+    // the same again changes nothing
+    let (_, _, body) = send(&f.app, patch(json!({"set": {"shows.every_mins": 20}}))).await;
+    assert_eq!(body["apply"], "none");
+    assert!(rx.try_recv().is_err());
+    // a hardware field opens the displays again
+    let (_, _, body) = send(&f.app, patch(json!({"set": {"display.fps": 30}}))).await;
+    assert_eq!(
+        (&body["apply"], &body["restart"]),
+        (&json!("monitor"), &json!("monitor"))
+    );
+    assert_eq!(rx.try_recv().unwrap(), SupervisorCmd::Apply);
+}
+
+#[tokio::test]
+async fn a_refused_patch_changes_nothing() {
+    let f = fixture("");
+    let rx = f.hub.supervisor_mailbox();
+    let file = || std::fs::read(&f.hub.config_path).unwrap();
+    let before = file();
+    for (set, why) in [
+        (
+            json!({"shows.every_mins": 20, "shows.nope": 1}),
+            "shows.nope",
+        ),
+        (
+            json!({"shows.every_mins": 20, "screens.0.roles": ["foo"]}),
+            "foo",
+        ),
+        (json!({"shows.every_mins": "often"}), "often"),
+    ] {
+        let (st, _, body) = send(&f.app, patch(json!({ "set": set }))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["error"].as_str().unwrap().contains(why), "{body}");
+    }
+    let (st, _, body) = send(
+        &f.app,
+        patch(json!({
+            "set": {"shows.every_mins": 20},
+            "expect": {"shows.every_mins": 99},
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert!(body["error"].as_str().unwrap().contains("shows.every_mins"));
+    assert_ne!(body["config"]["shows"]["every_mins"], 99);
+    assert_eq!(body["config"]["github"]["token"], Value::Null);
+    assert!(body["rev"].is_string() && body["secrets"].is_object());
+    // arming needs a password, on this way too
+    let (st, _, _) = send(&f.app, patch(json!({"set": {"power.mode": "armed"}}))).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(file(), before);
+    assert!(rx.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -715,7 +816,10 @@ async fn yaml_goes_through_the_same_checks_as_the_form() {
         ),
     )
     .await;
-    assert_eq!(body, json!({"ok": true, "restart": "none"}));
+    assert_eq!(
+        body,
+        json!({"ok": true, "restart": "none", "apply": "none"})
+    );
 }
 
 #[tokio::test]

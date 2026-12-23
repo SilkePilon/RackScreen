@@ -44,6 +44,10 @@ pub fn status_json(state: &AppState) -> Value {
     );
     obj.insert("age_ms".into(), age_ms.into());
     obj.insert(
+        "config_rev".into(),
+        crate::config_api::config_rev(&state.hub.config_path).into(),
+    );
+    obj.insert(
         "host".into(),
         serde_json::to_value(host::host_info()).expect("host serialises"),
     );
