@@ -634,6 +634,66 @@ async fn control_endpoints_validate_before_reaching_the_loop() {
 }
 
 #[tokio::test]
+async fn show_now_checks_then_asks_the_supervisor() {
+    use rackscreen_app::hub::{ControlHandle, HoldRequest, ScreenStatus, StatusSnapshot};
+    use rackscreen_core::theme::Role;
+    let f = fixture("");
+    let show = |body: Value| post_json("POST", "/api/control/show", body, true, None);
+    let stop = || post_json("POST", "/api/control/stop", json!({}), true, None);
+    for bad in [
+        json!({"role": "nope"}),
+        json!({"role": "gif:nope"}),
+        json!({"role": "moon", "screen": 9}),
+        json!({"role": "moon", "secs": 2}),
+        json!({"role": "moon", "secs": 301}),
+    ] {
+        let (st, _, body) = send(&f.app, show(bad)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    }
+    for req in [show(json!({"role": "moon"})), stop()] {
+        let (st, _, _) = send(&f.app, req).await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "no monitor");
+    }
+    let (events, _events) = std::sync::mpsc::channel();
+    let (control, _loop) = std::sync::mpsc::channel();
+    f.hub.set_control(Some(ControlHandle { events, control }));
+    let rx = f.hub.supervisor_mailbox();
+    let showing = |showing| {
+        f.hub.publish_status(StatusSnapshot {
+            screens: vec![ScreenStatus {
+                showing,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    };
+    for (what, why) in [("show", "show"), ("night", "night"), ("pattern", "pattern")] {
+        showing(what);
+        let (st, _, body) = send(&f.app, show(json!({"role": "moon"}))).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert!(body["error"].as_str().unwrap().contains(why), "{body}");
+    }
+    assert!(rx.try_recv().is_err());
+    showing("role");
+    // the moon is in no default loop; 30 s when not said
+    let (st, _, body) = send(&f.app, show(json!({"role": "moon"}))).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let want = |screen, role, secs| SupervisorCmd::Hold(HoldRequest { screen, role, secs });
+    assert_eq!(rx.try_recv().unwrap(), want(None, Role::Moon, 30));
+    let one = json!({"role": "cpu", "screen": 1, "secs": 300});
+    let (st, _, _) = send(&f.app, show(one)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(rx.try_recv().unwrap(), want(Some(1), Role::Cpu, 300));
+    let (st, _, _) = send(&f.app, stop()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        SupervisorCmd::Stop,
+        "in line behind the shows"
+    );
+}
+
+#[tokio::test]
 async fn a_foreign_origin_cannot_watch_or_write() {
     let f = fixture("");
     let with = |method: &str, path: &str, origin: &str| {

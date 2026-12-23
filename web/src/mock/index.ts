@@ -275,12 +275,21 @@ function validate(c: Config): string | null {
   return null
 }
 
+/** What the displays were opened with; any other change applies at once. */
+const hardware = (c: Config) =>
+  JSON.stringify([
+    c.screens.map((s) => [s.spi, s.cs, s.dc, s.rst, s.rotate, s.hflip, s.hz]),
+    c.display.fps,
+    c.display.spi_chunk,
+  ])
+
 function save(incoming: Config, fromYaml: boolean) {
   const err = validate(incoming)
   if (err) return json(400, { error: err })
   const webChanged =
     JSON.stringify({ ...state.config.web, password: null }) !==
     JSON.stringify({ ...incoming.web, password: null })
+  const restart = webChanged ? "process" : hardware(state.config) === hardware(incoming) ? "none" : "monitor"
   for (const p of SECRET_PATHS) {
     const v = getAt(incoming, p)
     if (fromYaml) {
@@ -292,9 +301,6 @@ function save(incoming: Config, fromYaml: boolean) {
   let c = structuredClone(incoming)
   for (const p of SECRET_PATHS) c = setAt(c, p, null)
   state.config = c
-  const onlySearch =
-    JSON.stringify({ ...state.config, gif_search: null }) === JSON.stringify({ ...c, gif_search: null })
-  const restart = webChanged ? "process" : onlySearch ? "none" : "monitor"
   if (webChanged) {
     state.started = Math.floor(Date.now() / 1000) + 4
     state.offline = true
@@ -303,7 +309,7 @@ function save(incoming: Config, fromYaml: boolean) {
     state.restartingUntil = Date.now() + 1500
     state.monitorSince = Math.floor(Date.now() / 1000) + 1
   }
-  pushLog("INFO", `config saved; restarting the ${restart}`)
+  pushLog("INFO", restart === "none" ? "settings applied" : `config saved; restarting the ${restart}`)
   return json(200, { config: maskedConfig(), secrets: secretsMap(), restart })
 }
 

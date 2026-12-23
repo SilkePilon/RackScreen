@@ -98,6 +98,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/control/identify", post(control::identify))
         .route("/control/pattern", post(control::pattern))
         .route("/control/role", post(control::role))
+        .route("/control/show", post(control::show))
+        .route("/control/stop", post(control::stop))
         .route("/control/play", post(control::play))
         .route("/control/transition-test", post(control::transition_test))
         .route("/control/night", post(control::night))

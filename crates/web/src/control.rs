@@ -1,12 +1,14 @@
-//! `/api/control/*`: identify, test pattern, jump to a role, play a show,
-//! a transition test, night override and a hot restart.
+//! `/api/control/*`: identify, test pattern, jump to a role, show a widget
+//! now, play a show, stop both, a transition test, night override and a hot
+//! restart.
 
 use std::sync::Arc;
 
 use axum::extract::State;
 use axum::Json;
 use rackscreen_app::config::Config;
-use rackscreen_app::hub::{Control, ControlHandle, SupervisorCmd};
+use rackscreen_app::hub::{Control, ControlHandle, HoldRequest, SupervisorCmd};
+use rackscreen_core::hold::{HoldRefused, DEFAULT_HOLD_SECS, MAX_HOLD_SECS, MIN_HOLD_SECS};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -96,6 +98,79 @@ pub async fn role(
     )
 }
 
+/// Why nothing can go over the loops now, from what the panels show.
+fn covered(showing: Option<&str>) -> Option<&'static str> {
+    match showing? {
+        "show" => Some(HoldRefused::Show.message()),
+        "night" => Some(HoldRefused::Night.message()),
+        "pattern" | "identify" => Some("The test pattern is on: turn it off first."),
+        _ => None,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ShowBody {
+    pub role: String,
+    /// One screen (0-based), or all of them when left out.
+    pub screen: Option<usize>,
+    #[serde(default = "default_hold")]
+    pub secs: u32,
+}
+
+fn default_hold() -> u32 {
+    DEFAULT_HOLD_SECS
+}
+
+/// Hold any widget over a screen's loop for a while, in that loop or not.
+pub async fn show(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ShowBody>,
+) -> ApiResult<Value> {
+    let cfg = Config::load_or_default(&state.hub.config_path)
+        .map_err(|e| ApiError::internal(format!("{e:#}")))?;
+    let role = cfg
+        .pickable_roles()
+        .into_iter()
+        .find(|r| cfg.role_name(*r) == body.role)
+        .ok_or_else(|| ApiError::bad_request(format!("unknown role '{}'", body.role)))?;
+    if body.screen.is_some_and(|i| i >= cfg.screens.len()) {
+        return Err(ApiError::bad_request(HoldRefused::NoScreen.message()));
+    }
+    if !(MIN_HOLD_SECS..=MAX_HOLD_SECS).contains(&body.secs) {
+        return Err(ApiError::bad_request(format!(
+            "secs must be {MIN_HOLD_SECS} to {MAX_HOLD_SECS}"
+        )));
+    }
+    handle(&state)?;
+    let outage = state.hub.power_status().and_then(|p| p.view);
+    if outage.is_some_and(|v| v.takeover) {
+        return Err(ApiError::conflict(HoldRefused::Power.message()));
+    }
+    let status = state.hub.status();
+    if let Some(why) = covered(status.screens.first().map(|s| s.showing)) {
+        return Err(ApiError::conflict(why));
+    }
+    // the supervisor starts the widget's source when no loop needs it
+    let asked = state.hub.request(SupervisorCmd::Hold(HoldRequest {
+        screen: body.screen,
+        role,
+        secs: body.secs,
+    }));
+    if !asked {
+        return Err(ApiError::unavailable("no supervisor is listening"));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// End every widget shown that way and the running show.
+pub async fn stop(State(state): State<Arc<AppState>>) -> ApiResult<Value> {
+    handle(&state)?;
+    if !state.hub.request(SupervisorCmd::Stop) {
+        return Err(ApiError::unavailable("no supervisor is listening"));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
 #[derive(Deserialize)]
 pub struct PlayBody {
     pub show: String,
@@ -128,7 +203,7 @@ pub async fn night(
             )))
         }
     };
-    // kept in the hub, so a monitor restart (every config save) keeps it;
+    // kept in the hub, so a monitor restart keeps it;
     // without a running loop it applies once the monitor is back
     let applied = state.hub.set_night_override(v);
     Ok(Json(json!({ "ok": true, "applied": applied })))
@@ -147,13 +222,8 @@ pub fn transition_test_refusal(
     roles: impl Fn(usize) -> Option<usize>,
     screens: usize,
 ) -> Option<String> {
-    match showing {
-        Some("show") => return Some("Wait for the show to finish first.".into()),
-        Some("night") => return Some("The panels are asleep: switch night mode off first.".into()),
-        Some("pattern" | "identify") => {
-            return Some("The test pattern is on: turn it off first.".into())
-        }
-        _ => {}
+    if let Some(why) = covered(showing) {
+        return Some(why.into());
     }
     match screen {
         Some(i) if i >= screens => Some(format!("There is no screen {}.", i + 1)),

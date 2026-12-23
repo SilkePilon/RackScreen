@@ -315,9 +315,14 @@ The running service serves a website on port 8740 (`web:` in the config; `bind: 
 - **Power** — the UPS safe shutdown: status and actions, the setup checklist, triggers with recommendations, history; see [UPS safe shutdown](#ups-safe-shutdown).
 - **Display**, **Shows**, **Logs** (live stream with level filter and search) and **System** (version and one-click update, web password, the raw YAML with validation, config backup and restore, restart).
 
-Saving validates the config, writes it atomically and restarts the monitor in-process (about a second; the panels go dark briefly) while the website stays up. A change to the `web:` block restarts the whole process; systemd brings it back and the page reconnects. Secrets (tokens, API keys, passwords) are never sent to the browser; a field shows whether one is set and can be replaced or cleared.
+Saving validates the config, writes it atomically and changes the running panels over to it at once: they keep their picture, and only sources whose settings changed fetch again. A change to the number of screens, their wiring, rotation or SPI clock, or to `display.fps` or `display.spi_chunk` opens the displays again (about a second; the panels go dark briefly) while the website stays up. A change to the `web:` block restarts the whole process; systemd brings it back and the page reconnects. Secrets (tokens, API keys, passwords) are never sent to the browser; a field shows whether one is set and can be replaced or cleared.
 
-Everything the UI does is a JSON API under `/api` (`/api/status`, `/api/config`, `/api/control/...`, `/api/live` for frames, `/api/logs/stream` for logs). Non-GET requests need the header `X-RackScreen: 1`; with a password set, a session cookie.
+Everything the UI does is a JSON API under `/api` (`/api/status`, `/api/config`, `/api/control/...`, `/api/live` for frames, `/api/logs/stream` for logs). `PATCH /api/config` changes a few settings by path, `POST /api/control/show` puts any widget on one screen or all of them for 3 to 300 seconds, and `POST /api/control/stop` ends that and a running show. Non-GET requests need the header `X-RackScreen: 1`; with a password set, a session cookie.
+
+    curl -X PATCH http://<pi>:8740/api/config -H 'X-RackScreen: 1' -H 'Content-Type: application/json' \
+      -d '{"set": {"screens.0.roles": ["cpu", "moon"], "shows.every_mins": 20}}'
+    curl -X POST http://<pi>:8740/api/control/show -H 'X-RackScreen: 1' -H 'Content-Type: application/json' \
+      -d '{"role": "weather", "screen": 0, "secs": 30}'
 
 ## Tailscale
 

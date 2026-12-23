@@ -189,7 +189,7 @@ export default function YamlEditor() {
           {check.state === "ok" && (
             <>
               <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-success" />
-              <span className="text-muted-foreground">Valid. Saving restarts the panels.</span>
+              <span className="text-muted-foreground">Valid. Most changes show at once.</span>
             </>
           )}
           {check.state === "error" && (

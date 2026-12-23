@@ -385,7 +385,7 @@ function ConfigSection() {
           <AlertDialogHeader>
             <AlertDialogTitle>Restore {pending?.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              It replaces the whole config, secrets included, after it passes validation. The panels restart.
+              It replaces the whole config, secrets included, after it passes validation.
               {d.changes.length > 0 && " Unsaved changes on the other pages are dropped."}
             </AlertDialogDescription>
           </AlertDialogHeader>

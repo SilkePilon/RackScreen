@@ -286,7 +286,7 @@ pub struct ControlHandle {
 
 // ---------------------------------------------------------------- status
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq, Default)]
 pub struct ScreenStatus {
     pub index: usize,
     pub role: String,
