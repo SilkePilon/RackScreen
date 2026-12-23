@@ -1,6 +1,7 @@
 //! Events emitted by sources and folded into the model.
 
 use crate::electricity::Source;
+use crate::links::Reason;
 use crate::theme::Role;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -345,6 +346,40 @@ pub enum LinkTarget {
     Rain,
     Github,
     ArgoCd,
+    Ups,
+    Iss,
+    Sen,
+    Jellyfin,
+    /// Radarr, Sonarr and Lidarr.
+    Arr,
+    HomeAssistant,
+    Spotify,
+    Bambu,
+    AiModels,
+    PortWatch,
+}
+
+impl LinkTarget {
+    pub const ALL: [LinkTarget; 18] = [
+        LinkTarget::K8sApi,
+        LinkTarget::Prometheus,
+        LinkTarget::QBittorrent,
+        LinkTarget::Electricity,
+        LinkTarget::Weather,
+        LinkTarget::Rain,
+        LinkTarget::Github,
+        LinkTarget::ArgoCd,
+        LinkTarget::Ups,
+        LinkTarget::Iss,
+        LinkTarget::Sen,
+        LinkTarget::Jellyfin,
+        LinkTarget::Arr,
+        LinkTarget::HomeAssistant,
+        LinkTarget::Spotify,
+        LinkTarget::Bambu,
+        LinkTarget::AiModels,
+        LinkTarget::PortWatch,
+    ];
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -537,9 +572,11 @@ pub enum Event {
     TorrentDone {
         name: String,
     },
+    /// A source got a good answer, or stopped getting them.
     Link {
         target: LinkTarget,
         up: bool,
+        reason: Option<Reason>,
     },
     /// Library counts from the scraparr exporter.
     MediaLibrary {
@@ -646,6 +683,24 @@ pub enum Event {
     PortWatch(crate::portwatch::PortWatchSnapshot),
     /// Top AI language models from Artificial Analysis.
     AiModels(Box<crate::ai_models::AiModelsSnapshot>),
+}
+
+impl Event {
+    pub fn link_up(target: LinkTarget) -> Event {
+        Event::Link {
+            target,
+            up: true,
+            reason: None,
+        }
+    }
+
+    pub fn link_down(target: LinkTarget, reason: impl Into<Option<Reason>>) -> Event {
+        Event::Link {
+            target,
+            up: false,
+            reason: reason.into(),
+        }
+    }
 }
 
 /// What the SEN stream source reports.

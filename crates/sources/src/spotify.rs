@@ -6,16 +6,19 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use rackscreen_core::event::{Event, MusicSource, Track};
+use rackscreen_core::event::{Event, LinkTarget, MusicSource, Track};
+use rackscreen_core::links::{Fault, Reason};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::cover::CoverCache;
+use crate::electricity::HttpStatus;
 use crate::http::client;
+use crate::link::{http_status, why, LinkPoll};
 use crate::SourceCtx;
 
 pub const AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
@@ -302,7 +305,11 @@ pub fn parse_player(status: u16, body: &str) -> Result<Option<SpotifyItem>> {
         return Ok(None);
     }
     if !(200..300).contains(&status) {
-        bail!("player: http {status}");
+        return Err(HttpStatus {
+            status,
+            body: "player".into(),
+        }
+        .into());
     }
     let v: Value = serde_json::from_str(body).context("player json")?;
     let Some(item) = v.get("item").filter(|i| i.is_object()) else {
@@ -547,10 +554,21 @@ impl Offline {
     }
 }
 
+fn trouble(e: &anyhow::Error) -> Reason {
+    if is_login_error(e) {
+        Reason::new(Fault::Denied, "RackScreen is not logged in to Spotify.")
+    } else if e.is::<RateLimited>() {
+        http_status("Spotify", 429)
+    } else {
+        why("Spotify", e)
+    }
+}
+
 pub async fn run_spotify(cfg: SpotifyConfig, ctx: SourceCtx) {
     let mut covers = CoverCache::default();
     let mut prev: Option<Track> = None;
     let mut last_err: Option<String> = None;
+    let mut link = LinkPoll::new(LinkTarget::Spotify, "Spotify");
     let mut offline = Offline::new(Instant::now());
     loop {
         if ctx.shutdown.is_cancelled() {
@@ -559,6 +577,7 @@ pub async fn run_spotify(cfg: SpotifyConfig, ctx: SourceCtx) {
         let wait = match poll_once(&cfg, &mut covers, &mut prev).await {
             Ok((track, wait)) => {
                 offline.ok(Instant::now());
+                ctx.emit(link.ok());
                 if last_err.take().is_some() {
                     tracing::info!("spotify: polling again");
                 }
@@ -574,6 +593,7 @@ pub async fn run_spotify(cfg: SpotifyConfig, ctx: SourceCtx) {
                     tracing::warn!("spotify: {msg}");
                     last_err = Some(msg);
                 }
+                ctx.emit_all(link.failed_for(trouble(&e)));
                 if is_login_error(&e) {
                     prev = None;
                     ctx.emit(Event::Music {

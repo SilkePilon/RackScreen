@@ -2,11 +2,15 @@
 
 use std::time::Duration;
 
-use rackscreen_core::event::{CoverRef, Event, JfKind, JfSession, JfStatus, MusicSource, Track};
+use rackscreen_core::event::{
+    CoverRef, Event, JfKind, JfSession, JfStatus, LinkTarget, MusicSource, Track,
+};
+use rackscreen_core::links::{Fault, Reason};
 use serde_json::Value;
 
 use crate::cover::CoverCache;
 use crate::http::client;
+use crate::link::LinkPoll;
 use crate::SourceCtx;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -218,6 +222,7 @@ fn unix_now() -> i64 {
 
 pub async fn run_jellyfin(cfg: JellyfinConfig, ctx: SourceCtx) {
     let mut last: Option<JfStatus> = None;
+    let mut link = LinkPoll::new(LinkTarget::Jellyfin, "Jellyfin");
     let mut covers = CoverCache::default();
     let mut prev_track: Option<Track> = None;
     loop {
@@ -257,6 +262,16 @@ pub async fn run_jellyfin(cfg: JellyfinConfig, ctx: SourceCtx) {
                     }
                 }
                 last = Some(*status);
+            }
+            match status {
+                JfStatus::Ok => ctx.emit(link.ok()),
+                JfStatus::Offline => ctx.emit_all(link.failed_for(Reason::new(
+                    Fault::Unreachable,
+                    format!("Jellyfin does not answer at {}", cfg.url.trim()),
+                ))),
+                JfStatus::Unauthorized => ctx.emit_all(
+                    link.failed_for(Reason::new(Fault::Denied, "Jellyfin refuses the API key.")),
+                ),
             }
         }
         ctx.emit(ev);

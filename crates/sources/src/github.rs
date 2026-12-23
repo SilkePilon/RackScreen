@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use crate::electricity::{backoff_secs, token_rejected, HttpStatus};
 use crate::http::client;
+use crate::link::LinkPoll;
 use crate::SourceCtx;
 
 const GRAPHQL: &str = "https://api.github.com/graphql";
@@ -541,7 +542,7 @@ pub async fn run_github(cfg: GithubConfig, ctx: SourceCtx) {
     let mut events = EventTracker::default();
     let mut runs = RunTracker::default();
     let mut repos: Vec<String> = Vec::new();
-    let mut failures = 0u32;
+    let mut link = LinkPoll::new(LinkTarget::Github, "GitHub");
     let mut warned_about_token = false;
     let mut last_calendar: Option<std::time::Instant> = None;
     let mut ci_repos: Vec<String> = cfg.ci_repos.clone();
@@ -623,15 +624,10 @@ pub async fn run_github(cfg: GithubConfig, ctx: SourceCtx) {
         .await;
         match step {
             Ok(()) => {
-                failures = 0;
                 warned_about_token = false;
-                ctx.emit(Event::Link {
-                    target: LinkTarget::Github,
-                    up: true,
-                });
+                ctx.emit(link.ok());
             }
             Err(e) => {
-                failures += 1;
                 let rejection = token_rejected(&e);
                 let rejected = rejection.is_some();
                 match rejection {
@@ -644,13 +640,8 @@ pub async fn run_github(cfg: GithubConfig, ctx: SourceCtx) {
                     Some(_) => tracing::debug!("github: {e:#}"),
                     None => tracing::warn!("github: {e:#}"),
                 }
-                if failures >= 2 || rejected {
-                    ctx.emit(Event::Link {
-                        target: LinkTarget::Github,
-                        up: false,
-                    });
-                }
-                wait = backoff_secs(cfg.poll_secs, failures, rejected);
+                ctx.emit_all(link.failed(&e));
+                wait = backoff_secs(cfg.poll_secs, link.failures(), rejected);
             }
         }
         tokio::select! {

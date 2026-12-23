@@ -6,9 +6,11 @@ use std::time::Duration;
 
 use anyhow::Result;
 use kube::Client;
-use rackscreen_core::event::{Download, Event};
+use rackscreen_core::event::{Download, Event, LinkTarget};
 use serde_json::Value;
 
+use crate::electricity::HttpStatus;
+use crate::link::{why, LinkPoll};
 use crate::tunnel::{find_pod_for_service, Tunnel};
 use crate::SourceCtx;
 
@@ -25,6 +27,14 @@ impl ArrKind {
             ArrKind::Radarr => "radarr",
             ArrKind::Sonarr => "sonarr",
             ArrKind::Lidarr => "lidarr",
+        }
+    }
+    /// The name for people.
+    pub fn title(self) -> &'static str {
+        match self {
+            ArrKind::Radarr => "Radarr",
+            ArrKind::Sonarr => "Sonarr",
+            ArrKind::Lidarr => "Lidarr",
         }
     }
     /// The queue page, with the joins that carry the human titles.
@@ -236,12 +246,13 @@ impl AppLink {
                 return Err(e);
             }
         };
-        anyhow::ensure!(
-            r.status == 200,
-            "{} queue HTTP {}",
-            self.app.kind.name(),
-            r.status
-        );
+        if r.status != 200 {
+            return Err(HttpStatus {
+                status: r.status,
+                body: format!("{} queue", self.app.kind.name()),
+            }
+            .into());
+        }
         Ok(parse_queue(self.app.kind, &r.body))
     }
 }
@@ -253,20 +264,29 @@ pub async fn run_arr(client: Client, cfg: ArrConfig, ctx: SourceCtx) {
         .map(|app| AppLink { app, tunnel: None })
         .collect();
     let mut tracker = QueueTracker::default();
+    let mut state = LinkPoll::new(LinkTarget::Arr, "The download apps");
     loop {
         if ctx.shutdown.is_cancelled() {
             return;
         }
         let mut items: Vec<QueueItem> = Vec::new();
         let mut any_ok = false;
+        let mut trouble = None;
         for link in &mut links {
             match link.queue(&client, &cfg.namespace).await {
                 Ok(q) => {
                     any_ok = true;
                     items.extend(q);
                 }
-                Err(e) => tracing::warn!("{}: {e:#}", link.app.kind.name()),
+                Err(e) => {
+                    tracing::warn!("{}: {e:#}", link.app.kind.name());
+                    trouble.get_or_insert_with(|| why(link.app.kind.title(), &e));
+                }
             }
+        }
+        match trouble {
+            Some(reason) => ctx.emit_all(state.failed_for(reason)),
+            None => ctx.emit(state.ok()),
         }
         if any_ok {
             ctx.emit_all(tracker.diff(&items));

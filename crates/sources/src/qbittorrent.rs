@@ -6,8 +6,11 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use kube::Client;
 use rackscreen_core::event::{Event, LinkTarget, Torrent};
+use rackscreen_core::links::Fault;
 use serde::Deserialize;
 
+use crate::electricity::HttpStatus;
+use crate::link::{because, why, LinkPoll};
 use crate::tunnel::{find_pod_for_service, Tunnel};
 use crate::SourceCtx;
 
@@ -152,12 +155,24 @@ impl Session {
                 &[("referer", origin.as_str()), ("origin", origin.as_str())],
             )
             .await?;
-        anyhow::ensure!(
-            login_ok(r.status, &r.body),
-            "login HTTP {} {:?}",
-            r.status,
-            r.body.trim()
-        );
+        if !login_ok(r.status, &r.body) {
+            tracing::debug!("qbittorrent: login HTTP {} {:?}", r.status, r.body.trim());
+            // a wrong password is 200 "Fails.", a banned address 403
+            return Err(match r.status {
+                200 | 401 | 403 => because(
+                    Fault::Denied,
+                    format!(
+                        "qBittorrent refuses the user name or password (HTTP {}).",
+                        r.status
+                    ),
+                ),
+                status => HttpStatus {
+                    status,
+                    body: "login".into(),
+                }
+                .into(),
+            });
+        }
         self.cookie = session_cookie(&r.headers);
         Ok(())
     }
@@ -172,7 +187,13 @@ impl Session {
                 &[("referer", origin.as_str()), ("cookie", cookie.as_str())],
             )
             .await?;
-        anyhow::ensure!(r.status == 200, "torrents/info HTTP {}", r.status);
+        if r.status != 200 {
+            return Err(HttpStatus {
+                status: r.status,
+                body: "torrents/info".into(),
+            }
+            .into());
+        }
         Ok(parse_torrents(&r.body))
     }
 }
@@ -180,6 +201,7 @@ impl Session {
 pub async fn run_qbittorrent(client: Client, cfg: QbitConfig, ctx: SourceCtx) {
     let mut tracker = TorrentTracker::new();
     let mut backoff = 5u64;
+    let mut link = LinkPoll::new(LinkTarget::QBittorrent, "qBittorrent");
     loop {
         if ctx.shutdown.is_cancelled() {
             return;
@@ -206,10 +228,8 @@ pub async fn run_qbittorrent(client: Client, cfg: QbitConfig, ctx: SourceCtx) {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!("qbittorrent: {e:#}; retry in {backoff}s");
-                ctx.emit(Event::Link {
-                    target: LinkTarget::QBittorrent,
-                    up: false,
-                });
+                let reason = why("qBittorrent", &e);
+                ctx.emit(Event::link_down(LinkTarget::QBittorrent, reason));
                 tokio::select! {
                     _ = ctx.shutdown.cancelled() => return,
                     _ = tokio::time::sleep(Duration::from_secs(backoff)) => {}
@@ -224,21 +244,15 @@ pub async fn run_qbittorrent(client: Client, cfg: QbitConfig, ctx: SourceCtx) {
             match s.torrents().await {
                 Ok(raw) => {
                     failures = 0;
-                    ctx.emit(Event::Link {
-                        target: LinkTarget::QBittorrent,
-                        up: true,
-                    });
+                    ctx.emit(link.ok());
                     ctx.emit_all(tracker.diff(&raw));
                     ctx.emit(Event::Torrents(active_torrents(&raw)));
                 }
                 Err(e) => {
-                    failures += 1;
                     tracing::warn!("qbittorrent poll: {e:#}");
+                    failures += 1;
+                    ctx.emit_all(link.failed(&e));
                     if failures >= 2 {
-                        ctx.emit(Event::Link {
-                            target: LinkTarget::QBittorrent,
-                            up: false,
-                        });
                         break;
                     }
                 }

@@ -8,6 +8,7 @@ pub mod gif;
 pub mod globe;
 pub mod history;
 pub mod hold;
+pub mod links;
 pub mod model;
 pub mod music;
 pub mod night;

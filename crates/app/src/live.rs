@@ -324,6 +324,8 @@ impl LiveConfig {
 mod tests {
     use super::*;
     use crate::config::{GifCfg, HaEntityCfg};
+    use crate::sources::{wanted, Spec};
+    use rackscreen_core::event::Event;
     use rackscreen_core::theme::Role;
 
     /// Everything a config sets on a model.
@@ -388,6 +390,26 @@ mod tests {
         c
     }
 
+    /// The links once every source of `to` answered; with `from` its sources
+    /// ran before, and those `to` changes or drops were let go of.
+    fn links_after(from: Option<&Config>, to: &Config) -> rackscreen_core::links::Links {
+        let mut m = Model::new(Thresholds::default());
+        let answer = |m: &mut Model, specs: &[Spec]| {
+            for link in specs.iter().filter_map(|s| s.id().link()) {
+                m.apply(Event::link_up(link), 0.0);
+            }
+        };
+        let new = wanted(to, false, &[]);
+        if let Some(from) = from {
+            let old = wanted(from, false, &[]);
+            answer(&mut m, &old);
+            let gone: Vec<_> = old.iter().filter(|s| !new.contains(s)).collect();
+            m.forget(&gone.iter().map(|s| s.id()).collect::<Vec<_>>());
+        }
+        answer(&mut m, &new);
+        m.links().clone()
+    }
+
     #[test]
     fn an_applied_config_equals_a_fresh_start() {
         let from = LiveConfig::from_config(&Config::default(), false).unwrap();
@@ -399,6 +421,10 @@ mod tests {
             let mut fresh = Model::new(Thresholds::default());
             b.start(&mut fresh);
             assert_eq!(settings(&applied, 0.0), settings(&fresh, 0.0));
+        }
+        let (from_cfg, to_cfg) = (Config::default(), edited());
+        for (a, b) in [(&from_cfg, &to_cfg), (&to_cfg, &from_cfg)] {
+            assert_eq!(links_after(Some(a), b), links_after(None, b));
         }
         let mut m = Model::new(Thresholds::default());
         from.start(&mut m);

@@ -318,13 +318,7 @@ mod tests {
     #[test]
     fn media_falls_back_to_the_torrent_without_arr_keys() {
         let mut m = library();
-        m.apply(
-            Event::Link {
-                target: LinkTarget::QBittorrent,
-                up: true,
-            },
-            0.0,
-        );
+        m.apply(Event::link_up(LinkTarget::QBittorrent), 0.0);
         m.apply(
             Event::Torrents(vec![
                 Torrent {

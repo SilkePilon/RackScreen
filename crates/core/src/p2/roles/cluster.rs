@@ -498,13 +498,7 @@ mod tests {
         );
         assert_eq!(health(&big, 0.0).hero_scale, 0.82, "five characters shrink");
         let mut t = base();
-        t.apply(
-            Event::Link {
-                target: LinkTarget::QBittorrent,
-                up: true,
-            },
-            0.0,
-        );
+        t.apply(Event::link_up(LinkTarget::QBittorrent), 0.0);
         t.apply(
             Event::Torrents(vec![
                 Torrent {
@@ -542,13 +536,7 @@ mod tests {
         let mut m = base();
         m.set_unix_now(1_788_782_400);
         m.set_utc_offset_secs(7200);
-        m.apply(
-            Event::Link {
-                target: LinkTarget::ArgoCd,
-                up: true,
-            },
-            0.0,
-        );
+        m.apply(Event::link_up(LinkTarget::ArgoCd), 0.0);
         let app = |name: &str, sync, health, operating| App {
             name: name.into(),
             sync,

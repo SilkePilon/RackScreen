@@ -5,11 +5,12 @@
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
-use rackscreen_core::event::{Event, IssPass, IssTrack};
+use rackscreen_core::event::{Event, IssPass, IssTrack, LinkTarget};
 
 use crate::astro::{sun_direction, sun_elevation};
 use crate::electricity::HttpStatus;
 use crate::http::client;
+use crate::link::why;
 use crate::SourceCtx;
 
 const TLE_URL: &str = "https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE";
@@ -381,6 +382,10 @@ pub async fn run_iss(cfg: IssConfig, ctx: SourceCtx) {
                     if fetched.elapsed() >= TLE_MAX_AGE {
                         tle = None;
                     }
+                    if tle.is_none() {
+                        let reason = why("The source of the ISS orbit", &e);
+                        ctx.emit(Event::link_down(LinkTarget::Iss, reason));
+                    }
                 }
             }
         }
@@ -412,7 +417,10 @@ pub async fn run_iss(cfg: IssConfig, ctx: SourceCtx) {
             }
             // the pass first: the globe only shows once both are known
             match ephemeris(l1, l2, cfg.lat, cfg.lon, now) {
-                Ok(track) => ctx.emit(Event::IssTrack(track)),
+                Ok(track) => {
+                    ctx.emit(Event::link_up(LinkTarget::Iss));
+                    ctx.emit(Event::IssTrack(track));
+                }
                 Err(e) => tracing::warn!("iss: track: {e:#}"),
             }
             if let Some(at) = pass_at {

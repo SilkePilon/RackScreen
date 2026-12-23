@@ -149,30 +149,29 @@ impl Model {
     }
 
     fn forget_one(&mut self, id: SourceId) {
+        if let Some(link) = id.link() {
+            self.links.forget(link);
+        }
         match id {
             SourceId::Pods => {
                 let s = &mut self.state;
                 (s.pods_running, s.pods_pending) = (0, 0);
                 (s.pods_failed, s.pods_total) = (0, 0);
                 s.have_pods = false;
-                self.link.api = false;
             }
             SourceId::Nodes => {
                 let s = &mut self.state;
                 (s.nodes_ready, s.nodes_total) = (0, 0);
                 s.nodes_not_ready.clear();
                 s.have_nodes = false;
-                self.link.api = false;
             }
             SourceId::Prometheus => self.forget_prometheus(),
             SourceId::ArgoCd => {
                 self.apps = AppsState::default();
                 self.deploys = DeployLog::default();
-                self.link.argocd = false;
             }
             SourceId::QBittorrent => {
                 self.state.torrents.clear();
-                self.link.qbit = false;
             }
             SourceId::Arr => {
                 self.media.download = None;
@@ -181,7 +180,6 @@ impl Model {
             SourceId::Electricity => {
                 self.electricity = ElectricityState::default();
                 self.renewable_hist = Hourly::new();
-                self.link.electricity = false;
             }
             SourceId::PortWatch => self.portwatch = None,
             SourceId::AiModels => self.ai_models = None,
@@ -200,17 +198,14 @@ impl Model {
             SourceId::Weather => {
                 self.weather = WeatherState::default();
                 self.air = AirState::default();
-                self.link.weather = false;
             }
             SourceId::Rain => {
                 self.rain = RainState::default();
-                self.link.rain = false;
             }
             SourceId::Iss => self.iss = IssState::default(),
             SourceId::Github => {
                 self.github = GithubState::default();
                 self.ci = CiState::default();
-                self.link.github = false;
             }
             SourceId::Sen => self.sen = SenState::default(),
             // it may only have moved: freed when no loop has it
@@ -264,7 +259,6 @@ impl Model {
             self.watts_external = false;
         }
         self.exporter_missing.clear();
-        self.link.prom = false;
     }
 
     fn forget_track(&mut self, source: crate::event::MusicSource) {
@@ -382,7 +376,7 @@ mod tests {
     fn forgetting_prometheus_leaves_the_other_sources_alone() {
         let mut m = Model::new(Thresholds::default());
         for target in [LinkTarget::K8sApi, LinkTarget::Prometheus] {
-            m.apply(Event::Link { target, up: true }, 0.0);
+            m.apply(Event::link_up(target), 0.0);
         }
         m.apply(
             Event::PodSnapshot {
@@ -429,13 +423,7 @@ mod tests {
             },
             0.0,
         );
-        m.apply(
-            Event::Link {
-                target: LinkTarget::Rain,
-                up: true,
-            },
-            0.0,
-        );
+        m.apply(Event::link_up(LinkTarget::Rain), 0.0);
         m.apply(
             Event::Music {
                 source: crate::event::MusicSource::Spotify,

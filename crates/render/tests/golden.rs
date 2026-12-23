@@ -65,7 +65,7 @@ const UNIX: i64 = 1_788_782_400; // 2026-09-07 12:00 UTC, Amsterdam (+2): a Mond
 const OFFSET: i32 = 7200;
 
 fn link(m: &mut Model, target: LinkTarget) {
-    m.apply(Event::Link { target, up: true }, 0.0);
+    m.apply(Event::link_up(target), 0.0);
 }
 
 /// Every source healthy and busy, the clock fixed.

@@ -8,6 +8,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rackscreen_core::event::{Event, LinkTarget};
+use rackscreen_core::links::{Fault, Reason};
 use rackscreen_core::source_id::SourceId;
 use rackscreen_core::theme::Role;
 use rackscreen_sources::{
@@ -540,7 +542,10 @@ impl Launcher {
             let make = || async {
                 k8s::make_client(&kubeconfig)
                     .await
-                    .inspect_err(|e| tracing::error!("kubernetes client: {e:#}"))
+                    .inspect_err(|e| {
+                        tracing::error!("kubernetes client: {e:#}");
+                        ctx.emit(Event::link_down(LinkTarget::K8sApi, no_client(&kubeconfig)));
+                    })
                     .ok()
             };
             let client = tokio::select! {
@@ -551,6 +556,20 @@ impl Launcher {
                 run(client, ctx).await;
             }
         })
+    }
+}
+
+/// Why there is no client. Not the error itself: it can quote the kubeconfig,
+/// and that has the login in it.
+fn no_client(kubeconfig: &Path) -> Reason {
+    let at = kubeconfig.display();
+    if kubeconfig.exists() {
+        Reason::new(
+            Fault::Other,
+            format!("The kubeconfig at {at} cannot be used."),
+        )
+    } else {
+        Reason::new(Fault::NotFound, format!("There is no kubeconfig at {at}."))
     }
 }
 
@@ -569,7 +588,6 @@ fn gif_cache() -> gif::GifCache {
 mod tests {
     use super::*;
     use crate::config::{GifCfg, HaEntityCfg};
-    use rackscreen_core::event::Event;
     use std::sync::{mpsc, Mutex};
 
     fn ids(specs: &[Spec]) -> Vec<SourceId> {
@@ -633,6 +651,33 @@ mod tests {
         assert!(!ids(&wanted(&c, false, &[])).contains(&SourceId::HomeAssistant));
         assert!(ids(&wanted(&c, false, &[Role::Ha(0)])).contains(&SourceId::HomeAssistant));
         assert!(ids(&wanted(&c, false, &[Role::PortWatch])).contains(&SourceId::PortWatch));
+    }
+
+    #[test]
+    fn a_broken_kubeconfig_is_not_quoted() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("k8s.yaml");
+        assert_eq!(no_client(&at).fault(), Fault::NotFound);
+        std::fs::write(&at, "users: s3cret").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let ctx = SourceCtx {
+            tx,
+            shutdown: CancellationToken::new(),
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut launcher = Launcher::new(false, watch::channel(false).1);
+        runtime.block_on(launcher.task(&Spec::Pods(at), ctx));
+        match rx.try_recv() {
+            Ok(Event::Link {
+                target: LinkTarget::K8sApi,
+                up: false,
+                reason: Some(r),
+            }) => {
+                assert_eq!(r.fault(), Fault::Other);
+                assert!(!r.text().contains("s3cret"), "{}", r.text());
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     struct Rig {

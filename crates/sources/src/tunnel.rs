@@ -9,6 +9,9 @@ use hyper_util::rt::TokioIo;
 use k8s_openapi::api::core::v1::{Pod, Service};
 use kube::api::{ListParams, Portforwarder};
 use kube::{Api, Client};
+use rackscreen_core::links::Fault;
+
+use crate::link::because;
 
 pub struct Response {
     pub status: u16,
@@ -110,7 +113,12 @@ pub async fn find_pod_for_service(
                     .is_some_and(|ps| ps.iter().any(|p| p.port == port as i32));
                 name.contains(needle) && has_port
             })
-            .with_context(|| format!("no service containing '{needle}' with port {port} in {ns}"))?
+            .ok_or_else(|| {
+                because(
+                    Fault::NotFound,
+                    format!("There is no service with {needle} in its name and port {port} in the namespace {ns}."),
+                )
+            })?
     } else {
         svcs.get(service_hint)
             .await
@@ -146,7 +154,12 @@ pub async fn find_pod_for_service(
                     .and_then(|s| s.conditions.as_ref())
                     .is_some_and(|cs| cs.iter().any(|c| c.type_ == "Ready" && c.status == "True"))
         })
-        .with_context(|| format!("no ready pod for service {svc_name}"))?;
+        .ok_or_else(|| {
+            because(
+                Fault::Unreachable,
+                format!("The service {svc_name} in {ns} has no pod that is ready."),
+            )
+        })?;
     Ok((pod.metadata.name.clone().unwrap_or_default(), svc_name))
 }
 

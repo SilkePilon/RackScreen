@@ -115,7 +115,7 @@ fn four_screens_sustain_60fps_on_shared_spi_buses() {
 
     // Seed cluster data so all 4 screens render rich cards + rings + live pulse.
     for target in [LinkTarget::K8sApi, LinkTarget::Prometheus] {
-        ev_tx.send(Event::Link { target, up: true }).unwrap();
+        ev_tx.send(Event::link_up(target)).unwrap();
     }
     ev_tx
         .send(Event::NodeSnapshot {

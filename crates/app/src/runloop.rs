@@ -2,7 +2,6 @@
 //! orient, diff, hand frames to display threads. Also night mode.
 
 use rackscreen_core::p2::ui::ScreenUi;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
@@ -13,17 +12,19 @@ use anyhow::Result;
 use chrono::Timelike;
 use rackscreen_core::anim::Secs;
 use rackscreen_core::event::{Event, LinkTarget};
+use rackscreen_core::links::{Fault, Reason};
 use rackscreen_core::model::Model;
 use rackscreen_core::night::is_night;
 use rackscreen_core::p2::status::night_scene;
+use rackscreen_core::power::Mode;
 use rackscreen_core::shows::schedule::Request;
 use rackscreen_core::theme::Role;
 use rackscreen_display::{DisplayCmd, Mailbox, PushStats};
 use rackscreen_render::frame::Orient;
 
 use crate::hub::{
-    gif_status, Apply, Control, GifStatus, HoldStatus, Hub, LinkStatus, NightStatus, PlayStatus,
-    ScreenStat, ScreenStatus, StatusSnapshot,
+    gif_status, Apply, Control, GifStatus, HoldStatus, Hub, LinkInfo, LinkStatus, NightStatus,
+    PlayStatus, ScreenStat, ScreenStatus, StatusSnapshot,
 };
 use crate::live::LiveConfig;
 use crate::night::{NightFrame, NightPhase};
@@ -100,14 +101,11 @@ pub const IDENTIFY_MAX_SECS: f64 = 60.0;
 /// How often the status snapshot goes to the hub.
 const STATUS_EVERY: Duration = Duration::from_secs(1);
 
-/// The link rows of the status, from the model's link flags, what the config
-/// turned on and which links have reported at all since the start.
-pub fn link_rows(
-    link: rackscreen_core::model::LinkState,
-    cfg: LinkCfg,
-    heard: &HashSet<LinkTarget>,
-    model: &Model,
-) -> Vec<LinkStatus> {
+/// The link rows of the status, from what the config turned on and what the
+/// links reported since the start.
+pub fn link_rows(cfg: LinkCfg, model: &Model) -> Vec<LinkStatus> {
+    let link = model.link();
+    let heard = |t| model.links().get(t).is_some();
     let st = model.state();
     let rows: [(LinkTarget, &'static str, bool, bool, String); 8] = [
         (
@@ -206,14 +204,14 @@ pub fn link_rows(
                 "off"
             } else if up {
                 "ok"
-            } else if heard.contains(&target) {
+            } else if heard(target) {
                 "down"
             } else {
                 "warn"
             },
             detail: if !on {
                 String::new()
-            } else if !up && !heard.contains(&target) {
+            } else if !up && !heard(target) {
                 "waiting".into()
             } else {
                 detail
@@ -305,6 +303,23 @@ const LOGIN_POLL: Duration = Duration::from_secs(5);
 /// controller keeps its last reading then), so Prometheus takes over again.
 fn nut_event(st: &crate::power::PowerStatus) -> Event {
     Event::UpsNut(st.ups.clone().filter(|_| st.nut_ok))
+}
+
+/// The UPS link from the power controller. A Pi without a UPS asks a server
+/// that is not there: that is no trouble, so nothing is reported.
+fn ups_link(st: &crate::power::PowerStatus, model: &mut Model, now: Secs) {
+    let expected = st.setup.nut_setup || st.ups.is_some() || st.mode == Mode::Armed;
+    match &st.nut_error {
+        None if st.nut_ok => model.apply(Event::link_up(LinkTarget::Ups), now),
+        Some(e) if expected => {
+            let reason = Reason::new(
+                Fault::Unreachable,
+                format!("The UPS server (NUT) gives no reading: {e}"),
+            );
+            model.apply(Event::link_down(LinkTarget::Ups, reason), now);
+        }
+        _ => model.forget_link(LinkTarget::Ups),
+    }
 }
 
 /// The music role has a source: the configured ones, or a Spotify login.
@@ -403,7 +418,6 @@ impl RenderLoop {
             .collect();
         let mut next_status = Instant::now();
         let mut last_status = Instant::now();
-        let mut heard: HashSet<LinkTarget> = HashSet::new();
         let mut pattern: Option<(PatternKind, Instant)> = None;
         let mut power_seen = 0u64;
         let mut cached_clock = clock();
@@ -421,7 +435,7 @@ impl RenderLoop {
             let (minutes, unix, offset) = cached_clock;
             model.set_unix_now(unix);
             model.set_utc_offset_secs(offset);
-            self.drain_events(&mut model, &mut heard, now);
+            self.drain_events(&mut model, now);
             // someone is watching what they asked for: report it at once
             let mut report = false;
             while let Ok(c) = self.control_rx.try_recv() {
@@ -457,9 +471,7 @@ impl RenderLoop {
                         }
                     }
                     Control::Play(req) => apply_play(req, &mut model, phase),
-                    Control::Apply(change) => {
-                        self.take_over(*change, &mut model, &mut heard, &workers, now)
-                    }
+                    Control::Apply(change) => self.take_over(*change, &mut model, &workers, now),
                     Control::Stop => {
                         tracing::info!("stop: held widgets and the show end");
                         model.end_holds(now);
@@ -495,8 +507,12 @@ impl RenderLoop {
                         power_seen = v;
                         if let Some(st) = hub.power_status() {
                             let nut = nut_event(&st);
-                            model.apply(Event::PowerView(st.view), now);
+                            model.apply(Event::PowerView(st.view.clone()), now);
                             model.apply(nut, now);
+                            // the simulated UPS has its own
+                            if !self.live.links.simulated {
+                                ups_link(&st, &mut model, now);
+                            }
                         }
                     }
                 }
@@ -564,9 +580,7 @@ impl RenderLoop {
                     }
                 }
                 if due || report {
-                    hub.publish_status(
-                        self.snapshot(&model, phase, now, pattern, &heard, &web_stats),
-                    );
+                    hub.publish_status(self.snapshot(&model, phase, now, pattern, &web_stats));
                 }
             }
             if let Some((_, _)) = pattern {
@@ -682,30 +696,17 @@ impl RenderLoop {
         Ok(())
     }
 
-    fn drain_events(&self, model: &mut Model, heard: &mut HashSet<LinkTarget>, now: Secs) {
+    fn drain_events(&self, model: &mut Model, now: Secs) {
         while let Ok(ev) = self.rx.try_recv() {
-            if let Event::Link { target, .. } = &ev {
-                heard.insert(*target);
-            }
             model.apply(ev, now);
         }
     }
 
     /// Change over to new settings between two frames.
-    fn take_over(
-        &mut self,
-        change: Apply,
-        model: &mut Model,
-        heard: &mut HashSet<LinkTarget>,
-        workers: &[ScreenWorker],
-        now: Secs,
-    ) {
+    fn take_over(&mut self, change: Apply, model: &mut Model, workers: &[ScreenWorker], now: Secs) {
         // what the stopped sources sent last belongs to the old settings:
         // GIF and entity events carry places in the old lists
-        self.drain_events(model, heard, now);
-        for link in change.forget.iter().filter_map(|id| id.link()) {
-            heard.remove(&link);
-        }
+        self.drain_events(model, now);
         model.forget(&change.forget);
         if let Some(live) = change.live {
             live.update(&self.live, model, now);
@@ -801,7 +802,6 @@ impl RenderLoop {
         phase: NightPhase,
         now: Secs,
         pattern: Option<(PatternKind, Instant)>,
-        heard: &HashSet<LinkTarget>,
         stats: &[ScreenStat],
     ) -> StatusSnapshot {
         let show_on = model.show_run().is_some_and(|r| r.phase(now).is_some());
@@ -851,12 +851,30 @@ impl RenderLoop {
             screens,
             play: self.playing(model, now),
             next_show_secs: model.next_show_in(now).map(tenths),
-            links: link_rows(model.link(), self.live.links, heard, model),
+            links: link_rows(self.live.links, model),
             stats: stats.to_vec(),
             tiles: model.tiles().into_iter().map(Into::into).collect(),
             gifs: self.gif_rows(model),
+            link_table: link_table(model, now),
         }
     }
+}
+
+/// Every link that reported, its age on the process's clock.
+fn link_table(model: &Model, now: Secs) -> Vec<LinkInfo> {
+    let at = Instant::now();
+    model
+        .links()
+        .iter()
+        .map(|(target, l)| LinkInfo {
+            target,
+            up: l.up,
+            reason: l.reason.clone(),
+            good_at: l
+                .good_at
+                .and_then(|t| at.checked_sub(Duration::from_secs_f64((now - t).max(0.0)))),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -875,6 +893,30 @@ mod tests {
         assert_eq!(nut_event(&st), Event::UpsNut(Some(reading)));
         st.nut_ok = false;
         assert_eq!(nut_event(&st), Event::UpsNut(None));
+    }
+
+    #[test]
+    fn the_ups_link_is_silent_without_a_ups() {
+        let mut m = Model::new(Thresholds::default());
+        let mut st = crate::power::PowerStatus {
+            nut_error: Some("connect 127.0.0.1:3493: refused".into()),
+            ..Default::default()
+        };
+        ups_link(&st, &mut m, 1.0);
+        assert!(m.links().get(LinkTarget::Ups).is_none());
+        (st.nut_ok, st.nut_error) = (true, None);
+        st.ups = Some(Default::default());
+        ups_link(&st, &mut m, 2.0);
+        assert!(m.links().up(LinkTarget::Ups));
+        // the controller keeps the last reading when upsd goes away
+        (st.nut_ok, st.nut_error) = (false, Some("no answer within 5 s".into()));
+        ups_link(&st, &mut m, 3.0);
+        let link = m.links().get(LinkTarget::Ups).unwrap();
+        assert_eq!((link.up, link.good_at), (false, Some(2.0)));
+        assert_eq!(
+            link.reason.as_ref().unwrap().text(),
+            "The UPS server (NUT) gives no reading: no answer within 5 s."
+        );
     }
 
     #[test]
@@ -934,8 +976,7 @@ mod tests {
             electricity: true,
             ..LinkCfg::default()
         };
-        let mut heard = HashSet::new();
-        let rows = link_rows(model.link(), cfg, &heard, &model);
+        let rows = link_rows(cfg, &model);
         let by = |rows: &[LinkStatus], n: &str| rows.iter().find(|r| r.name == n).cloned().unwrap();
         assert_eq!(rows.len(), 8);
         assert_eq!(by(&rows, "Kubernetes").state, "warn");
@@ -943,14 +984,7 @@ mod tests {
         assert_eq!(by(&rows, "qBittorrent").state, "off");
         assert_eq!(by(&rows, "Weather").state, "off");
         assert_eq!(by(&rows, "Electricity Maps").state, "warn");
-        model.apply(
-            Event::Link {
-                target: LinkTarget::K8sApi,
-                up: true,
-            },
-            0.0,
-        );
-        heard.insert(LinkTarget::K8sApi);
+        model.apply(Event::link_up(LinkTarget::K8sApi), 0.0);
         model.apply(
             Event::NodeSnapshot {
                 ready: 3,
@@ -959,15 +993,8 @@ mod tests {
             },
             0.0,
         );
-        model.apply(
-            Event::Link {
-                target: LinkTarget::Electricity,
-                up: false,
-            },
-            0.0,
-        );
-        heard.insert(LinkTarget::Electricity);
-        let rows = link_rows(model.link(), cfg, &heard, &model);
+        model.apply(Event::link_down(LinkTarget::Electricity, None), 0.0);
+        let rows = link_rows(cfg, &model);
         assert_eq!(by(&rows, "Kubernetes").state, "ok");
         assert_eq!(by(&rows, "Kubernetes").detail, "3 nodes");
         assert_eq!(by(&rows, "Electricity Maps").state, "down");
@@ -984,7 +1011,7 @@ mod tests {
             simulated: true,
             ..LinkCfg::default()
         };
-        let rows = link_rows(model.link(), cfg, &HashSet::new(), &model);
+        let rows = link_rows(cfg, &model);
         assert_eq!(rows.len(), 8);
         assert!(rows
             .iter()

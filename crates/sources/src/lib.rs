@@ -23,6 +23,7 @@ pub mod iss;
 pub mod jellyfin;
 pub mod k8s;
 pub mod k8s_power;
+pub mod link;
 pub mod mem;
 pub mod nut;
 pub mod open_meteo;
@@ -50,7 +51,7 @@ impl SourceCtx {
     pub fn emit(&self, ev: Event) {
         let _ = self.tx.send(ev);
     }
-    pub fn emit_all(&self, evs: Vec<Event>) {
+    pub fn emit_all(&self, evs: impl IntoIterator<Item = Event>) {
         for ev in evs {
             self.emit(ev);
         }

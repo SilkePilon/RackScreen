@@ -6,10 +6,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use rackscreen_core::ai_models::{snapshot, AiModelsSnapshot, RawAiModel};
-use rackscreen_core::event::Event;
+use rackscreen_core::event::{Event, LinkTarget};
 use serde::Deserialize;
 
+use crate::electricity::HttpStatus;
 use crate::http::{client, read_capped};
+use crate::link::LinkPoll;
 use crate::SourceCtx;
 
 pub const BASE_URL: &str = "https://artificialanalysis.ai/api/v2/language/models/free";
@@ -146,7 +148,11 @@ pub async fn fetch_all(api_key: &str) -> Result<AiModelsSnapshot> {
             .with_context(|| format!("request page {page}"))?;
         let status = resp.status();
         if !status.is_success() {
-            bail!("HTTP {} on page {page}", status.as_u16());
+            return Err(HttpStatus {
+                status: status.as_u16(),
+                body: format!("page {page}"),
+            }
+            .into());
         }
         let body = read_capped(resp, MAX_BYTES, "artificialanalysis.json").await?;
         let (models, has_more) = parse_page(&body)?;
@@ -161,14 +167,13 @@ pub async fn fetch_all(api_key: &str) -> Result<AiModelsSnapshot> {
 /// Poll Artificial Analysis on `cfg.poll_secs`, keeping the last good snapshot
 /// across transient failures with bounded exponential backoff.
 pub async fn run_ai_models(cfg: AiModelsConfig, ctx: SourceCtx) {
-    let mut failures = 0u32;
+    let mut link = LinkPoll::new(LinkTarget::AiModels, "Artificial Analysis");
     loop {
         if ctx.shutdown.is_cancelled() {
             return;
         }
         let wait = match fetch_all(&cfg.api_key).await {
             Ok(snap) => {
-                failures = 0;
                 if let Some(lead) = snap.leader() {
                     tracing::info!(
                         "ai-models: leader {} ({}, idx {}) across {} labs",
@@ -178,11 +183,13 @@ pub async fn run_ai_models(cfg: AiModelsConfig, ctx: SourceCtx) {
                         snap.top_labs.len()
                     );
                 }
+                ctx.emit(link.ok());
                 ctx.emit(Event::AiModels(Box::new(snap)));
                 Duration::from_secs(cfg.poll_secs)
             }
             Err(e) => {
-                failures = failures.saturating_add(1);
+                ctx.emit_all(link.failed(&e));
+                let failures = link.failures();
                 let backoff = [60u64, 300, 900, 3600][(failures - 1).min(3) as usize];
                 if failures == 1 || failures.is_multiple_of(6) {
                     tracing::warn!("ai-models: {e:#}");

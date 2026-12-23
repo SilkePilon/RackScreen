@@ -3,10 +3,12 @@
 
 use std::time::Duration;
 
-use rackscreen_core::event::{Event, HaEntity, HaStatus};
+use rackscreen_core::event::{Event, HaEntity, HaStatus, LinkTarget};
+use rackscreen_core::links::{Fault, Reason};
 use serde_json::Value;
 
 use crate::http::{client, read_capped};
+use crate::link::LinkPoll;
 use crate::SourceCtx;
 
 /// One entity a screen shows.
@@ -118,7 +120,9 @@ async fn poll(cfg: &HaConfig, q: &HaQuery) -> (HaStatus, Option<HaEntity>) {
 
 pub async fn run_homeassistant(cfg: HaConfig, ctx: SourceCtx) {
     let mut last: Vec<Option<HaStatus>> = vec![None; cfg.entities.len()];
+    let mut link = LinkPoll::new(LinkTarget::HomeAssistant, "Home Assistant");
     loop {
+        let mut trouble = None;
         for (i, q) in cfg.entities.iter().enumerate() {
             if ctx.shutdown.is_cancelled() {
                 return;
@@ -139,11 +143,18 @@ pub async fn run_homeassistant(cfg: HaConfig, ctx: SourceCtx) {
                 }
                 last[i] = Some(status);
             }
+            if let Some(reason) = trouble_with(status, &cfg.url, &q.entity) {
+                trouble.get_or_insert(reason);
+            }
             ctx.emit(Event::HomeAssistant {
                 index: q.index,
                 status,
                 entity,
             });
+        }
+        match trouble {
+            Some(reason) => ctx.emit_all(link.failed_for(reason)),
+            None => ctx.emit(link.ok()),
         }
         tokio::select! {
             _ = ctx.shutdown.cancelled() => return,
@@ -152,9 +163,42 @@ pub async fn run_homeassistant(cfg: HaConfig, ctx: SourceCtx) {
     }
 }
 
+fn trouble_with(status: HaStatus, url: &str, entity: &str) -> Option<Reason> {
+    let (fault, text) = match status {
+        HaStatus::Ok => return None,
+        HaStatus::Offline => (
+            Fault::Unreachable,
+            format!("Home Assistant does not answer at {}", url.trim()),
+        ),
+        HaStatus::Unauthorized => (
+            Fault::Denied,
+            "Home Assistant refuses the access token.".to_string(),
+        ),
+        HaStatus::NotFound => (
+            Fault::NotFound,
+            format!("Home Assistant has no entity {entity}"),
+        ),
+    };
+    Some(Reason::new(fault, text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trouble_names_the_address_or_the_entity() {
+        let of = |s| trouble_with(s, "http://me:s3cret@ha.lan:8123", "sensor.desk");
+        assert_eq!(of(HaStatus::Ok), None);
+        assert_eq!(
+            of(HaStatus::Offline).unwrap().text(),
+            "Home Assistant does not answer at http://ha.lan:8123."
+        );
+        assert_eq!(
+            of(HaStatus::NotFound).unwrap().text(),
+            "Home Assistant has no entity sensor.desk."
+        );
+    }
 
     const STATE: &str = r#"{
         "entity_id": "sensor.living_room_temperature",

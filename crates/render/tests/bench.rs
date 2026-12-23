@@ -17,20 +17,8 @@ const ITERATIONS: u32 = 200;
 
 fn bench_model() -> Model {
     let mut m = Model::new(Thresholds::default());
-    m.apply(
-        Event::Link {
-            target: LinkTarget::K8sApi,
-            up: true,
-        },
-        0.0,
-    );
-    m.apply(
-        Event::Link {
-            target: LinkTarget::Prometheus,
-            up: true,
-        },
-        0.0,
-    );
+    m.apply(Event::link_up(LinkTarget::K8sApi), 0.0);
+    m.apply(Event::link_up(LinkTarget::Prometheus), 0.0);
     m.apply(
         Event::Metrics {
             cpu_pct: 42.0,

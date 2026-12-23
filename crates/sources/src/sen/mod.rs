@@ -20,10 +20,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
-use rackscreen_core::event::{Event, SenEvent};
+use rackscreen_core::event::{Event, LinkTarget, SenEvent};
+use rackscreen_core::links::{Fault, Reason};
 use tokio::sync::watch;
 
 use crate::http::read_capped;
+use crate::link::{because, why};
 use crate::SourceCtx;
 use player::{Player, Segment};
 use resolve::SegmentUrl;
@@ -170,7 +172,10 @@ async fn fetch_live_page(client: &reqwest::Client) -> Result<resolve::LivePage> 
             return Ok(found);
         }
     }
-    bail!("the channel is not live (no video on its live page)")
+    Err(because(
+        Fault::NotFound,
+        "Sen has no live stream on YouTube at the moment.",
+    ))
 }
 
 /// From the channel to the 360p media playlist's URL.
@@ -490,6 +495,7 @@ async fn stream(
                 data: data.to_vec(),
             });
             *played = true;
+            ctx.emit(Event::link_up(LinkTarget::Sen));
             sq += 1;
             tokio::time::sleep(SEGMENT).await;
         }
@@ -561,6 +567,7 @@ async fn stream(
                     idle_rounds = 0;
                     last_error = None;
                     *played = true;
+                    ctx.emit(Event::link_up(LinkTarget::Sen));
                     decoder.push(Segment { sq, data });
                     // nothing live: look at every third segment only
                     let step = if decoder.probing() { PROBE_STEP } else { 1 };
@@ -593,6 +600,14 @@ async fn stream(
                 }
             }
         }
+    }
+}
+
+fn trouble(e: &anyhow::Error) -> Reason {
+    if gone(e).is_some() {
+        Reason::new(Fault::NotFound, "YouTube does not give the Sen stream.")
+    } else {
+        why("YouTube", e)
     }
 }
 
@@ -659,6 +674,7 @@ pub async fn run_sen(feed: Feed, ctx: SourceCtx, mut demand: watch::Receiver<boo
                 // a stream that played before failing starts over at one minute
                 failures = if played { 1 } else { failures + 1 };
                 resolved = None;
+                ctx.emit(Event::link_down(LinkTarget::Sen, trouble(&e)));
                 let wait = backoff(failures);
                 tracing::warn!("sen: {e:#}; next try in {} min", wait.as_secs() / 60);
                 retry_at = Some(Instant::now() + wait);

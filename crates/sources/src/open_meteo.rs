@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::electricity::{backoff_secs, HttpStatus};
 use crate::http::client;
+use crate::link::LinkPoll;
 use crate::SourceCtx;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -132,7 +133,7 @@ async fn fetch(url: &str) -> Result<String> {
 }
 
 pub async fn run_weather(cfg: WeatherConfig, ctx: SourceCtx) {
-    let mut failures = 0u32;
+    let mut link = LinkPoll::new(LinkTarget::Weather, "Open-Meteo");
     loop {
         if ctx.shutdown.is_cancelled() {
             return;
@@ -140,14 +141,10 @@ pub async fn run_weather(cfg: WeatherConfig, ctx: SourceCtx) {
         match fetch(&forecast_url(&cfg)).await {
             Ok(body) => match parse_forecast(&body) {
                 Ok(ev) => {
-                    failures = 0;
                     if let Event::Weather { temp_c, code, .. } = &ev {
                         tracing::info!("weather: poll ok ({temp_c:.1} °C, code {code})");
                     }
-                    ctx.emit(Event::Link {
-                        target: LinkTarget::Weather,
-                        up: true,
-                    });
+                    ctx.emit(link.ok());
                     ctx.emit(ev);
                     match parse_forecast_hours(&body) {
                         Ok(fc) => ctx.emit(fc),
@@ -171,22 +168,16 @@ pub async fn run_weather(cfg: WeatherConfig, ctx: SourceCtx) {
                     }
                 }
                 Err(e) => {
-                    failures += 1;
                     tracing::warn!("weather: {e:#}");
+                    ctx.emit_all(link.failed(&e));
                 }
             },
             Err(e) => {
-                failures += 1;
                 tracing::warn!("weather: {e:#}");
+                ctx.emit_all(link.failed(&e));
             }
         }
-        if failures >= 2 {
-            ctx.emit(Event::Link {
-                target: LinkTarget::Weather,
-                up: false,
-            });
-        }
-        let wait = backoff_secs(cfg.poll_secs, failures, false);
+        let wait = backoff_secs(cfg.poll_secs, link.failures(), false);
         tokio::select! {
             _ = ctx.shutdown.cancelled() => return,
             _ = tokio::time::sleep(Duration::from_secs(wait)) => {}

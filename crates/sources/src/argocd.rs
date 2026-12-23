@@ -9,9 +9,11 @@ use kube::api::{Api, ApiResource, DynamicObject, GroupVersionKind, ListParams};
 use kube::runtime::{watcher, WatchStreamExt};
 use kube::Client;
 use rackscreen_core::event::{App, AppHealth, AppSync, Event, LinkTarget};
+use rackscreen_core::links::{Fault, Reason};
 use serde_json::Value;
 
-use crate::k8s::{LinkEdge, LINK_GRACE};
+use crate::k8s::{LinkEdge, LINK_BEAT, LINK_GRACE};
+use crate::link::why;
 use crate::SourceCtx;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,7 +177,7 @@ pub async fn run_argocd(client: Client, cfg: ArgoConfig, ctx: SourceCtx) {
             return;
         }
         // The CRD may simply not be installed: say so once, retry later.
-        let wait = match api.list(&ListParams::default().limit(1)).await {
+        let missing = match api.list(&ListParams::default().limit(1)).await {
             Ok(_) => None,
             Err(kube::Error::Api(ae)) if ae.code == 404 => {
                 // warn, not info: the Status dot reads the level, and from
@@ -185,18 +187,19 @@ pub async fn run_argocd(client: Client, cfg: ArgoConfig, ctx: SourceCtx) {
                     cfg.namespace,
                     CRD_RETRY.as_secs()
                 );
-                Some(CRD_RETRY)
+                let text = format!(
+                    "Argo CD is not installed in the namespace {}.",
+                    cfg.namespace
+                );
+                Some((CRD_RETRY, Reason::new(Fault::NotFound, text)))
             }
             Err(e) => {
                 tracing::warn!("argocd: {e}; retry in 30s");
-                Some(Duration::from_secs(30))
+                Some((Duration::from_secs(30), why("Argo CD", &e.into())))
             }
         };
-        if let Some(w) = wait {
-            ctx.emit(Event::Link {
-                target: LinkTarget::ArgoCd,
-                up: false,
-            });
+        if let Some((w, reason)) = missing {
+            ctx.emit(Event::link_down(LinkTarget::ArgoCd, reason));
             tokio::select! {
                 _ = ctx.shutdown.cancelled() => return,
                 _ = tokio::time::sleep(w) => {}
@@ -209,9 +212,14 @@ pub async fn run_argocd(client: Client, cfg: ArgoConfig, ctx: SourceCtx) {
             .boxed();
         let mut tracker = AppTracker::default();
         let mut link = LinkEdge::new_for(LinkTarget::ArgoCd, LINK_GRACE);
+        let mut beat = tokio::time::interval(LINK_BEAT);
         loop {
             let item = tokio::select! {
                 _ = ctx.shutdown.cancelled() => return,
+                _ = beat.tick() => {
+                    ctx.emit_all(link.beat());
+                    continue;
+                }
                 item = stream.next() => item,
             };
             let Some(item) = item else { break };
@@ -237,9 +245,8 @@ pub async fn run_argocd(client: Client, cfg: ArgoConfig, ctx: SourceCtx) {
                 }
                 Err(e) => {
                     tracing::warn!("argocd: watch: {e}");
-                    if let Some(edge) = link.on_error(Instant::now()) {
-                        ctx.emit(edge);
-                    }
+                    let reason = why("Argo CD", &e.into());
+                    ctx.emit_all(link.on_error(Instant::now(), reason));
                 }
             }
         }

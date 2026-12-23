@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
 
-use rackscreen_core::event::Event;
+use rackscreen_core::event::{Event, LinkTarget};
 use rackscreen_core::gif::GifState;
+use rackscreen_core::links::Reason;
 use rackscreen_core::shows::schedule::Request;
 use rackscreen_core::source_id::SourceId;
 use rackscreen_core::theme::Role;
@@ -441,6 +442,19 @@ pub struct StatusSnapshot {
     pub tiles: Vec<TileStatus>,
     /// Every configured GIF, in `gifs:` order.
     pub gifs: Vec<GifStatus>,
+    /// Every link that reported, for `GET /api/sources`.
+    #[serde(skip)]
+    pub link_table: Vec<LinkInfo>,
+}
+
+/// One link of the render loop's model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkInfo {
+    pub target: LinkTarget,
+    pub up: bool,
+    pub reason: Option<Reason>,
+    /// When it last had good news.
+    pub good_at: Option<Instant>,
 }
 
 /// The supervisor's view of the monitor.
@@ -650,6 +664,7 @@ impl Hub {
             s.screens.clear();
             s.stats.clear();
             s.gifs.clear();
+            s.link_table.clear();
         }
     }
 

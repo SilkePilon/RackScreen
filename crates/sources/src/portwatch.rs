@@ -4,14 +4,16 @@
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use rackscreen_core::event::Event;
+use rackscreen_core::event::{Event, LinkTarget};
 use rackscreen_core::portwatch::{
     parse_gpus, snapshot, stability_label, Effort, PortWatchSnapshot,
 };
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::electricity::HttpStatus;
 use crate::http::{client, read_capped};
+use crate::link::LinkPoll;
 use crate::SourceCtx;
 
 pub const URL: &str = "https://portwatch-vi.xyz/data/tracker.json";
@@ -154,7 +156,11 @@ pub async fn fetch(etag: Option<&str>) -> Result<Fetched> {
         return Ok(Fetched::NotModified);
     }
     if !status.is_success() {
-        bail!("HTTP {}", status.as_u16());
+        return Err(HttpStatus {
+            status: status.as_u16(),
+            body: "tracker.json".into(),
+        }
+        .into());
     }
     let etag = resp
         .headers()
@@ -170,7 +176,7 @@ pub async fn fetch(etag: Option<&str>) -> Result<Fetched> {
 /// retry after 1, 5, 15, then 60 minutes.
 pub async fn run_portwatch(cfg: PortWatchConfig, ctx: SourceCtx) {
     let mut etag: Option<String> = None;
-    let mut failures = 0u32;
+    let mut link = LinkPoll::new(LinkTarget::PortWatch, "The PortWatch tracker");
     loop {
         if ctx.shutdown.is_cancelled() {
             return;
@@ -182,11 +188,11 @@ pub async fn run_portwatch(cfg: PortWatchConfig, ctx: SourceCtx) {
         };
         let wait = match got {
             Ok(None) => {
-                failures = 0;
+                ctx.emit(link.ok());
                 Duration::from_secs(cfg.poll_secs)
             }
             Ok(Some((snap, tag))) => {
-                failures = 0;
+                ctx.emit(link.ok());
                 etag = tag;
                 tracing::info!(
                     "portwatch: leader {} {} % ({})",
@@ -198,7 +204,8 @@ pub async fn run_portwatch(cfg: PortWatchConfig, ctx: SourceCtx) {
                 Duration::from_secs(cfg.poll_secs)
             }
             Err(e) => {
-                failures += 1;
+                ctx.emit_all(link.failed(&e));
+                let failures = link.failures();
                 if failures == 1 {
                     tracing::warn!("portwatch: {e:#}");
                 } else {

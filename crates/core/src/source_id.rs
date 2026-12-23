@@ -35,11 +35,21 @@ impl SourceId {
             SourceId::Prometheus => Some(LinkTarget::Prometheus),
             SourceId::ArgoCd => Some(LinkTarget::ArgoCd),
             SourceId::QBittorrent => Some(LinkTarget::QBittorrent),
+            SourceId::Arr => Some(LinkTarget::Arr),
             SourceId::Electricity => Some(LinkTarget::Electricity),
+            SourceId::PortWatch => Some(LinkTarget::PortWatch),
+            SourceId::AiModels => Some(LinkTarget::AiModels),
+            SourceId::Jellyfin => Some(LinkTarget::Jellyfin),
+            SourceId::Bambu => Some(LinkTarget::Bambu),
+            SourceId::HomeAssistant => Some(LinkTarget::HomeAssistant),
+            SourceId::Spotify => Some(LinkTarget::Spotify),
             SourceId::Weather => Some(LinkTarget::Weather),
             SourceId::Rain => Some(LinkTarget::Rain),
+            SourceId::Iss => Some(LinkTarget::Iss),
             SourceId::Github => Some(LinkTarget::Github),
-            _ => None,
+            SourceId::Sen => Some(LinkTarget::Sen),
+            // computed on the Pi, and one picture that is loaded once
+            SourceId::Astro | SourceId::Gif(_) => None,
         }
     }
 }

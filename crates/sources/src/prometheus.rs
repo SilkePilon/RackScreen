@@ -10,6 +10,7 @@ use rackscreen_core::event::{Event, LinkTarget, NodeLoad, Robustness};
 use rackscreen_core::theme::Role;
 use serde_json::Value;
 
+use crate::link::{why, LinkPoll};
 use crate::tunnel::{find_pod_for_service, Tunnel};
 use crate::SourceCtx;
 
@@ -853,6 +854,7 @@ pub async fn run_prometheus(client: Client, cfg: PromConfig, ctx: SourceCtx) {
     let mut ups = UpsTracker::default();
     let mut backoff = 5u64;
     let mut prefilled = false;
+    let mut link = LinkPoll::new(LinkTarget::Prometheus, "Prometheus");
     loop {
         if ctx.shutdown.is_cancelled() {
             return;
@@ -877,10 +879,8 @@ pub async fn run_prometheus(client: Client, cfg: PromConfig, ctx: SourceCtx) {
             Ok(t) => t,
             Err(e) => {
                 tracing::warn!("prometheus: {e:#}; retry in {backoff}s");
-                ctx.emit(Event::Link {
-                    target: LinkTarget::Prometheus,
-                    up: false,
-                });
+                let reason = why("Prometheus", &e);
+                ctx.emit(Event::link_down(LinkTarget::Prometheus, reason));
                 tokio::select! {
                     _ = ctx.shutdown.cancelled() => return,
                     _ = tokio::time::sleep(Duration::from_secs(backoff)) => {}
@@ -914,20 +914,14 @@ pub async fn run_prometheus(client: Client, cfg: PromConfig, ctx: SourceCtx) {
             match poll(&mut t, &mut alerts, &mut storage, &mut ups).await {
                 Ok(evs) => {
                     failures = 0;
-                    ctx.emit(Event::Link {
-                        target: LinkTarget::Prometheus,
-                        up: true,
-                    });
+                    ctx.emit(link.ok());
                     ctx.emit_all(evs);
                 }
                 Err(e) => {
-                    failures += 1;
                     tracing::warn!("prometheus poll: {e:#}");
+                    failures += 1;
+                    ctx.emit_all(link.failed(&e));
                     if failures >= 2 {
-                        ctx.emit(Event::Link {
-                            target: LinkTarget::Prometheus,
-                            up: false,
-                        });
                         break;
                     }
                 }

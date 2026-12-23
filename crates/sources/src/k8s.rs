@@ -11,7 +11,9 @@ use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::runtime::{watcher, WatchStreamExt};
 use kube::{Api, Client, Config};
 use rackscreen_core::event::{Event, LinkTarget};
+use rackscreen_core::links::Reason;
 
+use crate::link::why;
 use crate::SourceCtx;
 
 /// For callers without a kube dependency of their own.
@@ -251,6 +253,9 @@ impl NodeTracker {
 /// How long the pod watch may keep failing before the API link is reported down.
 pub const LINK_GRACE: Duration = Duration::from_secs(10);
 
+/// How often a quiet watch says that its link is still up.
+pub const LINK_BEAT: Duration = Duration::from_secs(30);
+
 /// Turns a noisy watch stream (410 Gone after a long watch, a single TCP reset)
 /// into link edges: down only after errors have persisted for `grace`, up on
 /// the first completed list after that (or the very first one).
@@ -258,7 +263,8 @@ pub const LINK_GRACE: Duration = Duration::from_secs(10);
 pub struct LinkEdge {
     target: LinkTarget,
     grace: Duration,
-    up: bool,
+    /// What was last reported.
+    up: Option<bool>,
     first_err: Option<Instant>,
 }
 
@@ -271,23 +277,20 @@ impl LinkEdge {
         Self {
             target,
             grace,
-            up: false,
+            up: None,
             first_err: None,
         }
     }
 
     pub fn is_up(&self) -> bool {
-        self.up
+        self.up == Some(true)
     }
 
-    pub fn on_error(&mut self, now: Instant) -> Option<Event> {
+    pub fn on_error(&mut self, now: Instant, reason: impl Into<Option<Reason>>) -> Option<Event> {
         let first = *self.first_err.get_or_insert(now);
-        if self.up && now.duration_since(first) > self.grace {
-            self.up = false;
-            return Some(Event::Link {
-                target: self.target,
-                up: false,
-            });
+        if self.up != Some(false) && now.duration_since(first) > self.grace {
+            self.up = Some(false);
+            return Some(Event::link_down(self.target, reason));
         }
         None
     }
@@ -296,14 +299,17 @@ impl LinkEdge {
     /// the link only comes up once the tracker holds a full snapshot again.
     pub fn on_ok(&mut self, _now: Instant, synced: bool) -> Option<Event> {
         self.first_err = None;
-        if synced && !self.up {
-            self.up = true;
-            return Some(Event::Link {
-                target: self.target,
-                up: true,
-            });
+        if synced && !self.is_up() {
+            self.up = Some(true);
+            return Some(Event::link_up(self.target));
         }
         None
+    }
+
+    /// Up once more while the watch runs without errors: a cluster where
+    /// nothing changes sends nothing for hours.
+    pub fn beat(&self) -> Option<Event> {
+        (self.is_up() && self.first_err.is_none()).then(|| Event::link_up(self.target))
     }
 }
 
@@ -314,9 +320,14 @@ pub async fn run_pod_watch(client: Client, ctx: SourceCtx) {
         .boxed();
     let mut tracker = PodTracker::new();
     let mut link = LinkEdge::new(LINK_GRACE);
+    let mut beat = tokio::time::interval(LINK_BEAT);
     loop {
         let item = tokio::select! {
             _ = ctx.shutdown.cancelled() => return,
+            _ = beat.tick() => {
+                ctx.emit_all(link.beat());
+                continue;
+            }
             item = stream.next() => item,
         };
         let Some(item) = item else { return };
@@ -340,9 +351,8 @@ pub async fn run_pod_watch(client: Client, ctx: SourceCtx) {
             }
             Err(e) => {
                 tracing::warn!("pod watch: {e}");
-                if let Some(edge) = link.on_error(Instant::now()) {
-                    ctx.emit(edge);
-                }
+                let reason = why("Kubernetes", &e.into());
+                ctx.emit_all(link.on_error(Instant::now(), reason));
             }
         }
     }
@@ -543,17 +553,11 @@ mod tests {
     fn link_edge_tolerates_short_outages() {
         let t0 = Instant::now();
         let at = |s: u64| t0 + Duration::from_secs(s);
-        let up = Event::Link {
-            target: LinkTarget::K8sApi,
-            up: true,
-        };
-        let down = Event::Link {
-            target: LinkTarget::K8sApi,
-            up: false,
-        };
+        let up = Event::link_up(LinkTarget::K8sApi);
+        let down = Event::link_down(LinkTarget::K8sApi, None);
         let mut e = LinkEdge::new(Duration::from_secs(10));
         assert_eq!(
-            e.on_error(at(0)),
+            e.on_error(at(0), None),
             None,
             "errors before first sync are silent"
         );
@@ -565,7 +569,7 @@ mod tests {
         assert_eq!(e.on_ok(at(2), true), Some(up.clone()), "first InitDone");
         assert!(e.is_up());
         // a single 410 Gone then a quick re-list: no edge at all
-        assert_eq!(e.on_error(at(100)), None);
+        assert_eq!(e.on_error(at(100), None), None);
         assert_eq!(e.on_ok(at(101), false), None);
         assert_eq!(
             e.on_ok(at(102), true),
@@ -573,24 +577,24 @@ mod tests {
             "no up without a preceding down"
         );
         // errors persisting past the grace period drop the link exactly once
-        assert_eq!(e.on_error(at(200)), None);
-        assert_eq!(e.on_error(at(205)), None);
+        assert_eq!(e.on_error(at(200), None), None);
+        assert_eq!(e.on_error(at(205), None), None);
         assert_eq!(
-            e.on_error(at(210)),
+            e.on_error(at(210), None),
             None,
             "not strictly older than grace yet"
         );
-        assert_eq!(e.on_error(at(211)), Some(down.clone()));
+        assert_eq!(e.on_error(at(211), None), Some(down.clone()));
         assert!(!e.is_up());
-        assert_eq!(e.on_error(at(230)), None, "down emitted once");
+        assert_eq!(e.on_error(at(230), None), None, "down emitted once");
         // recovery: up only once the re-list completes
         assert_eq!(e.on_ok(at(240), false), None);
         assert_eq!(e.on_ok(at(241), true), Some(up));
         // an ok item resets the error clock
-        assert_eq!(e.on_error(at(300)), None);
+        assert_eq!(e.on_error(at(300), None), None);
         assert_eq!(e.on_ok(at(305), false), None);
-        assert_eq!(e.on_error(at(312)), None, "clock restarted at 312");
-        assert_eq!(e.on_error(at(323)), Some(down));
+        assert_eq!(e.on_error(at(312), None), None, "clock restarted at 312");
+        assert_eq!(e.on_error(at(323), None), Some(down));
     }
 
     #[test]

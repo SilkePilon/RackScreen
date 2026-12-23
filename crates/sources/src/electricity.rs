@@ -8,6 +8,7 @@ use rackscreen_core::event::{Event, LinkTarget};
 use serde_json::Value;
 
 use crate::http::client;
+use crate::link::LinkPoll;
 use crate::SourceCtx;
 
 const BASE: &str = "https://api.electricitymap.org/v3";
@@ -117,7 +118,7 @@ pub async fn poll_once(cfg: &ElectricityConfig) -> Result<Event> {
 }
 
 pub async fn run_electricity(cfg: ElectricityConfig, ctx: SourceCtx) {
-    let mut failures = 0u32;
+    let mut link = LinkPoll::new(LinkTarget::Electricity, "Electricity Maps");
     let mut rejected;
     let mut warned_about_token = false;
     loop {
@@ -126,20 +127,15 @@ pub async fn run_electricity(cfg: ElectricityConfig, ctx: SourceCtx) {
         }
         match poll_once(&cfg).await {
             Ok(ev) => {
-                failures = 0;
                 rejected = false;
                 warned_about_token = false;
                 if let Event::Electricity { mix_mw, .. } = &ev {
                     tracing::info!("electricity: poll ok ({} sources)", mix_mw.len());
                 }
-                ctx.emit(Event::Link {
-                    target: LinkTarget::Electricity,
-                    up: true,
-                });
+                ctx.emit(link.ok());
                 ctx.emit(ev);
             }
             Err(e) => {
-                failures += 1;
                 match token_rejected(&e) {
                     // a configuration problem: say so once, then stay quiet
                     Some(status) if !warned_about_token => {
@@ -152,15 +148,10 @@ pub async fn run_electricity(cfg: ElectricityConfig, ctx: SourceCtx) {
                     None => tracing::warn!("electricity: {e:#}"),
                 }
                 rejected = token_rejected(&e).is_some();
-                if failures >= 2 || rejected {
-                    ctx.emit(Event::Link {
-                        target: LinkTarget::Electricity,
-                        up: false,
-                    });
-                }
+                ctx.emit_all(link.failed(&e));
             }
         }
-        let wait = backoff_secs(cfg.poll_secs, failures, rejected);
+        let wait = backoff_secs(cfg.poll_secs, link.failures(), rejected);
         tokio::select! {
             _ = ctx.shutdown.cancelled() => return,
             _ = tokio::time::sleep(Duration::from_secs(wait)) => {}

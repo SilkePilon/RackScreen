@@ -8,6 +8,7 @@ use rackscreen_core::event::{Event, LinkTarget};
 
 use crate::electricity::{backoff_secs, HttpStatus};
 use crate::http::client;
+use crate::link::LinkPoll;
 use crate::SourceCtx;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,7 +100,7 @@ async fn fetch(url: &str) -> Result<String> {
 /// or two hours off and read `DRY` forever.
 pub async fn run_rain(cfg: RainConfig, ctx: SourceCtx) {
     let url = raintext_url(&cfg);
-    let mut failures = 0u32;
+    let mut link = LinkPoll::new(LinkTarget::Rain, "Buienradar");
     loop {
         if ctx.shutdown.is_cancelled() {
             return;
@@ -111,29 +112,19 @@ pub async fn run_rain(cfg: RainConfig, ctx: SourceCtx) {
             )
         }) {
             Ok(ev) => {
-                failures = 0;
                 if let Event::Rain { mm_per_h, .. } = &ev {
                     let wet = mm_per_h.iter().filter(|v| **v >= 0.1).count();
                     tracing::info!("rain: poll ok ({wet} wet slots of {})", mm_per_h.len());
                 }
-                ctx.emit(Event::Link {
-                    target: LinkTarget::Rain,
-                    up: true,
-                });
+                ctx.emit(link.ok());
                 ctx.emit(ev);
             }
             Err(e) => {
-                failures += 1;
                 tracing::warn!("rain: {e:#}");
-                if failures >= 2 {
-                    ctx.emit(Event::Link {
-                        target: LinkTarget::Rain,
-                        up: false,
-                    });
-                }
+                ctx.emit_all(link.failed(&e));
             }
         }
-        let wait = backoff_secs(cfg.poll_secs, failures, false);
+        let wait = backoff_secs(cfg.poll_secs, link.failures(), false);
         tokio::select! {
             _ = ctx.shutdown.cancelled() => return,
             _ = tokio::time::sleep(Duration::from_secs(wait)) => {}

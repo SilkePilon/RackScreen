@@ -290,20 +290,8 @@ mod tests {
 
     fn ready_model() -> Model {
         let mut m = Model::new(Thresholds::default());
-        m.apply(
-            Event::Link {
-                target: LinkTarget::K8sApi,
-                up: true,
-            },
-            0.0,
-        );
-        m.apply(
-            Event::Link {
-                target: LinkTarget::Prometheus,
-                up: true,
-            },
-            0.0,
-        );
+        m.apply(Event::link_up(LinkTarget::K8sApi), 0.0);
+        m.apply(Event::link_up(LinkTarget::Prometheus), 0.0);
         m.apply(
             Event::Metrics {
                 cpu_pct: 42.0,
@@ -368,7 +356,11 @@ mod tests {
     }
 
     fn link(target: LinkTarget, up: bool) -> Event {
-        Event::Link { target, up }
+        Event::Link {
+            target,
+            up,
+            reason: None,
+        }
     }
 
     fn electricity_event() -> Event {

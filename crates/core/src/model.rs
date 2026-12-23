@@ -8,6 +8,7 @@ use crate::event::{
 };
 use crate::history::{History, Hourly};
 use crate::hold::Hold;
+use crate::links::Links;
 use crate::screens::{Entry, ScreenState};
 use crate::shows::schedule::{Request, ShowRun, ShowScheduler};
 use crate::shows::world::{Layout, WorldFrame};
@@ -421,7 +422,7 @@ pub struct ClusterState {
 
 pub struct Model {
     state: ClusterState,
-    link: LinkState,
+    links: Links,
     thresholds: Thresholds,
     electricity: ElectricityState,
     ups: UpsState,
@@ -555,16 +556,7 @@ impl Model {
     pub fn new(thresholds: Thresholds) -> Self {
         Self {
             state: ClusterState::default(),
-            link: LinkState {
-                api: false,
-                prom: false,
-                qbit: false,
-                electricity: false,
-                weather: false,
-                rain: false,
-                github: false,
-                argocd: false,
-            },
+            links: Links::default(),
             thresholds,
             electricity: ElectricityState::default(),
             ups: UpsState::default(),
@@ -704,8 +696,27 @@ impl Model {
     pub fn state(&self) -> &ClusterState {
         &self.state
     }
+    /// The links the widgets look at.
     pub fn link(&self) -> LinkState {
-        self.link
+        let up = |t| self.links.up(t);
+        LinkState {
+            api: up(LinkTarget::K8sApi),
+            prom: up(LinkTarget::Prometheus),
+            qbit: up(LinkTarget::QBittorrent),
+            electricity: up(LinkTarget::Electricity),
+            weather: up(LinkTarget::Weather),
+            rain: up(LinkTarget::Rain),
+            github: up(LinkTarget::Github),
+            argocd: up(LinkTarget::ArgoCd),
+        }
+    }
+    /// Every link that reported, with its reason and age.
+    pub fn links(&self) -> &Links {
+        &self.links
+    }
+    /// Forget a link no source reports any more.
+    pub fn forget_link(&mut self, target: LinkTarget) {
+        self.links.forget(target);
     }
     pub fn thresholds(&self) -> Thresholds {
         self.thresholds
@@ -857,7 +868,7 @@ impl Model {
 
     /// The Prometheus mains feed is live: the same rule as the mains role.
     fn prom_mains_live(&self) -> bool {
-        self.link.prom && !self.exporter_missing(Role::Mains)
+        self.links.up(LinkTarget::Prometheus) && !self.exporter_missing(Role::Mains)
     }
 
     /// Rack draw now: upsd first, else Prometheus load × nominal while that
@@ -1365,7 +1376,9 @@ impl Model {
     /// and at least one ring left on screen. A ring that is only unwinding still
     /// counts, so the last torrent plays out before the heart comes back.
     pub fn torrent_mode(&self) -> bool {
-        self.all_healthy() && self.link.qbit && !self.state.torrents.is_empty()
+        self.all_healthy()
+            && self.links.up(LinkTarget::QBittorrent)
+            && !self.state.torrents.is_empty()
     }
 
     /// The torrents qBittorrent reports right now.
@@ -1523,16 +1536,7 @@ impl Model {
             Event::Torrents(list) => self.fold_torrents(list, now),
             Event::TorrentAdded { .. } => {}
             Event::TorrentDone { .. } => {}
-            Event::Link { target, up } => match target {
-                LinkTarget::K8sApi => self.link.api = up,
-                LinkTarget::Prometheus => self.link.prom = up,
-                LinkTarget::QBittorrent => self.link.qbit = up,
-                LinkTarget::Electricity => self.link.electricity = up,
-                LinkTarget::Weather => self.link.weather = up,
-                LinkTarget::Rain => self.link.rain = up,
-                LinkTarget::Github => self.link.github = up,
-                LinkTarget::ArgoCd => self.link.argocd = up,
-            },
+            Event::Link { target, up, reason } => self.links.set(target, up, reason, now),
             Event::MediaLibrary {
                 movies,
                 series,
@@ -2058,13 +2062,7 @@ mod tests {
         );
         assert!(m.all_healthy());
         assert!(!m.torrent_mode());
-        m.apply(
-            Event::Link {
-                target: LinkTarget::QBittorrent,
-                up: true,
-            },
-            0.0,
-        );
+        m.apply(Event::link_up(LinkTarget::QBittorrent), 0.0);
         m.apply(
             Event::Torrents(vec![Torrent {
                 name: "x".into(),
@@ -2898,13 +2896,7 @@ mod tests {
     fn watts_live_prefers_upsd_and_samples_the_hour() {
         use crate::power::UpsReading;
         let mut m = Model::new(Thresholds::default());
-        m.apply(
-            Event::Link {
-                target: LinkTarget::Prometheus,
-                up: true,
-            },
-            0.0,
-        );
+        m.apply(Event::link_up(LinkTarget::Prometheus), 0.0);
         let t0 = 1_788_782_400;
         m.set_unix_now(t0);
         assert_eq!(m.live_watts(), None);
@@ -3032,13 +3024,7 @@ mod tests {
     #[test]
     fn history_first_keeps_the_partial_hour_until_enough_samples() {
         let mut m = Model::new(Thresholds::default());
-        m.apply(
-            Event::Link {
-                target: LinkTarget::Prometheus,
-                up: true,
-            },
-            0.0,
-        );
+        m.apply(Event::link_up(LinkTarget::Prometheus), 0.0);
         let t0 = 1_788_782_400 + 600;
         m.set_unix_now(t0);
         let h = t0 / 3600;
@@ -3065,13 +3051,7 @@ mod tests {
     fn prometheus_fallback_when_upsd_has_no_nominal() {
         use crate::power::UpsReading;
         let mut m = Model::new(Thresholds::default());
-        m.apply(
-            Event::Link {
-                target: LinkTarget::Prometheus,
-                up: true,
-            },
-            0.0,
-        );
+        m.apply(Event::link_up(LinkTarget::Prometheus), 0.0);
         m.set_unix_now(1_788_782_400);
         let r = UpsReading {
             load_pct: 20.0,

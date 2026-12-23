@@ -301,13 +301,7 @@ mod tests {
         let nodes = role_scene(&m, Role::Health, 0.0, &mut ScreenUi::new());
         assert_eq!(icons(&nodes), vec!["ms-monitor_heart"]);
         assert!(!has_run(&nodes, "dl-a"));
-        m.apply(
-            Event::Link {
-                target: LinkTarget::QBittorrent,
-                up: true,
-            },
-            0.0,
-        );
+        m.apply(Event::link_up(LinkTarget::QBittorrent), 0.0);
         m.apply(
             Event::Torrents(vec![Torrent {
                 name: "dl-a".into(),

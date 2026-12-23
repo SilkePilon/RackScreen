@@ -17,12 +17,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use rackscreen_core::event::{Event, PrintStage, PrinterReport, PrinterStatus};
+use rackscreen_core::event::{Event, LinkTarget, PrintStage, PrinterReport, PrinterStatus};
+use rackscreen_core::links::{Fault, Reason};
 use rackscreen_core::theme::Color;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::bambu_pin::{cert_changed, read_pin, save_pin, CertChanged, Fingerprint, PinnedCert};
+use crate::link::{because, why, Because};
 use crate::SourceCtx;
 
 pub const PORT: u16 = 8883;
@@ -514,8 +516,13 @@ async fn session_inner(
             _ = resync.tick() => send(&mut wr, &publish_packet(&request, &pushall())).await?,
             p = tokio::time::timeout(SILENT_LIMIT, prx.recv()) => {
                 let (first, body) = match p {
-                    Err(_) => bail!("printer went quiet"),
-                    Ok(None) => bail!("connection closed"),
+                    Err(_) => {
+                        return Err(because(
+                            Fault::Unreachable,
+                            "The printer sends nothing. It may be switched off.",
+                        ))
+                    }
+                    Ok(None) => bail!(std::io::Error::other("connection closed")),
                     Ok(Some(p)) => p?,
                 };
                 if first >> 4 != 3 {
@@ -527,6 +534,7 @@ async fn session_inner(
                     continue;
                 };
                 merge(&mut merged, delta);
+                ctx.emit(Event::link_up(LinkTarget::Bambu));
                 let report = to_report(&merged);
                 if report.is_some() && report != last {
                     ctx.emit(Event::Printer { status: PrinterStatus::Ok, report: report.clone() });
@@ -572,6 +580,29 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
+fn logged_out() -> Event {
+    Event::link_down(
+        LinkTarget::Bambu,
+        Reason::new(Fault::Denied, "RackScreen is not logged in to Bambu Lab."),
+    )
+}
+
+/// Why the connection to `host` ended.
+fn lost(e: &anyhow::Error, cloud: bool, host: &str) -> Reason {
+    if let Some(Because(reason)) = e.downcast_ref() {
+        return reason.clone();
+    }
+    let who = if cloud { "Bambu Lab" } else { "The printer" };
+    let reason = why(who, e);
+    match reason.fault() {
+        Fault::Unreachable => Reason::new(
+            Fault::Unreachable,
+            format!("{who} does not answer at {host}"),
+        ),
+        _ => reason,
+    }
+}
+
 pub async fn run_bambu(cfg: BambuConfig, ctx: SourceCtx) {
     let cloud = cfg.token_file.is_some();
     let mut backoff = 5u64;
@@ -590,6 +621,7 @@ pub async fn run_bambu(cfg: BambuConfig, ctx: SourceCtx) {
                 tracing::warn!("bambu: no Bambu Lab login; log in on the Home & printer page");
                 said_logged_out = true;
             }
+            ctx.emit(logged_out());
             ctx.emit(Event::Printer {
                 status: PrinterStatus::LoggedOut,
                 report: None,
@@ -630,6 +662,14 @@ pub async fn run_bambu(cfg: BambuConfig, ctx: SourceCtx) {
                      connection. If the printer was reset or replaced, {reset}",
                     creds.host.trim()
                 );
+                ctx.emit(Event::link_down(
+                    LinkTarget::Bambu,
+                    Reason::new(
+                        Fault::Other,
+                        "The printer has another certificate than before, so RackScreen does not \
+                         connect. The log says how to trust it.",
+                    ),
+                ));
                 ctx.emit(Event::Printer {
                     status: PrinterStatus::Offline,
                     report: None,
@@ -646,6 +686,7 @@ pub async fn run_bambu(cfg: BambuConfig, ctx: SourceCtx) {
                     Some(Err(e)) => {
                         // the file still looks usable: do not hammer the broker
                         tracing::warn!("bambu: {e:#}");
+                        ctx.emit(logged_out());
                         ctx.emit(Event::Printer {
                             status: PrinterStatus::LoggedOut,
                             report: None,
@@ -658,6 +699,10 @@ pub async fn run_bambu(cfg: BambuConfig, ctx: SourceCtx) {
             }
             Ended::Refused => {
                 tracing::warn!("bambu: access code refused; check it on the printer's screen");
+                ctx.emit(Event::link_down(
+                    LinkTarget::Bambu,
+                    Reason::new(Fault::Denied, "The printer refuses the access code."),
+                ));
                 ctx.emit(Event::Printer {
                     status: PrinterStatus::Unauthorized,
                     report: None,
@@ -671,6 +716,10 @@ pub async fn run_bambu(cfg: BambuConfig, ctx: SourceCtx) {
                     tracing::warn!("bambu: {e:#}; retrying quietly");
                     said = true;
                 }
+                ctx.emit(Event::link_down(
+                    LinkTarget::Bambu,
+                    lost(&e, cloud, creds.host.trim()),
+                ));
                 ctx.emit(Event::Printer {
                     status: PrinterStatus::Offline,
                     report: None,

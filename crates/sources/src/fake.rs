@@ -12,6 +12,7 @@ use rackscreen_core::music::demo_cover;
 use rackscreen_core::theme::Color;
 
 use crate::astro::sky_event;
+use crate::link::{http_status, no_answer};
 use crate::SourceCtx;
 
 /// Cluster nodes and their idle temperature in degrees Celsius.
@@ -206,6 +207,11 @@ impl FakeCmd {
         })
     }
 }
+
+/// Ticks between two rounds of link news.
+const LINKS_EVERY: u64 = 10;
+/// The tick the AI models source runs into its limit.
+const AI_LIMIT_AT: u64 = 60;
 
 pub struct FakeState {
     rng: fastrand::Rng,
@@ -853,40 +859,23 @@ impl FakeState {
             .collect()
     }
 
+    /// Every source gets good answers, except the AI models: that service
+    /// refuses more requests after a while. The Sen stream reports itself.
+    fn links(&self) -> impl Iterator<Item = Event> {
+        let limited = self.ticks >= AI_LIMIT_AT;
+        LinkTarget::ALL
+            .into_iter()
+            .filter(|t| *t != LinkTarget::Sen)
+            .map(move |t| match t {
+                LinkTarget::AiModels if limited => {
+                    Event::link_down(t, http_status("Artificial Analysis", 429))
+                }
+                _ => Event::link_up(t),
+            })
+    }
+
     pub fn initial(&self) -> Vec<Event> {
-        vec![
-            Event::Link {
-                target: LinkTarget::K8sApi,
-                up: true,
-            },
-            Event::Link {
-                target: LinkTarget::Prometheus,
-                up: true,
-            },
-            Event::Link {
-                target: LinkTarget::QBittorrent,
-                up: true,
-            },
-            Event::Link {
-                target: LinkTarget::Electricity,
-                up: true,
-            },
-            Event::Link {
-                target: LinkTarget::Weather,
-                up: true,
-            },
-            Event::Link {
-                target: LinkTarget::Rain,
-                up: true,
-            },
-            Event::Link {
-                target: LinkTarget::Github,
-                up: true,
-            },
-            Event::Link {
-                target: LinkTarget::ArgoCd,
-                up: true,
-            },
+        let state = vec![
             self.metrics(),
             self.metrics_history(),
             self.pod_snapshot(),
@@ -931,10 +920,8 @@ impl FakeState {
             self.home_assistant(),
             self.portwatch(),
             self.ai_models(),
-        ]
-        .into_iter()
-        .chain(self.music())
-        .collect()
+        ];
+        self.links().chain(state).chain(self.music()).collect()
     }
 
     /// Today's PortWatch leader, updated two hours before the clock.
@@ -1085,6 +1072,9 @@ impl FakeState {
             self.ups_charge = (self.ups_charge + 1.0).min(100.0);
         }
         let mut out = vec![self.metrics()];
+        if self.ticks.is_multiple_of(LINKS_EVERY) {
+            out.extend(self.links());
+        }
         out.push(self.net());
         self.traffic_rps = (self.traffic_rps + self.rng.f32() * 0.8 - 0.4).clamp(0.5, 9.0);
         out.push(self.traffic());
@@ -1254,17 +1244,14 @@ impl FakeState {
             }
             FakeCmd::LinkDown => {
                 self.link_up = false;
-                vec![Event::Link {
-                    target: LinkTarget::K8sApi,
-                    up: false,
-                }]
+                vec![Event::link_down(
+                    LinkTarget::K8sApi,
+                    no_answer("Kubernetes"),
+                )]
             }
             FakeCmd::LinkUp => {
                 self.link_up = true;
-                vec![Event::Link {
-                    target: LinkTarget::K8sApi,
-                    up: true,
-                }]
+                vec![Event::link_up(LinkTarget::K8sApi)]
             }
             FakeCmd::ToggleTorrent => {
                 self.torrents_on = !self.torrents_on;
@@ -1559,7 +1546,7 @@ mod tests {
         ] {
             assert!(
                 evs.iter()
-                    .any(|e| matches!(e, Event::Link { target: t, up: true } if *t == target)),
+                    .any(|e| matches!(e, Event::Link { target: t, up: true, .. } if *t == target)),
                 "{target:?} link up missing"
             );
         }
@@ -1723,7 +1710,8 @@ mod tests {
             e,
             Event::Link {
                 target: LinkTarget::K8sApi,
-                up: true
+                up: true,
+                ..
             }
         )));
         assert!(evs
@@ -1740,7 +1728,8 @@ mod tests {
                 e,
                 Event::Link {
                     target: LinkTarget::Electricity,
-                    up: true
+                    up: true,
+                    ..
                 }
             )),
             "electricity link up missing"
@@ -1958,6 +1947,30 @@ mod tests {
         assert!(s.tick().is_empty());
         s.command(FakeCmd::LinkUp);
         assert!(!s.tick().is_empty());
+    }
+
+    #[test]
+    fn links_are_up_until_one_runs_into_a_limit() {
+        let mut s = FakeState::new(1);
+        let mut m = rackscreen_core::model::Model::new(Default::default());
+        for ev in s.initial() {
+            m.apply(ev, 0.0);
+        }
+        let down = |m: &rackscreen_core::model::Model| -> Vec<LinkTarget> {
+            LinkTarget::ALL
+                .into_iter()
+                .filter(|t| !m.links().up(*t))
+                .collect()
+        };
+        assert_eq!(down(&m), [LinkTarget::Sen]);
+        for i in 1..=AI_LIMIT_AT {
+            for ev in s.tick() {
+                m.apply(ev, i as f64);
+            }
+        }
+        assert_eq!(down(&m), [LinkTarget::Sen, LinkTarget::AiModels]);
+        let link = m.links().get(LinkTarget::AiModels).unwrap();
+        assert!(link.reason.is_some() && link.good_at < Some(AI_LIMIT_AT as f64));
     }
 
     #[test]
