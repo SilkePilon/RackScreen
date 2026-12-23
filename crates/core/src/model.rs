@@ -16,6 +16,9 @@ use crate::transition::{Spec, Transitions};
 use std::sync::Arc;
 
 mod holds;
+mod live;
+
+pub use live::Moves;
 
 /// Dwell per role on a cycling screen when the caller gives none.
 pub const DEFAULT_CYCLE_SECS: Secs = 15.0;
@@ -521,6 +524,8 @@ pub struct Model {
     show_frame: Option<(&'static str, u32, Arc<WorldFrame>)>,
     /// Decoded GIFs by index into the config's `gifs:` list.
     gifs: Vec<crate::gif::GifState>,
+    /// Loops changed: look for decoded GIFs nothing shows any more.
+    gif_sweep: bool,
     sen: SenState,
     portwatch: Option<crate::portwatch::PortWatchSnapshot>,
     ai_models: Option<crate::ai_models::AiModelsSnapshot>,
@@ -625,6 +630,7 @@ impl Model {
             show_wake: false,
             show_frame: None,
             gifs: Vec::new(),
+            gif_sweep: false,
             sen: SenState::default(),
             portwatch: None,
             ai_models: None,
@@ -1321,6 +1327,7 @@ impl Model {
             }
         }
         self.tick_shows(now);
+        self.sweep_gifs();
     }
 
     /// Hand the free transition slot to a random waiting screen. The others keep

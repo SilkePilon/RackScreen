@@ -20,6 +20,7 @@ pub mod scene_rain;
 pub mod screens;
 pub mod shows;
 pub mod sky;
+pub mod source_id;
 pub mod theme;
 pub mod tiles;
 pub mod transition;
