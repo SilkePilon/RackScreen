@@ -37,6 +37,9 @@ pub struct ShowRun {
     /// The transition in and out, and its per-panel stagger.
     pub spec: Spec,
     pub panels: u32,
+    /// Seconds into the run at which it was told to stop: the transition out
+    /// starts there instead of after the whole show.
+    pub stopped: Option<Secs>,
 }
 
 impl ShowRun {
@@ -60,7 +63,17 @@ impl ShowRun {
     }
 
     fn out_start(&self) -> Secs {
-        self.play_start() + self.def.secs
+        let whole = self.play_start() + self.def.secs;
+        self.stopped.map_or(whole, |s| s.min(whole))
+    }
+
+    /// Go out now, in the show's own transition; while the panels are still
+    /// going in, as soon as they are done. Too late in the run it does nothing.
+    pub fn stop(&mut self, now: Secs) {
+        let at = self.elapsed(now).max(self.phase_secs());
+        if at < self.out_start() {
+            self.stopped = Some(at);
+        }
     }
 
     /// The whole sequence: the transitions in and out plus the show itself.
@@ -129,7 +142,9 @@ impl ShowRun {
     /// The show's local time at `now`: 0 until it starts playing, held on
     /// its last frame while it goes out.
     pub fn local_t(&self, now: Secs) -> f64 {
-        let last = (self.def.secs - 1.0 / super::FPS).max(0.0);
+        let last = (self.def.secs - 1.0 / super::FPS)
+            .min(self.out_start() - self.play_start())
+            .max(0.0);
         (now - self.started - self.play_start()).clamp(0.0, last)
     }
 }
@@ -162,6 +177,50 @@ impl ShowScheduler {
         }
     }
 
+    /// Take over a changed schedule. A running show plays on, and the time
+    /// since the last one still counts; a schedule that was off starts
+    /// counting now, so switching it on does not start a show at once.
+    pub fn configure(
+        &mut self,
+        enabled: bool,
+        every_mins: u32,
+        list: Vec<&'static ShowDef>,
+        now: Secs,
+    ) {
+        if enabled && !self.enabled {
+            self.last_end = now;
+        }
+        self.enabled = enabled;
+        self.every = every_mins as Secs * 60.0;
+        self.list = list;
+    }
+
+    fn scheduled(&self) -> bool {
+        self.enabled && !self.list.is_empty()
+    }
+
+    /// The schedule wants a show now.
+    pub fn due(&self, now: Secs) -> bool {
+        self.scheduled() && now - self.last_end >= self.every
+    }
+
+    /// Seconds until the next scheduled show; `None` while one plays or
+    /// without a schedule.
+    pub fn next_in(&self, now: Secs) -> Option<Secs> {
+        (self.scheduled() && self.current.is_none())
+            .then(|| (self.last_end + self.every - now).max(0.0))
+    }
+
+    /// Stop the running show (`ShowRun::stop`) and say by how many seconds
+    /// that shortens it.
+    pub fn stop(&mut self, now: Secs) -> Secs {
+        self.current.as_mut().map_or(0.0, |run| {
+            let before = run.total();
+            run.stop(now);
+            before - run.total()
+        })
+    }
+
     /// Clear a finished run, then start one when due (or `request` is set)
     /// and `allowed`, with transition `spec` over `panels` panels; returns
     /// true when one started. A request that is not allowed is dropped here
@@ -185,7 +244,7 @@ impl ShowScheduler {
         if !allowed {
             return false;
         }
-        let due = self.enabled && !self.list.is_empty() && now - self.last_end >= self.every;
+        let due = self.due(now);
         let def = match request {
             Some(Request::Id(d)) => d,
             Some(Request::Random) => self.pick(rng),
@@ -198,6 +257,7 @@ impl ShowScheduler {
             started: now,
             spec,
             panels: panels.max(1),
+            stopped: None,
         });
         true
     }
@@ -271,6 +331,7 @@ mod tests {
             started,
             spec,
             panels,
+            stopped: None,
         }
     }
 
@@ -503,5 +564,69 @@ mod tests {
             "due 2 min after the request's end"
         );
         assert!(s.tick(end + 120.0, true, None, Spec::default(), 4, &mut r));
+    }
+
+    #[test]
+    fn a_stopped_show_goes_out_in_its_own_transition() {
+        let mut r = run(&A, 10.0, Spec::default(), 4);
+        r.stop(12.0);
+        assert_eq!(r.phase(11.9), Some(ShowPhase::Playing));
+        assert_eq!(r.phase(12.0), Some(ShowPhase::Out));
+        assert!((r.total() - 2.4).abs() < 1e-6, "{}", r.total());
+        let (t, from_show) = mix(r.view(12.2, 0).unwrap());
+        assert!((t - 0.5).abs() < 1e-6 && from_show);
+        assert!(
+            (r.local_t(12.3) - 1.8).abs() < 1e-6,
+            "held where it stopped"
+        );
+        assert_eq!(r.phase(12.41), None);
+        // still going in: first in, then straight out
+        let mut r = run(&A, 10.0, Spec::default(), 4);
+        r.stop(10.1);
+        assert_eq!(r.phase(10.39), Some(ShowPhase::In));
+        assert_eq!(r.phase(10.41), Some(ShowPhase::Out));
+        // already going out: nothing changes
+        let mut r = run(&A, 10.0, Spec::default(), 4);
+        let total = r.total();
+        r.stop(15.3);
+        assert_eq!((r.stopped, r.total()), (None, total));
+    }
+
+    #[test]
+    fn a_changed_schedule_keeps_the_run_and_the_count() {
+        let mut s = ShowScheduler::new(true, 2, vec![&A]);
+        let mut r = rng(7);
+        assert_eq!(s.next_in(30.0), Some(90.0));
+        assert!(s.tick(120.0, true, None, Spec::default(), 4, &mut r));
+        assert_eq!(s.next_in(121.0), None, "one plays");
+        s.configure(true, 5, vec![&B], 121.0);
+        let end = 120.0 + s.current().unwrap().total();
+        assert_eq!(s.current().unwrap().def.id, "a", "plays on");
+        s.tick(end + 0.01, true, None, Spec::default(), 4, &mut r);
+        assert!((s.next_in(end + 60.0).unwrap() - 240.0).abs() < 1e-6);
+        // off, and on again much later: the count starts over
+        s.configure(false, 5, vec![&B], end + 60.0);
+        assert_eq!(s.next_in(end + 61.0), None);
+        s.configure(true, 5, vec![&B], 5000.0);
+        assert!(!s.due(5000.0));
+        assert_eq!(s.next_in(5000.0), Some(300.0));
+        // a shorter interval that is already over is due now
+        s.configure(true, 2, vec![&B], 5200.0);
+        assert!(s.due(5200.0));
+        assert_eq!(s.next_in(5200.0), Some(0.0));
+        s.configure(true, 2, vec![], 5200.0);
+        assert_eq!(s.next_in(5200.0), None, "nothing to play");
+    }
+
+    #[test]
+    fn stopping_says_what_it_saved() {
+        let mut s = ShowScheduler::new(true, 2, vec![&A]);
+        assert_eq!(s.stop(1.0), 0.0, "nothing plays");
+        let mut r = rng(7);
+        assert!(s.tick(120.0, true, None, Spec::default(), 4, &mut r));
+        let whole = s.current().unwrap().total();
+        let saved = s.stop(122.0);
+        assert!((s.current().unwrap().total() - (whole - saved)).abs() < 1e-9);
+        assert!((saved - (whole - 2.4)).abs() < 1e-6);
     }
 }

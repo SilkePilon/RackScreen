@@ -1126,6 +1126,44 @@ impl Model {
         self.show_frame = None;
     }
 
+    /// Take over a changed show schedule, world layout and order while
+    /// running (`ShowScheduler::configure`).
+    pub fn configure_shows(
+        &mut self,
+        enabled: bool,
+        every_mins: u32,
+        list: Vec<&'static crate::shows::ShowDef>,
+        layout: Layout,
+        order: Vec<usize>,
+        now: Secs,
+    ) {
+        self.shows.configure(enabled, every_mins, list, now);
+        self.show_layout = layout;
+        self.show_order = order;
+        self.show_frame = None;
+    }
+
+    /// End the running show (or a request for one) now, in its own
+    /// transition. The loops, pushed back by the whole show when it started,
+    /// come forward by what it did not play.
+    pub fn stop_show(&mut self, now: Secs) {
+        self.show_request = None;
+        let saved = self.shows.stop(now);
+        for s in &mut self.screens {
+            s.shift_dwell(-saved);
+        }
+    }
+
+    /// Seconds until the next scheduled show. `None` without a schedule, at
+    /// night (the count starts over in the morning), with one screen and
+    /// while a show plays.
+    pub fn next_show_in(&self, now: Secs) -> Option<Secs> {
+        if !self.night_day || self.screens.len() < 2 {
+            return None;
+        }
+        self.shows.next_in(now)
+    }
+
     /// Fed by the run loop: true only while the night machine is in `Day`.
     /// On waking the schedule restarts, so the first show comes `every_mins`
     /// after the night rather than at once.
@@ -2615,6 +2653,39 @@ mod tests {
         m.tick(end + 1.0);
         assert!(m.show_run().is_none());
         assert!(m.request_show(freight()), "accepted again once it is over");
+    }
+
+    #[test]
+    fn a_stopped_show_gives_the_time_back_to_the_loops() {
+        use crate::shows::schedule::Request;
+        let mut m = cycling_show_model();
+        assert_eq!(m.next_show_in(20.0), Some(100.0));
+        m.tick(0.0);
+        let left = |m: &Model, now: Secs| {
+            let s = m.screen(0).unwrap();
+            s.cycle_secs() - s.elapsed(now)
+        };
+        assert_eq!(left(&m, 0.0), 15.0);
+        assert!(m.request_show(Request::Id(crate::shows::by_id("freight").unwrap())));
+        m.tick(1.0);
+        assert!(m.show_run().is_some());
+        assert_eq!(m.next_show_in(1.0), None);
+        m.tick(3.0);
+        m.stop_show(3.0);
+        let end = 1.0 + m.show_run().unwrap().total();
+        assert!((end - 3.4).abs() < 1e-6, "out in 0.4 s, got {end}");
+        m.tick(end + 0.01);
+        assert!(m.show_run().is_none());
+        // the loops lost exactly the time the show took
+        let s = m.screen(0).unwrap();
+        assert!((s.elapsed(end) - 1.0).abs() < 1e-6, "{}", s.elapsed(end));
+        // a request that has not started yet is dropped too
+        assert!(m.request_show(Request::Random));
+        m.stop_show(4.0);
+        m.tick(5.0);
+        assert!(m.show_run().is_none());
+        m.set_night_day(false);
+        assert_eq!(m.next_show_in(5.0), None);
     }
 
     #[test]
