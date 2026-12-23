@@ -720,14 +720,16 @@ impl RenderLoop {
             self.live = live;
             tracing::info!("settings applied");
         }
-        if let Some(h) = change.hold {
+        let refused = change.hold.and_then(|h| {
             let name = self.role_name(h.role);
-            match model.hold(h.screen, h.role, h.secs as Secs, now) {
+            let held = model.hold(h.screen, h.role, h.secs as Secs, now);
+            match held {
                 Ok(()) => tracing::info!("show now: {name} for {} s", h.secs),
                 Err(why) => tracing::info!("show now: {name} refused: {}", why.message()),
             }
-        }
-        let _ = change.done.send(());
+            held.err()
+        });
+        let _ = change.done.send(refused);
     }
 
     /// The name a role has in the config: `gif:<name>` for a GIF.
@@ -830,7 +832,7 @@ impl RenderLoop {
                             .collect()
                     }),
                     cycle_secs: st.map_or(0, |st| st.cycle_secs().round() as u64),
-                    cycle_progress: st.map_or(0.0, |st| st.progress(now)),
+                    cycle_progress: place.map_or(0.0, |p| p.progress),
                     showing,
                     entry: place.and_then(|p| p.entry),
                     elapsed_secs: place.map_or(0.0, |p| tenths(p.elapsed)),

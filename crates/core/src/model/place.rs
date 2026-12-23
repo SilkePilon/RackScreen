@@ -12,6 +12,8 @@ pub struct Place {
     /// Seconds the current entry has been up, and how long it stays.
     pub elapsed: Secs,
     pub dwell: Secs,
+    /// `elapsed` of `dwell`, 0..=1; a static screen stays at 0.
+    pub progress: f64,
     /// The time is over; the screen waits for its turn to change.
     pub waiting: bool,
     /// The entry that comes, without the ones that cannot show now.
@@ -35,6 +37,7 @@ impl Model {
             entry: s.entry(),
             elapsed: s.elapsed(at),
             dwell: s.cycle_secs(),
+            progress: s.progress(at),
             waiting: at == now && next.is_some() && s.ready_to_transition(now),
             next,
         })
@@ -90,6 +93,7 @@ mod tests {
             m.tick(now);
             let p = m.place(0, now).unwrap();
             assert_eq!((p.elapsed, p.waiting), (5.0, false), "at {now}");
+            assert!((p.progress - 5.0 / 15.0).abs() < 1e-9);
         }
         m.tick(40.0);
         let p = m.place(0, 40.0).unwrap();

@@ -530,8 +530,8 @@ pub struct Model {
     show_frame: Option<(&'static str, u32, Arc<WorldFrame>)>,
     /// Decoded GIFs by index into the config's `gifs:` list.
     gifs: Vec<crate::gif::GifState>,
-    /// Loops changed: look for decoded GIFs nothing shows any more.
-    gif_sweep: bool,
+    /// Sources that stopped while a panel still showed their widget.
+    parting: Vec<crate::source_id::SourceId>,
     sen: SenState,
     portwatch: Option<crate::portwatch::PortWatchSnapshot>,
     ai_models: Option<crate::ai_models::AiModelsSnapshot>,
@@ -627,7 +627,7 @@ impl Model {
             show_wake: false,
             show_frame: None,
             gifs: Vec::new(),
-            gif_sweep: false,
+            parting: Vec::new(),
             sen: SenState::default(),
             portwatch: None,
             ai_models: None,
@@ -1319,7 +1319,8 @@ impl Model {
             self.show_request = None;
         }
         // a show takes the screens from the holds: they go out first
-        if self.night_day && (self.show_request.is_some() || self.shows.due(now)) {
+        let wants_show = self.show_request.is_some() || self.shows.due(now);
+        if wants_show && self.night_day && self.screens.len() >= 2 {
             self.end_holds(now);
         }
         let allowed = self.night_day
@@ -1392,7 +1393,7 @@ impl Model {
             }
         }
         self.tick_shows(now);
-        self.sweep_gifs();
+        self.part();
     }
 
     /// Hand the free transition slot to a random waiting screen. The others keep

@@ -272,4 +272,23 @@ mod tests {
             Err(HoldRefused::Power)
         );
     }
+
+    #[test]
+    fn a_schedule_that_never_plays_does_not_end_a_hold() {
+        // one screen plays no shows, so the schedule stays due
+        let mut m = model(1);
+        let shows = vec![&crate::shows::SHOWS[0]];
+        m.configure_shows(
+            true,
+            2,
+            shows,
+            crate::shows::world::Layout { panels: 1, gap: 0 },
+            vec![0],
+            0.0,
+        );
+        m.tick(500.0);
+        m.hold(Some(0), Role::Weather, 30.0, 500.0).unwrap();
+        run(&mut m, 500.0, 510.0);
+        assert_eq!(m.hold_on(0).unwrap().view(510.0), Some(HoldView::Held));
+    }
 }

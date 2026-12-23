@@ -422,6 +422,8 @@ async fn a_refused_patch_changes_nothing() {
             "foo",
         ),
         (json!({"shows.every_mins": "often"}), "often"),
+        (json!({"github": "oops"}), "github"),
+        (json!({"web": null}), "web"),
     ] {
         let (st, _, body) = send(&f.app, patch(json!({ "set": set }))).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
@@ -635,8 +637,7 @@ async fn control_endpoints_validate_before_reaching_the_loop() {
 
 #[tokio::test]
 async fn show_now_checks_then_asks_the_supervisor() {
-    use rackscreen_app::hub::{ControlHandle, HoldRequest, ScreenStatus, StatusSnapshot};
-    use rackscreen_core::theme::Role;
+    use rackscreen_app::hub::{ControlHandle, ScreenStatus, StatusSnapshot};
     let f = fixture("");
     let show = |body: Value| post_json("POST", "/api/control/show", body, true, None);
     let stop = || post_json("POST", "/api/control/stop", json!({}), true, None);
@@ -678,12 +679,16 @@ async fn show_now_checks_then_asks_the_supervisor() {
     // the moon is in no default loop; 30 s when not said
     let (st, _, body) = send(&f.app, show(json!({"role": "moon"}))).await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    let want = |screen, role, secs| SupervisorCmd::Hold(HoldRequest { screen, role, secs });
-    assert_eq!(rx.try_recv().unwrap(), want(None, Role::Moon, 30));
+    let want = |screen, role: &str, secs| SupervisorCmd::Hold {
+        screen,
+        role: role.into(),
+        secs,
+    };
+    assert_eq!(rx.try_recv().unwrap(), want(None, "moon", 30));
     let one = json!({"role": "cpu", "screen": 1, "secs": 300});
     let (st, _, _) = send(&f.app, show(one)).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(rx.try_recv().unwrap(), want(Some(1), Role::Cpu, 300));
+    assert_eq!(rx.try_recv().unwrap(), want(Some(1), "cpu", 300));
     let (st, _, _) = send(&f.app, stop()).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(

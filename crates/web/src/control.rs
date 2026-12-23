@@ -7,8 +7,9 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::Json;
 use rackscreen_app::config::Config;
-use rackscreen_app::hub::{Control, ControlHandle, HoldRequest, SupervisorCmd};
+use rackscreen_app::hub::{Control, ControlHandle, SupervisorCmd};
 use rackscreen_core::hold::{HoldRefused, DEFAULT_HOLD_SECS, MAX_HOLD_SECS, MIN_HOLD_SECS};
+use rackscreen_core::theme::Role;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -128,11 +129,13 @@ pub async fn show(
 ) -> ApiResult<Value> {
     let cfg = Config::load_or_default(&state.hub.config_path)
         .map_err(|e| ApiError::internal(format!("{e:#}")))?;
-    let role = cfg
-        .pickable_roles()
-        .into_iter()
-        .find(|r| cfg.role_name(*r) == body.role)
-        .ok_or_else(|| ApiError::bad_request(format!("unknown role '{}'", body.role)))?;
+    let known = |r: &Role| cfg.role_name(*r) == body.role;
+    if !cfg.pickable_roles().iter().any(known) {
+        return Err(ApiError::bad_request(format!(
+            "unknown role '{}'",
+            body.role
+        )));
+    }
     if body.screen.is_some_and(|i| i >= cfg.screens.len()) {
         return Err(ApiError::bad_request(HoldRefused::NoScreen.message()));
     }
@@ -151,11 +154,11 @@ pub async fn show(
         return Err(ApiError::conflict(why));
     }
     // the supervisor starts the widget's source when no loop needs it
-    let asked = state.hub.request(SupervisorCmd::Hold(HoldRequest {
+    let asked = state.hub.request(SupervisorCmd::Hold {
         screen: body.screen,
-        role,
+        role: body.role,
         secs: body.secs,
-    }));
+    });
     if !asked {
         return Err(ApiError::unavailable("no supervisor is listening"));
     }

@@ -123,9 +123,11 @@ impl ScreenState {
                 }
             }
             None => {
-                // the entry now at the old place comes next
+                // the entry now at the old place comes next; after an
+                // earlier edit `current` is already the one before it
                 let n = entries.len();
-                self.current = (self.current % n + n - 1) % n;
+                let back = usize::from(self.leaving.is_none());
+                self.current = (self.current % n + n - back) % n;
                 self.leaving = Some(role);
                 self.entries = entries;
                 self.request_leave(now);
@@ -160,11 +162,14 @@ impl ScreenState {
     /// `role` is in the loop (or the one waiting to replace it) or still up.
     pub fn holds(&self, role: Role) -> bool {
         self.leaving == Some(role)
-            || self
-                .entries
-                .iter()
-                .chain(self.pending.iter().flatten())
-                .any(|e| e.role == role)
+            || self.wants(role)
+            || self.entries.iter().any(|e| e.role == role)
+    }
+
+    /// `role` is in the loop as it was last edited.
+    pub fn wants(&self, role: Role) -> bool {
+        let entries = self.pending.as_ref().unwrap_or(&self.entries);
+        entries.iter().any(|e| e.role == role)
     }
 
     /// The current role; during a transition the outgoing one until the
@@ -792,5 +797,20 @@ mod tests {
         s.renumber(down);
         s.set_entries(each(&[Role::Cpu, Role::Gif(0)], 5.0), 2.0);
         assert_eq!((s.entry(), s.elapsed(2.0)), (Some(1), 2.0));
+    }
+
+    #[test]
+    fn two_edits_in_a_row_skip_no_entry() {
+        let e = |r| Entry::new(r, 10.0);
+        let mut s = ScreenState::new(vec![e(Role::Cpu), e(Role::Mem), e(Role::Pods)]);
+        s.jump_to(Role::Mem, 0.0);
+        s.set_entries(vec![e(Role::Cpu), e(Role::Pods), e(Role::Net)], 1.0);
+        assert_eq!(s.next_entry(|_| true), Some(1), "pods took its place");
+        s.set_entries(
+            vec![e(Role::Cpu), e(Role::Pods), e(Role::Net), e(Role::Moon)],
+            1.1,
+        );
+        assert_eq!(s.current(), Role::Mem);
+        assert_eq!(s.next_entry(|_| true), Some(1));
     }
 }

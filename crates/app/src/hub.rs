@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use rackscreen_core::event::{Event, LinkTarget};
 use rackscreen_core::gif::GifState;
+use rackscreen_core::hold::HoldRefused;
 use rackscreen_core::links::Reason;
 use rackscreen_core::shows::schedule::Request;
 use rackscreen_core::source_id::SourceId;
@@ -275,7 +276,8 @@ pub struct Apply {
     /// Sources whose data no longer holds.
     pub forget: Vec<SourceId>,
     pub hold: Option<HoldRequest>,
-    pub done: mpsc::Sender<()>,
+    /// Gets why the hold was refused, or `None` when all of it is done.
+    pub done: mpsc::Sender<Option<HoldRefused>>,
 }
 
 /// Senders into the current render loop: model events (`Event::ForceNight`
@@ -493,7 +495,7 @@ pub fn unix_now() -> u64 {
 // ---------------------------------------------------------------- supervisor
 
 /// What the web asks the supervisor to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SupervisorCmd {
     /// Drop the monitor, reload the config, start again.
     RestartMonitor,
@@ -503,8 +505,13 @@ pub enum SupervisorCmd {
     /// Reload the config and change the running monitor over to it, or start
     /// it again when the displays have to be opened again.
     Apply,
-    /// Hold a widget; its source is started when no loop needs it.
-    Hold(HoldRequest),
+    /// Hold a widget; its source is started when no loop needs it. By name:
+    /// the monitor may number its GIFs and entities by an older config.
+    Hold {
+        screen: Option<usize>,
+        role: String,
+        secs: u32,
+    },
     /// End every held widget and the running show. Goes this way so it
     /// cannot overtake a `Hold` that was asked for just before.
     Stop,

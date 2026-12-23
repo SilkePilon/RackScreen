@@ -6,6 +6,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use rackscreen_core::hold::HoldRefused;
 use rackscreen_core::theme::Role;
 use rackscreen_sources::SourceCtx;
 use tokio_util::sync::CancellationToken;
@@ -225,15 +226,25 @@ impl Monitor {
             let now = roles.iter().find(|r| cfg.role_name(**r) == name);
             now.inspect(|r| *role = **r).is_some()
         });
-        self.change(Some(live), None)
+        self.change(Some(live), None).map(|_| ())
     }
 
     /// Hold a widget over the loops (`Model::hold`). Its source runs for as
     /// long, in a loop or not.
-    pub fn hold(&mut self, h: HoldRequest) -> Result<()> {
-        let until = Instant::now() + Duration::from_secs(h.secs as u64) + HOLD_SLACK;
-        self.held.push((h.role, until));
-        self.change(None, Some(h))
+    pub fn hold(&mut self, screen: Option<usize>, name: &str, secs: u32) -> Result<()> {
+        let roles = self.cfg.pickable_roles();
+        let Some(role) = roles.into_iter().find(|r| self.cfg.role_name(*r) == name) else {
+            tracing::warn!("show now: {name} is not in the config the panels run with");
+            return Ok(());
+        };
+        let until = Instant::now() + Duration::from_secs(secs as u64) + HOLD_SLACK;
+        self.held.push((role, until));
+        let refused = self.change(None, Some(HoldRequest { screen, role, secs }))?;
+        if refused.is_some() {
+            self.held.pop();
+            self.change(None, None)?;
+        }
+        Ok(())
     }
 
     /// End every held widget and the running show.
@@ -257,12 +268,16 @@ impl Monitor {
     pub fn end_due_holds(&mut self) -> Result<()> {
         let now = Instant::now();
         self.held.retain(|(_, until)| *until > now);
-        self.change(None, None)
+        self.change(None, None).map(|_| ())
     }
 
     /// Stop what is no longer wanted, change the render loop over, start
     /// what is new; in that order, so no event meets the wrong settings.
-    fn change(&mut self, live: Option<LiveConfig>, hold: Option<HoldRequest>) -> Result<()> {
+    fn change(
+        &mut self,
+        live: Option<LiveConfig>,
+        hold: Option<HoldRequest>,
+    ) -> Result<Option<HoldRefused>> {
         let held: Vec<Role> = self.held.iter().map(|(r, _)| *r).collect();
         let wanted = sources::wanted(&self.cfg, self.fake, &held);
         let forget = self.sources.stop_unwanted(&wanted);
@@ -276,12 +291,12 @@ impl Monitor {
             })))
             .ok()
             .context("the render loop is gone")?;
-        taken
+        let refused = taken
             .recv_timeout(TAKE_OVER_WAIT)
             .context("the render loop did not take the change over")?;
         self.sources.start_missing(&wanted);
         warm_globe(&self.cfg, &held);
-        Ok(())
+        Ok(refused)
     }
 
     pub fn stop(&self) {

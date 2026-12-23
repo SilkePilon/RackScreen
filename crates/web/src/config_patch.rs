@@ -31,6 +31,10 @@ fn set_path(v: &mut Value, path: &str, to: Value) -> Result<(), ApiError> {
     };
     match parent {
         Some(Value::Object(o)) => {
+            // `merge_secrets` would make a block of it again, all defaults
+            if o.get(key).is_some_and(Value::is_object) && !to.is_object() {
+                return Err(ApiError::bad_request(format!("{path} must be a block")));
+            }
             o.insert(key.to_string(), to);
             Ok(())
         }

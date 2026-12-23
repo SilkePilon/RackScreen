@@ -14,7 +14,7 @@ use crate::hub::{Hub, SupervisorCmd};
 use crate::run::{Monitor, RunOptions};
 
 /// Why the wait ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wake {
     /// SIGINT or SIGTERM.
     Signal,
@@ -114,12 +114,14 @@ pub fn supervise(
         let wake = loop {
             let due = monitor.as_ref().and_then(Monitor::next_due);
             let wake = runtime.block_on(wait(stop.as_deref(), &rx, due));
-            let changed = match (&mut monitor, wake) {
+            let changed = match (&mut monitor, &wake) {
                 (Some(m), Wake::Cmd(SupervisorCmd::Apply)) => match load() {
                     Ok(c) if m.needs_restart(&c) => break wake,
                     c => c.and_then(|c| m.apply(&c)),
                 },
-                (Some(m), Wake::Cmd(SupervisorCmd::Hold(h))) => m.hold(h),
+                (Some(m), Wake::Cmd(SupervisorCmd::Hold { screen, role, secs })) => {
+                    m.hold(*screen, role, *secs)
+                }
                 (Some(m), Wake::Cmd(SupervisorCmd::Stop)) => m.end_all(),
                 (None, Wake::Cmd(SupervisorCmd::Stop)) => Ok(()),
                 (Some(m), Wake::Due) => m.end_due_holds(),
@@ -151,7 +153,7 @@ pub fn supervise(
             Wake::Cmd(
                 SupervisorCmd::RestartMonitor
                 | SupervisorCmd::Apply
-                | SupervisorCmd::Hold(_)
+                | SupervisorCmd::Hold { .. }
                 | SupervisorCmd::Stop,
             )
             | Wake::Due => {

@@ -75,7 +75,6 @@ impl Model {
         for (s, e) in self.screens.iter_mut().zip(entries) {
             s.set_entries(e, now);
         }
-        self.gif_sweep = true;
     }
 
     /// The config's GIF or entity list changed: give every loop, hold and
@@ -97,7 +96,11 @@ impl Model {
         for (i, state) in std::mem::take(&mut self.gifs).into_iter().enumerate() {
             *self.gif_slot(gifs.at(i as u16)) = state;
         }
-        self.gif_sweep = true;
+        for id in &mut self.parting {
+            if let SourceId::Gif(i) = id {
+                *i = gifs.at(*i);
+            }
+        }
         let old = std::mem::take(&mut self.ha);
         self.ha = slots.into_iter().map(HaState::new).collect();
         for (i, mut state) in old.into_iter().enumerate() {
@@ -123,28 +126,48 @@ impl Model {
                 .any(|h| h.role == role || h.over == Some(role))
     }
 
-    /// Free the decoded GIFs no loop has any more, once the panels that
-    /// still show one have changed.
-    pub(super) fn sweep_gifs(&mut self) {
-        if !self.gif_sweep {
-            return;
-        }
-        for i in 0..self.gifs.len() {
-            if self.gifs[i] != GifState::Loading && !self.on_screen(Role::Gif(i as u16)) {
-                self.gifs[i] = GifState::Loading;
-            }
-        }
-        self.gif_sweep = self
-            .screens
-            .iter()
-            .any(|s| s.transitioning() || s.entry().is_none());
-    }
-
     /// Drop what sources that stopped have sent: old data must not pass for
-    /// live, and a source started again begins from nothing.
+    /// live, and a source started again begins from nothing. A widget that
+    /// was taken off a screen keeps its picture until the panel has changed.
     pub fn forget(&mut self, sources: &[SourceId]) {
         for id in sources {
-            self.forget_one(*id);
+            if self.widgets_of(*id).is_empty() {
+                self.forget_one(*id);
+            } else if !self.parting.contains(id) {
+                self.parting.push(*id);
+            }
+        }
+    }
+
+    /// The widgets on a panel or in a loop of a source that only runs for them.
+    fn widgets_of(&self, id: SourceId) -> Vec<Role> {
+        let all: Vec<Role> = match id {
+            SourceId::Gif(i) => vec![Role::Gif(i)],
+            SourceId::PortWatch => vec![Role::PortWatch],
+            SourceId::AiModels => vec![Role::AiModels],
+            SourceId::Sen => vec![Role::Sen],
+            SourceId::HomeAssistant => (0..self.ha.len()).map(|i| Role::Ha(i as u16)).collect(),
+            _ => Vec::new(),
+        };
+        all.into_iter().filter(|r| self.on_screen(*r)).collect()
+    }
+
+    /// Forget the sources in `parting` once no panel fades out from their
+    /// widget any more. One that is still asked for started again, with other
+    /// settings: it begins from nothing at once. A GIF is the same picture
+    /// then, with another number at most.
+    pub(super) fn part(&mut self) {
+        for id in std::mem::take(&mut self.parting) {
+            let widgets = self.widgets_of(id);
+            let asked = widgets.iter().any(|r| {
+                self.screens.iter().any(|s| s.wants(*r))
+                    || self.holds.iter().flatten().any(|h| h.role == *r)
+            });
+            match id {
+                SourceId::Gif(_) if asked => {}
+                _ if asked || widgets.is_empty() => self.forget_one(id),
+                _ => self.parting.push(id),
+            }
         }
     }
 
@@ -209,7 +232,7 @@ impl Model {
             }
             SourceId::Sen => self.sen = SenState::default(),
             // it may only have moved: freed when no loop has it
-            SourceId::Gif(_) => self.gif_sweep = true,
+            SourceId::Gif(i) => *self.gif_slot(i) = GifState::Loading,
         }
     }
 
@@ -314,6 +337,7 @@ mod tests {
         m.tick(1.0);
         // the first GIF, on the panel now, is deleted from the config
         let gifs = Moves::between(&["a", "b"], &["b"]);
+        m.forget(&[SourceId::Gif(0), SourceId::Gif(1)]);
         m.renumber(&gifs, &Moves::default(), vec![]);
         m.update_screen_entries(loops(&[Role::Gif(0), Role::Cpu]), 2.0);
         assert_eq!(m.current_role(0), Role::Gif(1), "still up, renumbered");
@@ -337,13 +361,44 @@ mod tests {
         m.tick(1.0);
         m.hold(Some(0), Role::Gif(0), 10.0, 1.0).unwrap();
         m.update_screen_entries(loops(&[Role::Cpu]), 2.0);
-        m.forget(&[SourceId::Gif(0)]);
         m.tick(5.0);
         assert!(ready(&m, 0), "the hold shows it");
         m.tick(12.0);
-        m.forget(&[SourceId::Gif(0)]);
+        m.update_screen_entries(loops(&[Role::Mem]), 12.0);
         m.tick(12.1);
+        assert!(ready(&m, 0), "as long as its source counts as running");
+        m.forget(&[SourceId::Gif(0)]);
         assert!(!ready(&m, 0));
+    }
+
+    #[test]
+    fn a_widget_keeps_its_data_until_the_panel_has_changed() {
+        let mut m = Model::new(Thresholds::default());
+        m.set_screen_entries(loops(&[Role::Sen, Role::Cpu]));
+        m.set_ha_slots(vec![HaSlot::default()]);
+        m.set_screen_entries(loops(&[Role::Ha(0), Role::Cpu]));
+        let value = Event::HomeAssistant {
+            index: 0,
+            status: crate::event::HaStatus::Ok,
+            entity: None,
+        };
+        m.apply(value.clone(), 0.0);
+        m.tick(1.0);
+        // taken out of the loop while it is up
+        m.forget(&[SourceId::HomeAssistant]);
+        m.update_screen_entries(loops(&[Role::Cpu]), 2.0);
+        m.tick(2.0);
+        m.tick(2.1);
+        assert!(m.ha(0).unwrap().have, "fades out with its value");
+        m.tick(2.5);
+        m.tick(2.6);
+        assert!(!m.ha(0).unwrap().have);
+        // still in the loop: the source has other settings now
+        m.update_screen_entries(loops(&[Role::Ha(0)]), 3.0);
+        m.apply(value, 3.0);
+        m.forget(&[SourceId::HomeAssistant]);
+        m.tick(3.0);
+        assert!(!m.ha(0).unwrap().have, "nothing of the old address");
     }
 
     #[test]
