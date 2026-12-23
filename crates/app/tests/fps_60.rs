@@ -14,16 +14,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use rackscreen_app::config::Config;
 use rackscreen_app::hub::Hub;
+use rackscreen_app::live::LiveConfig;
 use rackscreen_app::logs::LogSink;
-use rackscreen_app::runloop::{LinkCfg, NightWindow, RenderLoop, ScreenSlot};
+use rackscreen_app::runloop::{RenderLoop, ScreenSlot};
 use rackscreen_core::event::{Event, LinkTarget};
-use rackscreen_core::model::Thresholds;
 use rackscreen_core::screens::Entry;
-use rackscreen_core::shows::schedule::ShowScheduler;
-use rackscreen_core::shows::world::Layout;
 use rackscreen_core::theme::Role;
-use rackscreen_core::transition::Transitions;
 use rackscreen_display::{spawn_display_thread, Display, Mailbox, PackedFrame};
 use rackscreen_render::frame::Orient;
 
@@ -101,7 +99,7 @@ fn four_screens_sustain_60fps_on_shared_spi_buses() {
             Box::new(disp),
             mb.clone(),
         ));
-        slots.push(ScreenSlot::new(i, role, Orient::new(90, false), mb, 1.0));
+        slots.push(ScreenSlot::new(i, role, Orient::new(90, false), mb));
     }
 
     let (ev_tx, ev_rx) = mpsc::channel();
@@ -152,53 +150,31 @@ fn four_screens_sustain_60fps_on_shared_spi_buses() {
         })
         .unwrap();
 
+    // Nothing but the four roles: no night, no shows, everything configured.
+    let mut live = LiveConfig::from_config(&Config::default(), true).unwrap();
+    live.entries = roles
+        .iter()
+        .map(|&r| {
+            vec![Entry {
+                role: r,
+                secs: 60.0,
+            }]
+        })
+        .collect();
+    live.night.enabled = false;
+    live.shows.enabled = false;
+    live.brightness = 1.0;
+    live.one_at_a_time = true;
     let rl = RenderLoop {
         rx: ev_rx,
         screens: slots,
-        screen_entries: roles
-            .iter()
-            .map(|&r| {
-                vec![Entry {
-                    role: r,
-                    secs: 60.0,
-                }]
-            })
-            .collect(),
-        thresholds: Thresholds::default(),
-        night: NightWindow {
-            enabled: false,
-            start_min: 0,
-            end_min: 0,
-        },
+        live,
         fps: 60,
         stop: stop.clone(),
-        token_present: false,
-        location_present: false,
-        github_token_present: false,
-        ai_models_token_present: false,
-        ai_models_page_secs: 12.0,
-        arr_configured: false,
-        jellyfin_configured: false,
-        music_configured: false,
-        spotify_token: None,
-        printer_configured: false,
-        ha_configured: false,
-        ha_slots: vec![],
-        one_at_a_time: true,
-        transitions: Transitions::default(),
-        shows: ShowScheduler::new(false, 15, vec![]),
-        show_layout: Layout { panels: 4, gap: 8 },
-        show_order: vec![0, 1, 2, 3],
         play_path: None,
         control_rx: ctrl_rx,
         hub: Some(hub.clone()),
-        links: LinkCfg {
-            simulated: true,
-            ..LinkCfg::default()
-        },
         sen_demand: None,
-        gif_names: vec![],
-        ha_names: vec![],
     };
 
     let rss_before = rss_mb();

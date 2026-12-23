@@ -5,20 +5,16 @@ use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
-use rackscreen_core::model::Thresholds;
-use rackscreen_core::night::parse_hhmm;
-use rackscreen_core::screens::Entry;
-use rackscreen_core::shows::schedule::ShowScheduler;
-use rackscreen_core::shows::world::{gap_px, Layout};
+use anyhow::Result;
 use rackscreen_core::theme::Role;
 use rackscreen_sources::SourceCtx;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{expand_home, Config};
 use crate::hub::{ControlHandle, Hub};
+use crate::live::LiveConfig;
 use crate::panels::{open_panels, Panels};
-use crate::runloop::{LinkCfg, NightWindow, RenderLoop, ScreenSlot};
+use crate::runloop::{RenderLoop, ScreenSlot};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
@@ -75,6 +71,8 @@ impl Monitor {
             SourceKind::K8s
         });
         let fps = opts.fps.unwrap_or(cfg.display.fps);
+        // a config that cannot be used fails here, before anything runs
+        let live = LiveConfig::from_config(cfg, matches!(source, SourceKind::Fake))?;
         if let Some(h) = &hub {
             h.power_config(crate::power::PowerInit {
                 power: cfg.power.clone(),
@@ -158,87 +156,18 @@ impl Monitor {
             .handles
             .iter()
             .enumerate()
-            .map(|(i, h)| {
-                ScreenSlot::new(
-                    i,
-                    h.first_role(),
-                    h.orient,
-                    h.mailbox.clone(),
-                    cfg.display.brightness,
-                )
-            })
+            .map(|(i, h)| ScreenSlot::new(i, h.first_role(), h.orient, h.mailbox.clone()))
             .collect();
-        // Each screen cycles through its configured role list.
-        let screen_entries: Vec<Vec<Entry>> =
-            panels.handles.iter().map(|h| h.entries.clone()).collect();
-
-        // render loop
-        let night = NightWindow {
-            enabled: cfg.night.enabled,
-            start_min: parse_hhmm(&cfg.night.start).context("night.start")?,
-            end_min: parse_hhmm(&cfg.night.end).context("night.end")?,
-        };
         let render = RenderLoop {
             rx,
             screens: slots,
-            screen_entries,
-            thresholds: Thresholds {
-                hot_cpu: cfg.thresholds.hot_cpu,
-                hot_mem: cfg.thresholds.hot_mem,
-                hot_temp: cfg.thresholds.hot_temp,
-            },
-            night,
+            live,
             fps,
             stop: stop.clone(),
-            token_present: matches!(source, SourceKind::Fake)
-                || (cfg.electricity.enabled && !cfg.electricity.token.is_empty()),
-            location_present: matches!(source, SourceKind::Fake) || cfg.location().is_some(),
-            github_token_present: matches!(source, SourceKind::Fake)
-                || (cfg.github.enabled && !cfg.github.token.is_empty()),
-            ai_models_token_present: matches!(source, SourceKind::Fake) || cfg.ai_models.ready(),
-            ai_models_page_secs: cfg.ai_models.effective_page_secs(),
-            arr_configured: matches!(source, SourceKind::Fake) || cfg.media.keyed(),
-            jellyfin_configured: matches!(source, SourceKind::Fake)
-                || (cfg.jellyfin.enabled && !cfg.jellyfin.url.trim().is_empty()),
-            music_configured: matches!(source, SourceKind::Fake)
-                || (cfg.jellyfin.enabled && !cfg.jellyfin.url.trim().is_empty()),
-            printer_configured: matches!(source, SourceKind::Fake) || cfg.bambu.ready(),
-            ha_configured: matches!(source, SourceKind::Fake) || cfg.homeassistant.ready(),
-            ha_slots: cfg.ha_slots(),
-            spotify_token: (!matches!(source, SourceKind::Fake)
-                && cfg.spotify.enabled
-                && !cfg.spotify.client_id.trim().is_empty())
-            .then(crate::spotify::token_path)
-            .flatten(),
-            one_at_a_time: cfg.display.one_at_a_time,
-            transitions: cfg.transitions.to_core()?,
-            shows: ShowScheduler::new(cfg.shows.enabled, cfg.shows.every_mins, cfg.shows.defs()),
-            show_layout: Layout {
-                panels: panels.handles.len() as u32,
-                gap: gap_px(cfg.shows.gap_mm),
-            },
-            show_order: cfg.shows.screen_order(panels.handles.len()),
             play_path: crate::play::state_dir().map(|d| crate::play::request_path(&d)),
             control_rx,
             hub: hub.clone(),
-            links: LinkCfg {
-                k8s: matches!(source, SourceKind::K8s),
-                qbit: cfg.qbittorrent.enabled,
-                electricity: cfg.electricity.enabled && !cfg.electricity.token.is_empty(),
-                weather: cfg.weather.enabled && cfg.location().is_some(),
-                rain: cfg.rain.enabled && cfg.location().is_some(),
-                github: cfg.github.enabled && !cfg.github.token.is_empty(),
-                argocd: cfg.argocd.enabled,
-                simulated: matches!(source, SourceKind::Fake),
-            },
             sen_demand,
-            gif_names: cfg.gifs.iter().map(|g| g.name.clone()).collect(),
-            ha_names: cfg
-                .homeassistant
-                .entities
-                .iter()
-                .map(|e| e.name.clone())
-                .collect(),
         };
         if let Some(h) = &hub {
             // a restart with fewer screens drops the frames of the rest

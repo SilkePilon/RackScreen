@@ -13,14 +13,11 @@ use anyhow::Result;
 use chrono::Timelike;
 use rackscreen_core::anim::Secs;
 use rackscreen_core::event::{Event, LinkTarget};
-use rackscreen_core::model::{Model, Thresholds};
+use rackscreen_core::model::Model;
 use rackscreen_core::night::is_night;
 use rackscreen_core::p2::status::night_scene;
-use rackscreen_core::screens::Entry;
-use rackscreen_core::shows::schedule::{Request, ShowScheduler};
-use rackscreen_core::shows::world::Layout;
+use rackscreen_core::shows::schedule::Request;
 use rackscreen_core::theme::Role;
-use rackscreen_core::transition::Transitions;
 use rackscreen_display::{DisplayCmd, Mailbox, PushStats};
 use rackscreen_render::frame::Orient;
 
@@ -28,6 +25,7 @@ use crate::hub::{
     gif_status, Control, GifStatus, Hub, LinkStatus, NightStatus, ScreenStat, ScreenStatus,
     StatusSnapshot,
 };
+use crate::live::LiveConfig;
 use crate::night::{NightFrame, NightPhase};
 use crate::worker::{Job, ScreenWorker};
 
@@ -41,25 +39,16 @@ pub struct ScreenSlot {
     pub mailbox: Mailbox,
     /// Rolls, glides and marquees of whatever role this panel is showing.
     pub ui: ScreenUi,
-    /// Brightness applied while packing (by the screen's render worker).
-    pub brightness: f32,
 }
 
 impl ScreenSlot {
-    pub fn new(
-        index: usize,
-        role: Role,
-        orient: Orient,
-        mailbox: Mailbox,
-        brightness: f32,
-    ) -> Self {
+    pub fn new(index: usize, role: Role, orient: Orient, mailbox: Mailbox) -> Self {
         Self {
             index,
             role,
             orient,
             mailbox,
             ui: ScreenUi::new(),
-            brightness,
         }
     }
 }
@@ -289,62 +278,19 @@ impl Drop for ShutdownGuard {
 pub struct RenderLoop {
     pub rx: Receiver<Event>,
     pub screens: Vec<ScreenSlot>,
-    /// Each physical screen's cycle (roles and their dwells), same order as `screens`.
-    pub screen_entries: Vec<Vec<Entry>>,
-    pub thresholds: Thresholds,
-    pub night: NightWindow,
+    /// The settings that can change while running.
+    pub live: LiveConfig,
     pub fps: u32,
     pub stop: Arc<AtomicBool>,
-    /// Whether an Electricity Maps token is configured; without one the
-    /// electricity screens show "no token" instead of "waiting for data".
-    pub token_present: bool,
-    /// `location.lat`/`lon` are set; without them the sky screens show a pin.
-    pub location_present: bool,
-    /// A GitHub token is configured; without one `gh-activity` shows a key.
-    pub github_token_present: bool,
-    /// An Artificial Analysis API key is configured; without one `ai-models` shows a key.
-    pub ai_models_token_present: bool,
-    /// Seconds each page of the `ai-models` screen stays up before rotating.
-    pub ai_models_page_secs: Secs,
-    /// An arr API key is configured: the media card never shows the torrent.
-    pub arr_configured: bool,
-    /// `jellyfin.url` is set; without it the role says "Check config".
-    pub jellyfin_configured: bool,
-    /// A Jellyfin URL (or the fake source); with a Spotify login (checked
-    /// every few seconds in `spotify_token`) the music role is configured
-    /// too, otherwise it says "Check config".
-    pub music_configured: bool,
-    /// The Spotify token file while Spotify is on with a client id.
-    pub spotify_token: Option<PathBuf>,
-    /// `bambu` is on with a host, serial and access code.
-    pub printer_configured: bool,
-    /// `homeassistant` is on with a URL and token.
-    pub ha_configured: bool,
-    /// One per `homeassistant.entities` entry.
-    pub ha_slots: Vec<rackscreen_core::model::HaSlot>,
-    /// Only one screen may transition at a time: four at once stall the SPI bus.
-    pub one_at_a_time: bool,
-    /// The transition styles for role changes and shows.
-    pub transitions: Transitions,
-    /// The four-screen show schedule, the world layout and the screen order.
-    pub shows: ShowScheduler,
-    pub show_layout: Layout,
-    pub show_order: Vec<usize>,
     /// The play-now request file; `None` when there is no home directory.
     pub play_path: Option<PathBuf>,
     /// Controls from the web UI (identify, pattern, jump, play).
     pub control_rx: Receiver<Control>,
     /// Where the status snapshot goes and the live frames come from.
     pub hub: Option<Arc<Hub>>,
-    /// Which links the config turned on.
-    pub links: LinkCfg,
     /// Raised while the SEN stream should run (`Model::sen_wanted`); `None`
     /// when no screen has the role.
     pub sen_demand: Option<tokio::sync::watch::Sender<bool>>,
-    /// Names of the config's `gifs:`, so `Role::Gif(i)` can be named.
-    pub gif_names: Vec<String>,
-    /// Names of the config's `homeassistant.entities`, for `Role::Ha(i)`.
-    pub ha_names: Vec<String>,
 }
 
 /// How often the Spotify token file is looked for, so a login made in
@@ -418,17 +364,15 @@ impl RenderLoop {
                     s.index,
                     s.orient,
                     s.mailbox.clone(),
-                    s.brightness,
+                    self.live.brightness,
                     tap.clone(),
                 )
             })
             .collect::<Result<_>>()?;
         let mut force_full = true;
         let start = Instant::now();
-        let mut model = Model::new(self.thresholds);
-        model.set_screen_entries(self.screen_entries.clone());
-        model.set_one_at_a_time(self.one_at_a_time);
-        model.set_transitions(self.transitions);
+        let mut model = Model::new(self.live.thresholds);
+        self.live.start(&mut model);
         // A fresh seed per boot, so the screens do not cycle in the same order
         // after every restart.
         model.set_rng_seed(
@@ -438,27 +382,7 @@ impl RenderLoop {
                 .unwrap_or(1)
                 | 1,
         );
-        model.set_token_present(self.token_present);
-        model.set_location_present(self.location_present);
-        model.set_github_token_present(self.github_token_present);
-        model.set_ai_models_token_present(self.ai_models_token_present);
-        model.set_ai_models_page_secs(self.ai_models_page_secs);
-        model.set_arr_configured(self.arr_configured);
-        model.set_jellyfin_configured(self.jellyfin_configured);
-        model.set_printer_configured(self.printer_configured);
-        model.set_ha_configured(self.ha_configured);
-        model.set_ha_slots(std::mem::take(&mut self.ha_slots));
-        model.set_music_configured(music_ready(
-            self.music_configured,
-            self.spotify_token.as_deref(),
-        ));
         let mut next_login_poll = Instant::now() + LOGIN_POLL;
-        let shows = std::mem::replace(&mut self.shows, ShowScheduler::new(false, 15, Vec::new()));
-        model.set_shows(
-            shows,
-            self.show_layout,
-            std::mem::take(&mut self.show_order),
-        );
         let mut next_play_poll = Instant::now();
         let mut show_started: Option<Secs> = None;
         let tick = Duration::from_secs_f64(1.0 / self.fps.max(1) as f64);
@@ -571,8 +495,8 @@ impl RenderLoop {
             let raw_night = match model.night_override() {
                 Some(v) => v,
                 None => {
-                    self.night.enabled
-                        && is_night(minutes, self.night.start_min, self.night.end_min)
+                    self.live.night.enabled
+                        && is_night(minutes, self.live.night.start_min, self.live.night.end_min)
                 }
             };
             // an outage wakes the panels, dimmed at night
@@ -584,11 +508,11 @@ impl RenderLoop {
             if phase != prev {
                 tracing::info!("night mode: {prev:?} -> {phase:?}");
             }
-            if self.spotify_token.is_some() && tick_now >= next_login_poll {
+            if self.live.spotify_token.is_some() && tick_now >= next_login_poll {
                 next_login_poll = tick_now + LOGIN_POLL;
                 model.set_music_configured(music_ready(
-                    self.music_configured,
-                    self.spotify_token.as_deref(),
+                    self.live.music_configured,
+                    self.live.spotify_token.as_deref(),
                 ));
             }
             if let Some(path) = &self.play_path {
@@ -752,12 +676,18 @@ impl RenderLoop {
             Role::Gif(i) => format!(
                 "{}{}",
                 crate::config::GIF_ROLE_PREFIX,
-                self.gif_names.get(i as usize).map_or("?", |n| n.as_str())
+                self.live
+                    .gifs
+                    .get(i as usize)
+                    .map_or("?", |g| g.name.as_str())
             ),
             Role::Ha(i) => format!(
                 "{}{}",
                 crate::config::HA_ROLE_PREFIX,
-                self.ha_names.get(i as usize).map_or("?", |n| n.as_str())
+                self.live
+                    .entities
+                    .get(i as usize)
+                    .map_or("?", |e| e.name.as_str())
             ),
             r => r.name().to_string(),
         }
@@ -766,17 +696,13 @@ impl RenderLoop {
     /// Where each configured GIF stands; only the ones a screen shows are
     /// downloaded, the rest are `off`.
     fn gif_rows(&self, model: &Model) -> Vec<GifStatus> {
-        self.gif_names
+        self.live
+            .gifs
             .iter()
             .enumerate()
-            .map(|(i, name)| {
+            .map(|(i, gif)| {
                 let i = i.min(u16::MAX as usize) as u16;
-                let used = self
-                    .screen_entries
-                    .iter()
-                    .flatten()
-                    .any(|e| e.role == Role::Gif(i));
-                gif_status(name, used, model.gif(i))
+                gif_status(&gif.name, model.on_screen(Role::Gif(i)), model.gif(i))
             })
             .collect()
     }
@@ -825,7 +751,7 @@ impl RenderLoop {
                 active: phase != NightPhase::Day,
             },
             screens,
-            links: link_rows(model.link(), self.links, heard, model),
+            links: link_rows(model.link(), self.live.links, heard, model),
             stats: stats.to_vec(),
             tiles: model.tiles().into_iter().map(Into::into).collect(),
             gifs: self.gif_rows(model),
@@ -836,6 +762,7 @@ impl RenderLoop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rackscreen_core::model::Thresholds;
 
     #[test]
     fn a_stale_upsd_reading_is_not_passed_on() {
