@@ -44,6 +44,22 @@ pub struct ScreenState {
     transition_started: Option<Secs>,
     /// The running transition's style and length, or the next one's.
     spec: Spec,
+    /// A role taken out of the loop while the panel showed it: it stays up
+    /// until the next transition is over.
+    leaving: Option<Role>,
+    /// A loop set while a transition ran: taken over when that one is over.
+    pending: Option<Vec<Entry>>,
+}
+
+/// A loop as a screen runs it: never empty, every dwell at least the floor.
+fn floored(mut entries: Vec<Entry>) -> Vec<Entry> {
+    if entries.is_empty() {
+        entries.push(Entry::new(Role::Cpu, MIN_CYCLE_SECS));
+    }
+    for e in &mut entries {
+        e.secs = e.secs.max(MIN_CYCLE_SECS);
+    }
+    entries
 }
 
 impl ScreenState {
@@ -55,14 +71,7 @@ impl ScreenState {
     /// with equal dwells do not transition on the same frame. The offset is clamped to
     /// the first dwell, so no screen waits more than two dwells for its first change.
     pub fn new_with_offset(entries: Vec<Entry>, offset: Secs) -> ScreenState {
-        let mut entries = if entries.is_empty() {
-            vec![Entry::new(Role::Cpu, MIN_CYCLE_SECS)]
-        } else {
-            entries
-        };
-        for e in &mut entries {
-            e.secs = e.secs.max(MIN_CYCLE_SECS);
-        }
+        let entries = floored(entries);
         let first = entries[0].secs;
         ScreenState {
             entries,
@@ -71,6 +80,8 @@ impl ScreenState {
             since: offset.clamp(0.0, first),
             transition_started: None,
             spec: Spec::default(),
+            leaving: None,
+            pending: None,
         }
     }
 
@@ -78,20 +89,101 @@ impl ScreenState {
         &self.entries
     }
 
+    /// Swap in an edited loop without disturbing the panel: the entry that
+    /// shows stays, with the same time elapsed. If it is gone, its role stays
+    /// up until the change to the entry that took its place, which is due
+    /// now. During a transition the new loop waits for its end.
+    pub fn set_entries(&mut self, entries: Vec<Entry>, now: Secs) {
+        let entries = floored(entries);
+        if self.transition_started.is_some() {
+            self.pending = Some(entries);
+        } else if entries != self.entries {
+            self.adopt(entries, now);
+        }
+    }
+
+    fn adopt(&mut self, entries: Vec<Entry>, now: Secs) {
+        let was_static = self.entries.len() < 2;
+        let role = self.current();
+        // a role can be in a loop twice: take the place nearest the old one
+        let at = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.role == role)
+            .min_by_key(|(i, _)| i.abs_diff(self.current))
+            .map(|(i, _)| i);
+        match at {
+            Some(i) => {
+                self.current = i;
+                self.leaving = None;
+                self.entries = entries;
+                if was_static {
+                    // a static screen has no dwell: its first one starts now
+                    self.since = now;
+                }
+            }
+            None => {
+                // the entry now at the old place comes next
+                let n = entries.len();
+                self.current = (self.current % n + n - 1) % n;
+                self.leaving = Some(role);
+                self.entries = entries;
+                self.request_leave(now);
+            }
+        }
+    }
+
+    /// Rename the roles this screen holds (the config's GIF and entity lists
+    /// changed, and with them the numbers in `Role::Gif` and `Role::Ha`).
+    pub fn renumber(&mut self, role: impl Fn(Role) -> Role) {
+        for e in self
+            .entries
+            .iter_mut()
+            .chain(self.pending.iter_mut().flatten())
+        {
+            e.role = role(e.role);
+        }
+        self.leaving = self.leaving.map(role);
+    }
+
+    /// Place of the current entry in the loop; `None` while a role that was
+    /// taken out of the loop is still up.
+    pub fn entry(&self) -> Option<usize> {
+        self.leaving.is_none().then_some(self.current)
+    }
+
+    /// There is something to change to.
+    fn cycles(&self) -> bool {
+        self.entries.len() >= 2 || self.leaving.is_some()
+    }
+
+    /// `role` is in the loop (or the one waiting to replace it) or still up.
+    pub fn holds(&self, role: Role) -> bool {
+        self.leaving == Some(role)
+            || self
+                .entries
+                .iter()
+                .chain(self.pending.iter().flatten())
+                .any(|e| e.role == role)
+    }
+
     /// The current role; during a transition the outgoing one until the
     /// transition ends (the panel already shows the incoming one from t = 0.5).
     pub fn current(&self) -> Role {
-        self.entries[self.current].role
+        self.leaving.unwrap_or(self.entries[self.current].role)
     }
 
     /// The entry a transition starting now would go to: the first one after
     /// the current entry whose role `can_show`. `None` on a static screen or
-    /// when no other entry can show.
+    /// when no other entry can show. A role that left the loop always gives
+    /// way, to an entry that cannot show if need be.
     pub fn next_entry(&self, can_show: impl Fn(Role) -> bool) -> Option<usize> {
         let n = self.entries.len();
-        (1..n)
+        let left = self.leaving.is_some();
+        (1..n + usize::from(left))
             .map(|k| (self.current + k) % n)
             .find(|&i| can_show(self.entries[i].role))
+            .or_else(|| left.then_some((self.current + 1) % n))
     }
 
     /// The current role cannot show but another entry can, so the screen
@@ -117,6 +209,10 @@ impl ScreenState {
                 self.current = self.target;
                 self.since = now;
                 self.transition_started = None;
+                self.leaving = None;
+                if let Some(entries) = self.pending.take() {
+                    self.set_entries(entries, now);
+                }
             }
         }
     }
@@ -124,9 +220,7 @@ impl ScreenState {
     /// The dwell has elapsed and nothing is in the way, so this screen would
     /// transition now if it were allowed to.
     pub fn ready_to_transition(&self, now: Secs) -> bool {
-        self.entries.len() >= 2
-            && self.transition_started.is_none()
-            && now - self.since >= self.cycle_secs()
+        self.cycles() && self.transition_started.is_none() && now - self.since >= self.cycle_secs()
     }
 
     /// Begin the transition to entry `to` (from `next_entry`) in style
@@ -134,7 +228,7 @@ impl ScreenState {
     /// stays and its dwell restarts. Ignored for a static screen or one
     /// already transitioning.
     pub fn start_transition_to(&mut self, now: Secs, spec: Spec, to: Option<usize>) -> bool {
-        if self.entries.len() < 2 || self.transition_started.is_some() {
+        if !self.cycles() || self.transition_started.is_some() {
             return false;
         }
         match to.filter(|&i| i < self.entries.len()) {
@@ -159,7 +253,7 @@ impl ScreenState {
     /// Make the dwell run out `delay` seconds from `now`, so the screen
     /// transitions then (or takes the next free slot).
     pub fn make_due(&mut self, now: Secs, delay: Secs) {
-        if self.entries.len() >= 2 && self.transition_started.is_none() {
+        if self.cycles() && self.transition_started.is_none() {
             self.since = now + delay - self.cycle_secs();
         }
     }
@@ -177,9 +271,20 @@ impl ScreenState {
         self.since = self.since.max(now - self.cycle_secs() + MIN_CYCLE_SECS) + secs;
     }
 
+    /// Move the dwell by `secs`: later when positive (a held widget covered
+    /// the loop that long), earlier when negative (a show was cut short).
+    pub fn shift_dwell(&mut self, secs: Secs) {
+        self.since += secs;
+    }
+
+    /// Seconds the current entry has been up.
+    pub fn elapsed(&self, now: Secs) -> Secs {
+        (now - self.since).max(0.0)
+    }
+
     /// How far the current dwell has run, 0..=1; a static screen stays at 0.
     pub fn progress(&self, now: Secs) -> f64 {
-        if self.entries.len() < 2 {
+        if !self.cycles() {
             return 0.0;
         }
         ((now - self.since) / self.cycle_secs()).clamp(0.0, 1.0)
@@ -206,12 +311,17 @@ impl ScreenState {
     /// Show `role` now (it must be in the list) and start its dwell afresh;
     /// a running transition is dropped. Returns whether the role was found.
     pub fn jump_to(&mut self, role: Role, now: Secs) -> bool {
+        if let Some(entries) = self.pending.take() {
+            self.transition_started = None;
+            self.adopt(entries, now);
+        }
         let Some(i) = self.entries.iter().position(|e| e.role == role) else {
             return false;
         };
         self.current = i;
         self.since = now;
         self.transition_started = None;
+        self.leaving = None;
         true
     }
 
@@ -558,5 +668,116 @@ mod tests {
         assert_eq!(s.upcoming(10.1, all), Some((Role::Iss, 0.0)), "on its way");
         let one = ScreenState::new(each(&[Role::Cpu], 10.0));
         assert_eq!(one.upcoming(0.0, all), None);
+    }
+
+    #[test]
+    fn an_edited_loop_keeps_the_entry_that_shows() {
+        let mut s = ScreenState::new(each(&[Role::Cpu, Role::Mem, Role::Pods], 10.0));
+        s.jump_to(Role::Mem, 100.0);
+        // moved, with a neighbour gone and a longer dwell: same role, same time
+        let mut edited = each(&[Role::Iss, Role::Cpu, Role::Mem], 10.0);
+        edited[2].secs = 20.0;
+        s.set_entries(edited, 104.0);
+        assert_eq!((s.current(), s.entry()), (Role::Mem, Some(2)));
+        assert_eq!((s.elapsed(104.0), s.cycle_secs()), (4.0, 20.0));
+        assert!(!s.ready_to_transition(119.9));
+        assert!(s.ready_to_transition(120.0));
+        assert_eq!(s.next_entry(all), Some(0));
+        // a shorter dwell than what has run: due now
+        s.set_entries(each(&[Role::Iss, Role::Mem], 5.0), 108.0);
+        assert_eq!(s.entry(), Some(1));
+        assert!(s.ready_to_transition(108.0));
+    }
+
+    #[test]
+    fn a_role_twice_in_a_loop_keeps_the_nearest_place() {
+        let mut s = ScreenState::new(each(&[Role::Cpu, Role::Mem, Role::Cpu], 5.0));
+        s.tick(5.0, all);
+        s.tick(5.4, all);
+        s.tick(10.4, all);
+        s.tick(10.8, all);
+        assert_eq!((s.current(), s.entry()), (Role::Cpu, Some(2)));
+        s.set_entries(
+            each(&[Role::Cpu, Role::Mem, Role::Pods, Role::Cpu], 5.0),
+            11.0,
+        );
+        assert_eq!(s.entry(), Some(3));
+    }
+
+    #[test]
+    fn a_removed_entry_gives_way_to_the_one_after_it() {
+        let mut s = ScreenState::new(each(&[Role::Cpu, Role::Mem, Role::Pods], 10.0));
+        s.jump_to(Role::Mem, 100.0);
+        s.set_entries(each(&[Role::Cpu, Role::Pods], 10.0), 103.0);
+        // still up, but no longer a place in the loop
+        assert_eq!((s.current(), s.entry()), (Role::Mem, None));
+        assert!(s.holds(Role::Mem) && s.holds(Role::Pods));
+        assert!(s.ready_to_transition(103.0), "due at once");
+        assert_eq!(s.upcoming(103.0, all), Some((Role::Pods, 0.0)));
+        s.tick(103.0, all);
+        let tr = s.transition(103.1).unwrap();
+        assert_eq!((tr.from, tr.to), (Role::Mem, Role::Pods));
+        s.tick(103.4, all);
+        assert_eq!((s.current(), s.entry()), (Role::Pods, Some(1)));
+        assert!(!s.holds(Role::Mem));
+        assert_eq!(s.elapsed(103.4), 0.0, "a full dwell from here");
+    }
+
+    #[test]
+    fn a_static_screen_takes_a_new_loop() {
+        // another single role: one normal transition, then static again
+        let mut s = ScreenState::new(each(&[Role::Cpu], 10.0));
+        s.set_entries(each(&[Role::Mem], 10.0), 500.0);
+        s.tick(500.0, all);
+        assert_eq!(s.transition(500.0).unwrap().to, Role::Mem);
+        s.tick(500.5, all);
+        assert_eq!(s.current(), Role::Mem);
+        s.tick(900.0, all);
+        assert!(!s.transitioning());
+        // a second role: the first dwell starts now, not 400 s ago
+        s.set_entries(each(&[Role::Mem, Role::Cpu], 10.0), 900.0);
+        assert!(!s.ready_to_transition(909.9));
+        assert!(s.ready_to_transition(910.0));
+        // gone, and the only role left cannot show: it takes the screen anyway
+        let mut s = ScreenState::new(each(&[Role::Cpu], 10.0));
+        s.set_entries(each(&[Role::Sen], 10.0), 5.0);
+        s.tick(5.0, |r| r != Role::Sen);
+        assert_eq!(s.transition(5.0).unwrap().to, Role::Sen);
+    }
+
+    #[test]
+    fn an_edit_during_a_transition_waits_for_its_end() {
+        let mut s = ScreenState::new(each(&[Role::Cpu, Role::Mem], 5.0));
+        s.tick(5.0, all);
+        s.set_entries(each(&[Role::Mem, Role::Pods], 5.0), 5.1);
+        let tr = s.transition(5.2).unwrap();
+        assert_eq!((tr.from, tr.to), (Role::Cpu, Role::Mem), "undisturbed");
+        s.tick(5.4, all);
+        assert_eq!((s.current(), s.entry()), (Role::Mem, Some(0)));
+        assert_eq!(s.entries().len(), 2);
+        assert_eq!(s.next_entry(all), Some(1));
+        // a jump does not wait: it goes to the new loop at once
+        s.tick(10.4, all);
+        assert!(s.transitioning());
+        s.set_entries(each(&[Role::Cpu, Role::Iss], 5.0), 10.5);
+        assert!(s.jump_to(Role::Iss, 10.6));
+        assert_eq!((s.current(), s.entry()), (Role::Iss, Some(1)));
+        assert!(!s.transitioning());
+    }
+
+    #[test]
+    fn renumbered_roles_stay_the_same_entries() {
+        let mut s = ScreenState::new(each(&[Role::Gif(1), Role::Cpu], 5.0));
+        s.set_entries(each(&[Role::Cpu], 5.0), 1.0);
+        let down = |r| match r {
+            Role::Gif(i) => Role::Gif(i - 1),
+            r => r,
+        };
+        s.renumber(down);
+        assert_eq!(s.current(), Role::Gif(0), "the one still up too");
+        let mut s = ScreenState::new(each(&[Role::Gif(1), Role::Cpu], 5.0));
+        s.renumber(down);
+        s.set_entries(each(&[Role::Cpu, Role::Gif(0)], 5.0), 2.0);
+        assert_eq!((s.entry(), s.elapsed(2.0)), (Some(1), 2.0));
     }
 }
