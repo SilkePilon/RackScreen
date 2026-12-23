@@ -445,6 +445,12 @@ pub struct StatusSnapshot {
     /// Every link that reported, for `GET /api/sources`.
     #[serde(skip)]
     pub link_table: Vec<LinkInfo>,
+    /// The roles that cannot show right now, and why.
+    #[serde(skip)]
+    pub blocked: Vec<(Role, &'static str)>,
+    /// nut-exporter feeds the UPS widgets, not the power controller.
+    #[serde(skip)]
+    pub ups_from_prometheus: bool,
 }
 
 /// One link of the render loop's model.
@@ -665,6 +671,8 @@ impl Hub {
             s.stats.clear();
             s.gifs.clear();
             s.link_table.clear();
+            s.blocked.clear();
+            s.ups_from_prometheus = false;
         }
     }
 

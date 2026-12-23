@@ -1950,6 +1950,43 @@ mod tests {
     }
 
     #[test]
+    fn a_role_has_the_colour_of_its_screen() {
+        use rackscreen_core::theme::Role;
+        let mut s = FakeState::new(1);
+        s.set_clock(1_788_782_400, 7200);
+        let mut m = rackscreen_core::model::Model::new(rackscreen_core::model::Thresholds {
+            hot_cpu: 90.0,
+            hot_mem: 90.0,
+            hot_temp: 70.0,
+        });
+        m.set_unix_now(1_788_782_400);
+        m.set_token_present(true);
+        m.set_location_present(true);
+        m.set_github_token_present(true);
+        m.set_ai_models_token_present(true);
+        m.set_jellyfin_configured(true);
+        m.set_music_configured(true);
+        m.set_printer_configured(true);
+        for ev in s.initial() {
+            m.apply(ev, 0.0);
+        }
+        let missing: Vec<_> = Role::ALL
+            .into_iter()
+            // the stream has no colour of its own, the ISS shows its colour
+            // during a pass and the printer that of its filament
+            .filter(|r| !matches!(r, Role::Sen | Role::Iss | Role::Printer))
+            .filter(|r| {
+                let mut ui = rackscreen_core::p2::ui::ScreenUi::default();
+                let scene = rackscreen_core::scene::role_scene(&m, *r, 1.0, &mut ui);
+                let c = r.color();
+                let rgb = format!("r: {}, g: {}, b: {},", c.r, c.g, c.b);
+                !format!("{scene:?}").contains(&rgb)
+            })
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    #[test]
     fn links_are_up_until_one_runs_into_a_limit() {
         let mut s = FakeState::new(1);
         let mut m = rackscreen_core::model::Model::new(Default::default());

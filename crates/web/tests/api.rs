@@ -2108,3 +2108,76 @@ async fn setup_says_nut_setup_ran_only_with_secrets_and_stamp() {
     assert_eq!(nut_setup().await, true);
     assert!(rackscreen_app::power_files::nut_setup_done(&dir));
 }
+
+#[tokio::test]
+async fn sources_tell_what_works_and_what_to_fix() {
+    use rackscreen_app::hub::{LinkInfo, StatusSnapshot};
+    use rackscreen_core::event::LinkTarget;
+    use rackscreen_core::links::{Fault, Reason};
+    use rackscreen_core::theme::Role;
+    let f = fixture("");
+    let mut cfg = Config::load_or_default(&f.hub.config_path).unwrap();
+    cfg.github.enabled = true;
+    cfg.save(&f.hub.config_path).unwrap();
+    let link = |target, reason: Option<Reason>| LinkInfo {
+        target,
+        up: reason.is_none(),
+        good_at: reason.is_none().then(std::time::Instant::now),
+        reason,
+    };
+    f.hub.publish_status(StatusSnapshot {
+        link_table: vec![
+            link(LinkTarget::K8sApi, None),
+            link(
+                LinkTarget::Github,
+                Some(Reason::new(
+                    Fault::Denied,
+                    "GitHub refuses the login (HTTP 401)",
+                )),
+            ),
+        ],
+        blocked: vec![(Role::Sen, "Sen shows the day side of the Earth only.")],
+        ..Default::default()
+    });
+    let (st, _, body) = send(&f.app, get("/api/sources")).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let list = body["sources"].as_array().unwrap();
+    assert_eq!(list.len(), 14);
+    let by = |id: &str| list.iter().find(|s| s["id"] == id).unwrap();
+    assert_eq!(
+        *by("github"),
+        json!({
+            "id": "github",
+            "name": "GitHub",
+            "state": "attention",
+            "detail": "No answer yet",
+            "age_secs": null,
+            "problem": "GitHub refuses the login (HTTP 401).",
+            "fix": "Check that the token is valid and not expired.",
+            "field": "github.token",
+            "widgets": ["gh-activity", "ci"],
+        })
+    );
+    assert_eq!(by("kubernetes")["state"], "connected");
+    assert_eq!(by("kubernetes")["age_secs"], 0);
+    assert_eq!(by("jellyfin")["state"], "off");
+    assert!(!body.to_string().contains("ghp_stored"));
+
+    let (_, _, roles) = send(&f.app, get("/api/roles")).await;
+    let role = |n: &str| {
+        let list = roles.as_array().unwrap();
+        list.iter().find(|r| r["name"] == n).unwrap().clone()
+    };
+    assert_eq!(role("sen")["available"], false);
+    assert_eq!(
+        role("sen")["reason"],
+        "Sen shows the day side of the Earth only."
+    );
+    assert_eq!(role("cpu")["available"], true);
+    assert_eq!(role("cpu")["reason"], Value::Null);
+    assert_eq!(role("cpu")["source"], "kubernetes");
+    assert_eq!(role("cpu")["color"], "#6ea8fe");
+    // the internal table stays inside
+    let (_, _, status) = send(&f.app, get("/api/status")).await;
+    assert!(status.get("link_table").is_none() && status.get("blocked").is_none());
+}

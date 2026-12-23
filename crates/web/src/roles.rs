@@ -8,6 +8,7 @@ use rackscreen_app::config::Config;
 use rackscreen_core::theme::Role;
 use serde::Serialize;
 
+use crate::sources::source_of;
 use crate::{ApiError, ApiResult, AppState};
 
 #[derive(Serialize)]
@@ -17,6 +18,14 @@ pub struct RoleInfo {
     pub group: &'static str,
     pub description: String,
     pub needs: Option<&'static str>,
+    /// The id of its source in `/api/sources`.
+    pub source: &'static str,
+    /// The leading colour of its screen, `#rrggbb`.
+    pub color: String,
+    /// It can show right now.
+    pub available: bool,
+    /// Why it cannot.
+    pub reason: Option<&'static str>,
 }
 
 pub fn group(role: Role) -> &'static str {
@@ -153,7 +162,10 @@ pub fn needs(cfg: &Config, role: Role) -> Option<&'static str> {
     }
 }
 
-pub fn role_list(cfg: &Config) -> Vec<RoleInfo> {
+/// The roles to pick from. `blocked` are those that cannot show right now
+/// (`StatusSnapshot::blocked`).
+pub fn role_list(cfg: &Config, blocked: &[(Role, &'static str)]) -> Vec<RoleInfo> {
+    let reason = |r| blocked.iter().find(|(b, _)| *b == r).map(|(_, why)| *why);
     cfg.pickable_roles()
         .into_iter()
         .map(|r| RoleInfo {
@@ -180,6 +192,10 @@ pub fn role_list(cfg: &Config) -> Vec<RoleInfo> {
             group: group(r),
             description: description(r).to_string(),
             needs: needs(cfg, r),
+            source: source_of(r),
+            color: r.color().css(),
+            available: reason(r).is_none(),
+            reason: reason(r),
         })
         .collect()
 }
@@ -209,7 +225,7 @@ fn title_case(s: &str) -> String {
 pub async fn roles(State(state): State<Arc<AppState>>) -> ApiResult<Vec<RoleInfo>> {
     let cfg = Config::load_or_default(&state.hub.config_path)
         .map_err(|e| ApiError::internal(format!("{e:#}")))?;
-    Ok(Json(role_list(&cfg)))
+    Ok(Json(role_list(&cfg, &state.hub.status().blocked)))
 }
 
 #[derive(Serialize)]
@@ -241,7 +257,8 @@ mod tests {
             name: "party".into(),
             url: "https://giphy.com/gifs/x-AbCdEf123".into(),
         });
-        let list = role_list(&cfg);
+        let night = "Sen shows the day side of the Earth only.";
+        let list = role_list(&cfg, &[(Role::Sen, night)]);
         assert_eq!(list.len(), Role::ALL.len() + 1);
         assert_eq!(list[0].name, "cpu");
         assert_eq!(list[0].title, "CPU");
@@ -266,6 +283,16 @@ mod tests {
         assert_eq!(needs(&cfg, Role::Sun), None);
         assert_eq!(by("sen").title, "Sen live");
         assert_eq!(by("sen").group, "Sky");
+        assert_eq!(
+            (by("sen").available, by("sen").reason),
+            (false, Some(night))
+        );
+        assert_eq!((by("cpu").available, by("cpu").reason), (true, None));
+        assert_eq!(
+            (by("cpu").source, by("cpu").color.as_str()),
+            ("kubernetes", "#6ea8fe")
+        );
+        assert_eq!(last.source, "gif-search");
         assert_eq!(by("sen").needs, Some("Location"));
         assert_eq!(needs(&cfg, Role::Sen), Some("ISS on"));
         cfg.iss.enabled = true;

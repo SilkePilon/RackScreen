@@ -19,6 +19,10 @@ impl Color {
             (v & 0xff) as u8,
         )
     }
+    /// `#rrggbb`.
+    pub fn css(self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+    }
     pub fn with_alpha(self, a: f32) -> Self {
         Self {
             a: (a.clamp(0.0, 1.0) * 255.0).round() as u8,
@@ -196,6 +200,33 @@ impl Role {
             Role::AiModels => "AI MODELS",
             Role::Gif(_) => "GIF",
             Role::Ha(_) => "HOME",
+        }
+    }
+
+    /// The colour that leads on the role's screen while all is well.
+    pub fn color(self) -> Color {
+        match self {
+            Role::Cpu | Role::Net | Role::Rain | Role::Printer | Role::Ha(_) => p2::BLUE,
+            Role::Mem => p2::VIOLET,
+            Role::Pods
+            | Role::Health
+            | Role::Thermal
+            | Role::Ups
+            | Role::Restarts
+            | Role::Uptime
+            | Role::Mains
+            | Role::Load
+            | Role::Ci => p2::OK,
+            Role::Storage | Role::Watts => p2::TEAL,
+            Role::PowerMix | Role::Weather | Role::Sun => p2::AMBER,
+            Role::Renewable | Role::GhActivity | Role::Music | Role::PortWatch => p2::GREEN,
+            Role::Wind | Role::Iss | Role::Fans | Role::Sen | Role::AiModels => p2::CYAN,
+            // the band of good air
+            Role::Aqi => Color::hex(crate::p2::roles::system::EAQI_BANDS[0]),
+            Role::Moon => p2::MOON,
+            Role::Deploys | Role::Traffic => p2::INDIGO,
+            Role::Media | Role::Jellyfin => p2::ORANGE,
+            Role::Gif(_) => p2::VIOLET,
         }
     }
 
@@ -399,6 +430,7 @@ mod tests {
 
     #[test]
     fn hex_parses_channels() {
+        assert_eq!(Color::hex(0x0fb020).css(), "#0fb020");
         assert_eq!(
             Color::hex(0xffb020),
             Color {

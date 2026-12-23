@@ -199,6 +199,9 @@ pub struct SenState {
 /// A SEN picture older than this is not shown any more: the stream stalled
 /// or stopped being live.
 pub const SEN_HOLD_SECS: Secs = 1.5;
+/// Without a segment for this long the stream does not run (while it looks
+/// for live footage it takes one every 15 s).
+const SEN_QUIET_SECS: Secs = 25.0;
 /// The stream is started this long before a screen's `sen` slot.
 pub const SEN_WARMUP_SECS: Secs = 8.0;
 /// The stream is this far behind the station: the night starts and ends
@@ -789,6 +792,14 @@ impl Model {
         self.power_dim
     }
 
+    /// The `ups` role is fed by nut-exporter through Prometheus.
+    pub fn ups_from_prometheus(&self) -> bool {
+        self.ups.have
+            && !self.ups_nut
+            && self.links.up(LinkTarget::Prometheus)
+            && !self.exporter_missing(Role::Ups)
+    }
+
     /// The `ups` role is fed by upsd (no Prometheus needed).
     pub fn ups_from_nut(&self) -> bool {
         self.ups_nut
@@ -1051,6 +1062,28 @@ impl Model {
             // skipped in the cycle until the first tracker.json arrived
             Role::PortWatch => self.portwatch().is_some(),
             _ => true,
+        }
+    }
+    /// Why `role` cannot show right now, as a sentence. `None` for a role
+    /// that can, and for one whose source starts only once a screen shows it.
+    pub fn blocked(&self, role: Role) -> Option<&'static str> {
+        if self.role_available(role) {
+            return None;
+        }
+        let link = |t| self.links.get(t);
+        match role {
+            Role::Sen if !self.sen_daylight() => Some("Sen shows the day side of the Earth only."),
+            Role::Sen => match link(LinkTarget::Sen)? {
+                l if !l.up => Some("The Sen stream does not work at the moment."),
+                l if l.good_at.is_some_and(|t| self.now - t < SEN_QUIET_SECS) => {
+                    Some("Sen has no live picture of the Earth at the moment.")
+                }
+                _ => None,
+            },
+            Role::PortWatch if link(LinkTarget::PortWatch).is_some_and(|l| !l.up) => {
+                Some("There is no score from the PortWatch tracker yet.")
+            }
+            _ => None,
         }
     }
     pub fn screen_count(&self) -> usize {
@@ -2022,6 +2055,23 @@ mod tests {
         assert_eq!(m.screen_count(), 1);
         assert!(m.screen(0).is_some());
         assert!(m.screen(1).is_none());
+    }
+
+    #[test]
+    fn a_blocked_role_says_why() {
+        let mut m = Model::new(Thresholds::default());
+        assert_eq!(m.blocked(Role::Cpu), None);
+        assert_eq!(m.blocked(Role::Sen), None, "the stream just does not run");
+        assert_eq!(m.blocked(Role::PortWatch), None);
+        m.apply(Event::link_down(LinkTarget::PortWatch, None), 0.0);
+        assert!(m.blocked(Role::PortWatch).unwrap().contains("PortWatch"));
+        m.apply(Event::link_up(LinkTarget::Sen), 1.0);
+        m.tick(2.0);
+        assert!(m.blocked(Role::Sen).unwrap().contains("live picture"));
+        m.tick(60.0);
+        assert_eq!(m.blocked(Role::Sen), None, "it stopped a while ago");
+        m.apply(Event::link_down(LinkTarget::Sen, None), 61.0);
+        assert!(m.blocked(Role::Sen).unwrap().contains("does not work"));
     }
 
     #[test]

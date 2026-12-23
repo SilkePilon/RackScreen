@@ -856,6 +856,11 @@ impl RenderLoop {
             tiles: model.tiles().into_iter().map(Into::into).collect(),
             gifs: self.gif_rows(model),
             link_table: link_table(model, now),
+            blocked: Role::ALL
+                .into_iter()
+                .filter_map(|r| Some((r, model.blocked(r)?)))
+                .collect(),
+            ups_from_prometheus: model.ups_from_prometheus(),
         }
     }
 }

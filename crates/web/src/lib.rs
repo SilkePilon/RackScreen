@@ -15,6 +15,7 @@ pub mod logs;
 pub mod power;
 pub mod roles;
 pub mod show_cards;
+pub mod sources;
 pub mod spotify;
 pub mod state;
 pub mod static_files;
@@ -83,6 +84,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/status", get(status::status))
         .route("/roles", get(roles::roles))
         .route("/shows", get(roles::shows))
+        .route("/sources", get(sources::sources))
         .route("/shows/{id}/card.png", get(show_cards::card))
         .route(
             "/config",
