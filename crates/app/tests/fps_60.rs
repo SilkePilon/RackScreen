@@ -174,7 +174,7 @@ fn four_screens_sustain_60fps_on_shared_spi_buses() {
         play_path: None,
         control_rx: ctrl_rx,
         hub: Some(hub.clone()),
-        sen_demand: None,
+        sen_demand: tokio::sync::watch::channel(false).0,
     };
 
     let rss_before = rss_mb();

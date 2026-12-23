@@ -20,7 +20,7 @@ const MAX_BYTES: usize = 4 * 1024 * 1024;
 /// The leader's name is the site's untrusted text: at most this many chars.
 const MAX_NAME_CHARS: usize = 40;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PortWatchConfig {
     pub poll_secs: u64,
 }

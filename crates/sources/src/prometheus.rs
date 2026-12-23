@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::tunnel::{find_pod_for_service, Tunnel};
 use crate::SourceCtx;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PromConfig {
     pub namespace: String,
     pub service: String,

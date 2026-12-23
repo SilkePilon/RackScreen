@@ -14,6 +14,9 @@ use rackscreen_core::event::{Event, LinkTarget};
 
 use crate::SourceCtx;
 
+/// For callers without a kube dependency of their own.
+pub type KubeClient = Client;
+
 pub async fn make_client(kubeconfig: &Path) -> Result<Client> {
     let kc = Kubeconfig::read_from(kubeconfig)
         .with_context(|| format!("read {}", kubeconfig.display()))?;

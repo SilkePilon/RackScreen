@@ -15,6 +15,7 @@ use crate::hub::{ControlHandle, Hub};
 use crate::live::LiveConfig;
 use crate::panels::{open_panels, Panels};
 use crate::runloop::{RenderLoop, ScreenSlot};
+use crate::sources::{self, Launcher, SourceSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
@@ -49,6 +50,7 @@ pub struct Monitor {
     runtime: tokio::runtime::Runtime,
     render_thread: Option<JoinHandle<()>>,
     panels: Option<Panels>,
+    _sources: SourceSet,
     /// The hub whose control handle points at this monitor's render loop.
     hub: Option<Arc<Hub>>,
 }
@@ -72,7 +74,8 @@ impl Monitor {
         });
         let fps = opts.fps.unwrap_or(cfg.display.fps);
         // a config that cannot be used fails here, before anything runs
-        let live = LiveConfig::from_config(cfg, matches!(source, SourceKind::Fake))?;
+        let fake = source == SourceKind::Fake;
+        let live = LiveConfig::from_config(cfg, fake)?;
         if let Some(h) = &hub {
             h.power_config(crate::power::PowerInit {
                 power: cfg.power.clone(),
@@ -123,31 +126,25 @@ impl Monitor {
                 });
                 Some(key_tx)
             }
-            SourceKind::K8s => {
-                spawn_k8s_sources(&runtime, cfg, ctx.clone());
-                None
-            }
+            SourceKind::K8s => None,
         };
-
-        // The fake source produces its own electricity events; every other
-        // source mode polls the real APIs.
-        if !matches!(source, SourceKind::Fake) {
-            spawn_energy_sources(&runtime, cfg, &ctx);
-            spawn_external_sources(&runtime, cfg, &ctx);
-        }
-        // GIFs are pasted links, real in every source mode.
-        spawn_gif_source(&runtime, cfg, &ctx);
-        let sen_demand = spawn_sen_source(&runtime, cfg, &ctx, matches!(source, SourceKind::Fake));
-        // The globe's map is decoded on first use; do it now, off the render
-        // threads, when a screen will draw the globe (sen falls back to it).
-        if cfg.uses_role(Role::Iss) || cfg.uses_role(Role::Sen) {
-            let warm = std::thread::Builder::new()
-                .name("globe-warm".into())
-                .spawn(rackscreen_render::globe::warm);
-            if let Err(e) = warm {
-                tracing::debug!("globe warm-up thread: {e}");
+        // The fake source stands in for the rest, but GIFs are pasted links
+        // and SEN is a stream: they run in every mode.
+        let (sen_demand, sen_wanted) = tokio::sync::watch::channel(false);
+        let mut sources = SourceSet::new(
+            runtime.handle().clone(),
+            tx.clone(),
+            shutdown.clone(),
+            Launcher::new(fake, sen_wanted).into_launch(),
+        );
+        if !fake {
+            for what in sources::incomplete(cfg) {
+                tracing::warn!("{what}");
             }
         }
+        rackscreen_sources::sen::set_fps(cfg.sen.fps);
+        sources.start_missing(&sources::wanted(cfg, fake, &[]));
+        warm_globe(cfg, &[]);
 
         // displays
         let panels = open_panels(cfg, opts.sim, opts.sim_grid, key_tx)?;
@@ -196,6 +193,7 @@ impl Monitor {
             runtime,
             render_thread: Some(render_thread),
             panels: Some(panels),
+            _sources: sources,
             hub,
         })
     }
@@ -244,332 +242,19 @@ impl Drop for Monitor {
     }
 }
 
-/// The SEN live stream, when a screen has the `sen` role. It idles until the
-/// render loop raises the returned demand flag; the simulator plays a
-/// recorded segment in place of the stream.
-fn spawn_sen_source(
-    runtime: &tokio::runtime::Runtime,
-    cfg: &Config,
-    ctx: &SourceCtx,
-    fake: bool,
-) -> Option<tokio::sync::watch::Sender<bool>> {
-    if !cfg.uses_role(Role::Sen) {
-        return None;
-    }
-    let feed = if fake {
-        rackscreen_sources::sen::Feed::Loop(rackscreen_sources::fake::SEN_DEMO_SEGMENT)
-    } else {
-        rackscreen_sources::sen::Feed::Live
-    };
-    rackscreen_sources::sen::set_fps(cfg.sen.fps);
-    let (tx, rx) = tokio::sync::watch::channel(false);
-    runtime.spawn(rackscreen_sources::sen::run_sen(feed, ctx.clone(), rx));
-    Some(tx)
-}
-
-/// Download and decode the GIFs the screens show, if any.
-fn spawn_gif_source(runtime: &tokio::runtime::Runtime, cfg: &Config, ctx: &SourceCtx) {
-    let gifs: Vec<rackscreen_sources::gif::GifSpec> = cfg
-        .used_gifs()
-        .into_iter()
-        .map(|(index, name, url)| rackscreen_sources::gif::GifSpec { index, name, url })
-        .collect();
-    if gifs.is_empty() {
+/// The globe's map is decoded on first use; do it now, off the render
+/// threads, when a screen will draw the globe (sen falls back to it).
+fn warm_globe(cfg: &Config, held: &[Role]) {
+    let draws = |r| cfg.uses_role(r) || held.contains(&r);
+    if !draws(Role::Iss) && !draws(Role::Sen) {
         return;
     }
-    let dir = crate::config::gif_cache_dir().unwrap_or_else(|| {
-        let d = std::env::temp_dir().join("rackscreen-gifs");
-        tracing::warn!("no home directory; caching GIFs in {}", d.display());
-        d
-    });
-    tracing::info!("{} GIFs, cache {}", gifs.len(), dir.display());
-    // under sudo the cache is the invoking user's, so the files are theirs
-    let owner = crate::config::sudo_user().map(|u| (u.uid.as_raw(), u.gid.as_raw()));
-    let cache = rackscreen_sources::gif::GifCache { dir, owner };
-    runtime.spawn(rackscreen_sources::gif::run_gifs(gifs, cache, ctx.clone()));
-}
-
-/// Electricity Maps. It is independent of the cluster, so it runs whenever
-/// the source is not the fake one.
-fn spawn_energy_sources(runtime: &tokio::runtime::Runtime, cfg: &Config, ctx: &SourceCtx) {
-    if cfg.electricity.enabled && !cfg.electricity.token.is_empty() {
-        let ecfg = rackscreen_sources::electricity::ElectricityConfig {
-            zone: cfg.electricity.zone.clone(),
-            token: cfg.electricity.token.clone(),
-            poll_secs: cfg.electricity.poll_secs,
-        };
-        runtime.spawn(rackscreen_sources::electricity::run_electricity(
-            ecfg,
-            ctx.clone(),
-        ));
-    } else if cfg.electricity.enabled {
-        tracing::warn!("electricity enabled but no token set; electricity screens stay on no-data");
+    let warm = std::thread::Builder::new()
+        .name("globe-warm".into())
+        .spawn(rackscreen_render::globe::warm);
+    if let Err(e) = warm {
+        tracing::debug!("globe warm-up thread: {e}");
     }
-}
-
-/// The token file the Spotify source reads, when Spotify is on and has a
-/// client ID. The source starts even before a login exists and picks one
-/// up once the web UI writes it.
-fn spotify_token_path(cfg: &Config) -> Option<std::path::PathBuf> {
-    if !cfg.spotify.enabled {
-        return None;
-    }
-    if cfg.spotify.client_id.trim().is_empty() {
-        tracing::warn!("spotify enabled but no client id set; add one in the web UI");
-        return None;
-    }
-    let path = crate::spotify::token_path();
-    if path.is_none() {
-        tracing::warn!("spotify: no home directory for the token file");
-    }
-    path
-}
-
-/// The printer source's settings, when the printer is set up. Cloud mode
-/// starts before a login exists and picks one up once the web UI writes it.
-fn bambu_config(cfg: &Config) -> Option<rackscreen_sources::bambu::BambuConfig> {
-    use crate::config::BambuMode;
-    use rackscreen_sources::bambu::BambuConfig;
-    if !cfg.bambu.ready() {
-        return None;
-    }
-    let b = &cfg.bambu;
-    match b.mode {
-        BambuMode::Lan => Some(BambuConfig::lan(
-            &b.host,
-            &b.serial,
-            &b.access_code,
-            crate::bambu::pin_path(),
-        )),
-        BambuMode::Cloud => match crate::bambu::token_path() {
-            Some(path) => Some(BambuConfig::cloud(&b.serial, path)),
-            None => {
-                tracing::warn!("bambu: no home directory for the login's token file");
-                None
-            }
-        },
-    }
-}
-
-/// Sky and GitHub sources: public APIs and local maths, independent of the cluster.
-fn spawn_external_sources(runtime: &tokio::runtime::Runtime, cfg: &Config, ctx: &SourceCtx) {
-    if cfg.uses_role(Role::PortWatch) {
-        runtime.spawn(rackscreen_sources::portwatch::run_portwatch(
-            rackscreen_sources::portwatch::PortWatchConfig {
-                poll_secs: cfg.portwatch.effective_poll_secs(),
-            },
-            ctx.clone(),
-        ));
-    }
-    if cfg.ai_models.ready() {
-        runtime.spawn(rackscreen_sources::ai_models::run_ai_models(
-            rackscreen_sources::ai_models::AiModelsConfig {
-                api_key: cfg.ai_models.api_key.trim().to_string(),
-                poll_secs: cfg.ai_models.effective_poll_secs(),
-            },
-            ctx.clone(),
-        ));
-    } else if cfg.ai_models.enabled {
-        tracing::warn!("ai_models enabled but no api_key set; ai-models screen stays on set-token");
-    }
-    if cfg.jellyfin.enabled && !cfg.jellyfin.url.trim().is_empty() {
-        runtime.spawn(rackscreen_sources::jellyfin::run_jellyfin(
-            rackscreen_sources::jellyfin::JellyfinConfig {
-                url: cfg.jellyfin.url.trim().to_string(),
-                api_key: cfg.jellyfin.api_key.clone(),
-                poll_secs: cfg.jellyfin.poll_secs,
-            },
-            ctx.clone(),
-        ));
-    } else if cfg.jellyfin.enabled {
-        tracing::warn!("jellyfin enabled but no url set; the role says Check config");
-    }
-    if let Some(bambu) = bambu_config(cfg) {
-        runtime.spawn(rackscreen_sources::bambu::run_bambu(bambu, ctx.clone()));
-    } else if cfg.bambu.enabled {
-        tracing::warn!("bambu enabled but not set up; the role says Check config");
-    }
-    let ha = cfg.used_ha();
-    if cfg.homeassistant.ready() && !ha.is_empty() {
-        runtime.spawn(rackscreen_sources::homeassistant::run_homeassistant(
-            rackscreen_sources::homeassistant::HaConfig {
-                url: cfg.homeassistant.url.trim().to_string(),
-                token: cfg.homeassistant.token.trim().to_string(),
-                poll_secs: cfg.homeassistant.poll_secs,
-                entities: ha
-                    .into_iter()
-                    .map(|(index, e)| rackscreen_sources::homeassistant::HaQuery {
-                        index,
-                        entity: e.entity.trim().to_string(),
-                        attribute: Some(e.attribute.trim().to_string()).filter(|a| !a.is_empty()),
-                        unit: Some(e.unit.trim().to_string()).filter(|u| !u.is_empty()),
-                    })
-                    .collect(),
-            },
-            ctx.clone(),
-        ));
-    } else if cfg.homeassistant.enabled && !cfg.homeassistant.ready() {
-        tracing::warn!(
-            "homeassistant enabled but url or token missing; its roles say Check config"
-        );
-    }
-    if let Some(token_path) = spotify_token_path(cfg) {
-        runtime.spawn(rackscreen_sources::spotify::run_spotify(
-            rackscreen_sources::spotify::SpotifyConfig {
-                client_id: cfg.spotify.client_id.trim().to_string(),
-                token_path,
-            },
-            ctx.clone(),
-        ));
-    }
-    let location = cfg.location();
-    let needs_location = cfg.weather.enabled || cfg.rain.enabled || cfg.iss.enabled;
-    let Some((lat, lon)) = location else {
-        if needs_location {
-            tracing::warn!("weather/rain/iss enabled but no location set; sky screens show a pin");
-        }
-        if cfg.github.enabled {
-            spawn_github(runtime, cfg, ctx);
-        }
-        return;
-    };
-    // sun and moon cost nothing and every sky role wants them
-    runtime.spawn(rackscreen_sources::astro::run_astro(lat, lon, ctx.clone()));
-    if cfg.weather.enabled {
-        runtime.spawn(rackscreen_sources::open_meteo::run_weather(
-            rackscreen_sources::open_meteo::WeatherConfig {
-                lat,
-                lon,
-                poll_secs: cfg.weather.poll_secs,
-            },
-            ctx.clone(),
-        ));
-    }
-    if cfg.rain.enabled {
-        runtime.spawn(rackscreen_sources::buienradar::run_rain(
-            rackscreen_sources::buienradar::RainConfig {
-                lat,
-                lon,
-                poll_secs: cfg.rain.poll_secs,
-            },
-            ctx.clone(),
-        ));
-    }
-    if cfg.iss.enabled {
-        runtime.spawn(rackscreen_sources::iss::run_iss(
-            rackscreen_sources::iss::IssConfig {
-                lat,
-                lon,
-                min_elevation: cfg.iss.min_elevation,
-                cache: crate::play::state_dir()
-                    .map(|d| rackscreen_sources::iss::tle_cache_path_in(&d)),
-            },
-            ctx.clone(),
-        ));
-    }
-    if cfg.github.enabled {
-        spawn_github(runtime, cfg, ctx);
-    }
-}
-
-fn spawn_github(runtime: &tokio::runtime::Runtime, cfg: &Config, ctx: &SourceCtx) {
-    if cfg.github.token.is_empty() {
-        tracing::warn!("github enabled but no token set; gh-activity stays on the key icon");
-        return;
-    }
-    runtime.spawn(rackscreen_sources::github::run_github(
-        rackscreen_sources::github::GithubConfig {
-            token: cfg.github.token.clone(),
-            poll_secs: cfg.github.poll_secs,
-            ci_repos: cfg.github.ci_repos.clone(),
-        },
-        ctx.clone(),
-    ));
-}
-
-fn spawn_k8s_sources(runtime: &tokio::runtime::Runtime, cfg: &Config, ctx: SourceCtx) {
-    let kubeconfig = expand_home(&cfg.k8s.kubeconfig);
-    let cfg2 = cfg.clone();
-    runtime.spawn(async move {
-        let client = match rackscreen_sources::k8s::make_client(&kubeconfig).await {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::error!("kubernetes client: {e:#}");
-                return;
-            }
-        };
-        tokio::spawn(rackscreen_sources::k8s::run_pod_watch(
-            client.clone(),
-            ctx.clone(),
-        ));
-        tokio::spawn(rackscreen_sources::k8s::run_node_watch(
-            client.clone(),
-            ctx.clone(),
-        ));
-        let prom = rackscreen_sources::prometheus::PromConfig {
-            namespace: cfg2.prometheus.namespace.clone(),
-            service: cfg2.prometheus.service.clone(),
-            port: cfg2.prometheus.port,
-            poll_secs: cfg2.prometheus.poll_secs,
-            ignore_alerts: cfg2.prometheus.ignore_alerts.clone(),
-        };
-        tokio::spawn(rackscreen_sources::prometheus::run_prometheus(
-            client.clone(),
-            prom,
-            ctx.clone(),
-        ));
-        if cfg2.argocd.enabled {
-            tokio::spawn(rackscreen_sources::argocd::run_argocd(
-                client.clone(),
-                rackscreen_sources::argocd::ArgoConfig {
-                    namespace: cfg2.argocd.namespace.clone(),
-                },
-                ctx.clone(),
-            ));
-        }
-        if cfg2.qbittorrent.enabled {
-            let q = rackscreen_sources::qbittorrent::QbitConfig {
-                namespace: cfg2.qbittorrent.namespace.clone(),
-                service: cfg2.qbittorrent.service.clone(),
-                port: cfg2.qbittorrent.port,
-                user: cfg2.qbittorrent.user.clone(),
-                pass: cfg2.qbittorrent.pass.clone(),
-                poll_secs: cfg2.qbittorrent.poll_secs,
-            };
-            tokio::spawn(rackscreen_sources::qbittorrent::run_qbittorrent(
-                client.clone(),
-                q,
-                ctx.clone(),
-            ));
-        }
-        if cfg2.media.keyed() {
-            let app = |kind, a: &crate::config::ArrCfg| rackscreen_sources::arr::ArrApp {
-                kind,
-                service: a.service.clone(),
-                port: a.port,
-                api_key: a.api_key.trim().to_string(),
-            };
-            let apps: Vec<rackscreen_sources::arr::ArrApp> = [
-                app(rackscreen_sources::arr::ArrKind::Radarr, &cfg2.media.radarr),
-                app(rackscreen_sources::arr::ArrKind::Sonarr, &cfg2.media.sonarr),
-                app(rackscreen_sources::arr::ArrKind::Lidarr, &cfg2.media.lidarr),
-            ]
-            .into_iter()
-            .filter(|a| !a.api_key.is_empty())
-            .collect();
-            tokio::spawn(rackscreen_sources::arr::run_arr(
-                client,
-                rackscreen_sources::arr::ArrConfig {
-                    namespace: cfg2.media.namespace.clone(),
-                    apps,
-                    poll_secs: 10,
-                },
-                ctx,
-            ));
-        } else if cfg2.media.enabled {
-            tracing::warn!("media enabled but no arr api key set; the media card shows the qBittorrent torrent");
-        }
-    });
 }
 
 /// Resolves on SIGINT, SIGTERM (systemd stop/restart) or when the render loop

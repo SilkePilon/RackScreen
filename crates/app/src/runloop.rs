@@ -288,9 +288,8 @@ pub struct RenderLoop {
     pub control_rx: Receiver<Control>,
     /// Where the status snapshot goes and the live frames come from.
     pub hub: Option<Arc<Hub>>,
-    /// Raised while the SEN stream should run (`Model::sen_wanted`); `None`
-    /// when no screen has the role.
-    pub sen_demand: Option<tokio::sync::watch::Sender<bool>>,
+    /// Raised while the SEN stream should run (`Model::sen_wanted`).
+    pub sen_demand: tokio::sync::watch::Sender<bool>,
 }
 
 /// How often the Spotify token file is looked for, so a login made in
@@ -525,11 +524,10 @@ impl RenderLoop {
             // so none starts on the tick the night fade begins.
             model.set_night_day(phase == NightPhase::Day);
             model.tick(now);
-            if let Some(demand) = &self.sen_demand {
-                // only by day and with the roles on the panels
-                let want = phase == NightPhase::Day && pattern.is_none() && model.sen_wanted(now);
-                demand.send_if_modified(|on| std::mem::replace(on, want) != want);
-            }
+            // only by day and with the roles on the panels
+            let want = phase == NightPhase::Day && pattern.is_none() && model.sen_wanted(now);
+            self.sen_demand
+                .send_if_modified(|on| std::mem::replace(on, want) != want);
             if let Some(hub) = &self.hub {
                 if tick_now >= next_status {
                     let t = tick_now;

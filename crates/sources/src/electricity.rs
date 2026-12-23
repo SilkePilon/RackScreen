@@ -12,7 +12,7 @@ use crate::SourceCtx;
 
 const BASE: &str = "https://api.electricitymap.org/v3";
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ElectricityConfig {
     pub zone: String,
     pub token: String,

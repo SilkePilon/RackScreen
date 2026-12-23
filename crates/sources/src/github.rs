@@ -30,7 +30,7 @@ const CI_RECENT_PUSH_SECS: i64 = 7 * 86_400;
 /// A repo that answers 404/403 is warned about this often.
 const CI_WARN_SECS: u64 = 3600;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GithubConfig {
     pub token: String,
     pub poll_secs: u64,

@@ -424,28 +424,12 @@ enum Failure {
     Final(anyhow::Error),
 }
 
-/// Fetch and decode every GIF the screens use, one task each. A GIF that
-/// fails to download is reported (`Event::GifFailed`) and tried again after
-/// `retry_delay`; one that does not decode is reported once and left.
-/// One GIF at a time is loaded and decoded, so the memory peak is one
-/// GIF's raw bytes and decode buffers.
-pub async fn run_gifs(gifs: Vec<GifSpec>, cache: GifCache, ctx: SourceCtx) {
-    let decode_lock = Arc::new(tokio::sync::Semaphore::new(1));
-    let tasks: Vec<_> = gifs
-        .into_iter()
-        .map(|spec| {
-            let ctx = ctx.clone();
-            let cache = cache.clone();
-            let lock = decode_lock.clone();
-            tokio::spawn(async move { run_one(spec, cache, lock, ctx).await })
-        })
-        .collect();
-    for t in tasks {
-        let _ = t.await;
-    }
-}
-
-async fn run_one(
+/// Fetch and decode one GIF. One that fails to download is reported
+/// (`Event::GifFailed`) and tried again after `retry_delay`; one that does
+/// not decode is reported once and left. The GIFs share `lock`, so one is
+/// loaded and decoded at a time and the memory peak is one GIF's raw bytes
+/// and decode buffers.
+pub async fn run_gif(
     spec: GifSpec,
     cache: GifCache,
     lock: Arc<tokio::sync::Semaphore>,
@@ -453,7 +437,11 @@ async fn run_one(
 ) {
     let mut failures = 0u32;
     loop {
-        let e = match load_and_decode(&spec, &cache, &lock).await {
+        let loaded = tokio::select! {
+            _ = ctx.shutdown.cancelled() => return,
+            r = load_and_decode(&spec, &cache, &lock) => r,
+        };
+        let e = match loaded {
             Ok(frames) => {
                 tracing::info!(
                     "gif:{}: {} frames, {:.1} s loop",
@@ -928,7 +916,7 @@ mod tests {
         let lock = Arc::new(tokio::sync::Semaphore::new(1));
         tokio::time::timeout(
             Duration::from_secs(10),
-            run_one(spec, unowned(&dir), lock, ctx),
+            run_gif(spec, unowned(&dir), lock, ctx),
         )
         .await
         .expect("gives up instead of waiting to retry");
@@ -939,6 +927,28 @@ mod tests {
             !cache_path(&dir, url).exists(),
             "the broken file is fetched afresh after a restart"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_gif_source_ends_without_a_word() {
+        let dir = tempfile_dir();
+        let spec = GifSpec {
+            index: 0,
+            name: "slow".into(),
+            url: "https://unreachable.invalid/slow.gif".into(),
+        };
+        let (ctx, rx) = ctx();
+        // never free: the load waits until it is stopped
+        let lock = Arc::new(tokio::sync::Semaphore::new(0));
+        let stop = ctx.shutdown.clone();
+        let task = tokio::spawn(run_gif(spec, unowned(&dir), lock, ctx));
+        stop.cancel();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("ends at once")
+            .unwrap();
+        assert!(rx.try_recv().is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

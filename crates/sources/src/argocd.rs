@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::k8s::{LinkEdge, LINK_GRACE};
 use crate::SourceCtx;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ArgoConfig {
     pub namespace: String,
 }

@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::tunnel::{find_pod_for_service, Tunnel};
 use crate::SourceCtx;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct QbitConfig {
     pub namespace: String,
     pub service: String,

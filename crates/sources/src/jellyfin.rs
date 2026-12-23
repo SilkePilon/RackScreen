@@ -9,7 +9,7 @@ use crate::cover::CoverCache;
 use crate::http::client;
 use crate::SourceCtx;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct JellyfinConfig {
     pub url: String,
     pub api_key: String,

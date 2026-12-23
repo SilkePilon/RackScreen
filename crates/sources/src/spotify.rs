@@ -439,7 +439,7 @@ pub fn refresh_failure(status: u16, retry_after: Option<u64>, code: &str) -> any
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SpotifyConfig {
     pub client_id: String,
     pub token_path: PathBuf,

@@ -12,6 +12,7 @@ pub mod power;
 pub mod power_files;
 pub mod run;
 pub mod runloop;
+pub mod sources;
 pub mod spotify;
 pub mod stats;
 pub mod supervisor;

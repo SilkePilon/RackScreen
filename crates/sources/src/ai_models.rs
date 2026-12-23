@@ -16,7 +16,7 @@ pub const BASE_URL: &str = "https://artificialanalysis.ai/api/v2/language/models
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PAGES: u32 = 12;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AiModelsConfig {
     pub api_key: String,
     pub poll_secs: u64,

@@ -22,7 +22,7 @@ pub struct HaQuery {
     pub unit: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HaConfig {
     /// `http://homeassistant.local:8123`, no trailing slash needed.
     pub url: String,

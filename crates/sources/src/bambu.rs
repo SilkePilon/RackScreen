@@ -36,7 +36,7 @@ const PUSHALL_EVERY: Duration = Duration::from_secs(600);
 /// A full report is a few kilobytes; refuse anything absurd.
 const MAX_PACKET: usize = 1 << 20;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BambuConfig {
     pub host: String,
     /// `PORT` on every printer; tests point it elsewhere.

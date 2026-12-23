@@ -10,7 +10,7 @@ use crate::electricity::{backoff_secs, HttpStatus};
 use crate::http::client;
 use crate::SourceCtx;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RainConfig {
     pub lat: f64,
     pub lon: f64,

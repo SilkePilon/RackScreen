@@ -47,7 +47,7 @@ pub const TRACK_BACK_SECS: i64 = 60 * 60;
 pub const TRACK_AHEAD_SECS: i64 = 100 * 60;
 const TRACK_EVERY: Duration = Duration::from_secs(300);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct IssConfig {
     pub lat: f64,
     pub lon: f64,

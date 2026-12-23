@@ -37,7 +37,7 @@ impl ArrKind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ArrApp {
     pub kind: ArrKind,
     pub service: String,
@@ -45,7 +45,7 @@ pub struct ArrApp {
     pub api_key: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ArrConfig {
     pub namespace: String,
     /// Only apps with an API key.
