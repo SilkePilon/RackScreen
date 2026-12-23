@@ -297,6 +297,36 @@ pub struct ScreenStatus {
     pub cycle_progress: f64,
     /// `role`, `show`, `night`, `pattern` or `identify`.
     pub showing: &'static str,
+    /// Place of the current role in `roles`, which can list a role twice;
+    /// `None` while a role that was taken out is still up.
+    pub entry: Option<usize>,
+    /// How long the current role has been up, of `dwell_secs`. Stands still
+    /// under a held widget or a show, like the loop.
+    pub elapsed_secs: f64,
+    pub dwell_secs: f64,
+    /// The time is over; the screen waits for its turn to change.
+    pub waiting: bool,
+    /// The place in `roles` that comes next.
+    pub next: Option<usize>,
+    /// A widget shown over the loop.
+    pub hold: Option<HoldStatus>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct HoldStatus {
+    pub role: String,
+    pub left_secs: f64,
+}
+
+/// What plays on the whole rack.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct PlayStatus {
+    /// A show's id, or the role that every screen holds.
+    pub id: String,
+    pub title: String,
+    /// `show`, `gif` or `widget`.
+    pub kind: &'static str,
+    pub left_secs: f64,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -403,6 +433,9 @@ pub fn gif_status(name: &str, used: bool, state: &GifState) -> GifStatus {
 pub struct StatusSnapshot {
     pub night: NightStatus,
     pub screens: Vec<ScreenStatus>,
+    pub play: Option<PlayStatus>,
+    /// Seconds until the next scheduled show, when one will come.
+    pub next_show_secs: Option<f64>,
     pub links: Vec<LinkStatus>,
     pub stats: Vec<ScreenStat>,
     pub tiles: Vec<TileStatus>,
@@ -804,6 +837,12 @@ mod tests {
             cycle_secs: 15,
             cycle_progress: 0.0,
             showing: "role",
+            entry: Some(0),
+            elapsed_secs: 1.5,
+            dwell_secs: 15.0,
+            waiting: false,
+            next: None,
+            hold: None,
         });
         hub.publish_status(s);
         assert_eq!(hub.status().screens.len(), 1);

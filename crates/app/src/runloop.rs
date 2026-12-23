@@ -22,8 +22,8 @@ use rackscreen_display::{DisplayCmd, Mailbox, PushStats};
 use rackscreen_render::frame::Orient;
 
 use crate::hub::{
-    gif_status, Apply, Control, GifStatus, Hub, LinkStatus, NightStatus, ScreenStat, ScreenStatus,
-    StatusSnapshot,
+    gif_status, Apply, Control, GifStatus, HoldStatus, Hub, LinkStatus, NightStatus, PlayStatus,
+    ScreenStat, ScreenStatus, StatusSnapshot,
 };
 use crate::live::LiveConfig;
 use crate::night::{NightFrame, NightPhase};
@@ -229,6 +229,11 @@ fn merge_push(acc: &mut PushStats, p: PushStats) {
     acc.bytes += p.bytes;
 }
 
+/// Status times to a tenth of a second.
+fn tenths(secs: Secs) -> f64 {
+    (secs * 10.0).round() / 10.0
+}
+
 /// The next frame deadline: one tick after the last, or `now` when the loop
 /// fell more than a tick behind it (no burst of catch-up frames).
 pub fn advance(deadline: Instant, tick: Duration, now: Instant) -> Instant {
@@ -417,7 +422,10 @@ impl RenderLoop {
             model.set_unix_now(unix);
             model.set_utc_offset_secs(offset);
             self.drain_events(&mut model, &mut heard, now);
+            // someone is watching what they asked for: report it at once
+            let mut report = false;
             while let Ok(c) = self.control_rx.try_recv() {
+                report = true;
                 match c {
                     Control::Identify { secs } => {
                         let secs = secs.clamp(1.0, IDENTIFY_MAX_SECS);
@@ -532,7 +540,8 @@ impl RenderLoop {
             self.sen_demand
                 .send_if_modified(|on| std::mem::replace(on, want) != want);
             if let Some(hub) = &self.hub {
-                if tick_now >= next_status {
+                let due = tick_now >= next_status;
+                if due {
                     let t = tick_now;
                     let secs = t.duration_since(last_status).as_secs_f32().max(1e-3);
                     last_status = t;
@@ -553,6 +562,8 @@ impl RenderLoop {
                         };
                         merge_push(&mut push_acc[i], p);
                     }
+                }
+                if due || report {
                     hub.publish_status(
                         self.snapshot(&model, phase, now, pattern, &heard, &web_stats),
                     );
@@ -754,6 +765,36 @@ impl RenderLoop {
             .collect()
     }
 
+    /// The running show, or the widget that every screen of a rack holds.
+    fn playing(&self, model: &Model, now: Secs) -> Option<PlayStatus> {
+        if let Some(run) = model.show_run() {
+            return Some(PlayStatus {
+                id: run.def.id.to_string(),
+                title: run.def.name.to_string(),
+                kind: "show",
+                left_secs: tenths(run.left(now)),
+            });
+        }
+        let holds: Vec<_> = (0..self.screens.len())
+            .map(|i| model.hold_on(i))
+            .collect::<Option<_>>()?;
+        let last = holds.last()?;
+        if holds.len() < 2 || holds.iter().any(|h| h.role != last.role) {
+            return None;
+        }
+        let id = self.role_name(last.role);
+        let gif = matches!(last.role, Role::Gif(_));
+        Some(PlayStatus {
+            title: match id.split_once(':') {
+                Some((_, name)) => name.to_string(),
+                None => last.role.title().to_string(),
+            },
+            kind: if gif { "gif" } else { "widget" },
+            left_secs: tenths(holds.iter().map(|h| h.left(now)).fold(0.0, f64::max)),
+            id,
+        })
+    }
+
     fn snapshot(
         &self,
         model: &Model,
@@ -776,6 +817,7 @@ impl RenderLoop {
             .map(|s| {
                 let st = model.screen(s.index);
                 let role = model.current_role(s.index);
+                let place = model.place(s.index, now);
                 ScreenStatus {
                     index: s.index,
                     role: self.role_name(role),
@@ -789,6 +831,15 @@ impl RenderLoop {
                     cycle_secs: st.map_or(0, |st| st.cycle_secs().round() as u64),
                     cycle_progress: st.map_or(0.0, |st| st.progress(now)),
                     showing,
+                    entry: place.and_then(|p| p.entry),
+                    elapsed_secs: place.map_or(0.0, |p| tenths(p.elapsed)),
+                    dwell_secs: place.map_or(0.0, |p| p.dwell),
+                    waiting: place.is_some_and(|p| p.waiting),
+                    next: place.and_then(|p| p.next),
+                    hold: model.hold_on(s.index).map(|h| HoldStatus {
+                        role: self.role_name(h.role),
+                        left_secs: tenths(h.left(now)),
+                    }),
                 }
             })
             .collect();
@@ -798,6 +849,8 @@ impl RenderLoop {
                 active: phase != NightPhase::Day,
             },
             screens,
+            play: self.playing(model, now),
+            next_show_secs: model.next_show_in(now).map(tenths),
             links: link_rows(model.link(), self.live.links, heard, model),
             stats: stats.to_vec(),
             tiles: model.tiles().into_iter().map(Into::into).collect(),
@@ -1079,5 +1132,39 @@ mod tests {
             "{:?}",
             s.tiles
         );
+    }
+
+    #[test]
+    fn a_hold_and_a_stop_show_in_the_status() {
+        let mut cfg = two_screens();
+        cfg.gifs = vec![crate::config::GifCfg {
+            name: "cat".into(),
+            url: "https://example.com/cat.gif".into(),
+        }];
+        let r = Rig::start(&cfg);
+        let s = r.until("a first status", |s| s.screens.len() == 2);
+        assert_eq!((s.screens[0].entry, s.screens[0].next), (Some(0), Some(1)));
+        assert_eq!((s.screens[1].next, s.screens[1].dwell_secs), (None, 15.0));
+        assert_eq!((s.play, s.next_show_secs), (None, None));
+        let hold = |screen, role| {
+            let secs = 20;
+            Some(crate::hub::HoldRequest { screen, role, secs })
+        };
+        r.apply(None, vec![], hold(Some(0), Role::Weather));
+        let s = r.until("one hold", |s| s.screens[0].hold.is_some());
+        let h = s.screens[0].hold.as_ref().unwrap();
+        assert_eq!(h.role, "weather");
+        assert!(h.left_secs > 15.0 && h.left_secs <= 20.0, "{h:?}");
+        assert_eq!(s.screens[0].role, "cpu", "the loop's role stays reported");
+        assert!(s.screens[1].hold.is_none() && s.play.is_none());
+        r.apply(None, vec![], hold(None, Role::Gif(0)));
+        let s = r.until("a GIF on the rack", |s| s.play.is_some());
+        let play = s.play.unwrap();
+        assert_eq!((play.id.as_str(), play.kind), ("gif:cat", "gif"));
+        assert_eq!(play.title, "cat");
+        r.control.send(Control::Stop).unwrap();
+        r.until("the loops again", |s| {
+            s.play.is_none() && s.screens.iter().all(|s| s.hold.is_none())
+        });
     }
 }

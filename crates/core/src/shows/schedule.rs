@@ -81,6 +81,11 @@ impl ShowRun {
         self.out_start() + self.phase_secs()
     }
 
+    /// Seconds until the panels have their roles back.
+    pub fn left(&self, now: Secs) -> Secs {
+        (self.started + self.total() - now).max(0.0)
+    }
+
     /// Seconds into the run, with a hair of slack so `started + 0.2` lands
     /// in the next phase despite float rounding.
     fn elapsed(&self, now: Secs) -> Secs {

@@ -186,6 +186,14 @@ impl ScreenState {
             .or_else(|| left.then_some((self.current + 1) % n))
     }
 
+    /// The entry that comes: where a running transition goes, else `next_entry`.
+    pub fn coming(&self, can_show: impl Fn(Role) -> bool) -> Option<usize> {
+        match self.transition_started {
+            Some(_) => Some(self.target),
+            None => self.next_entry(can_show),
+        }
+    }
+
     /// The current role cannot show but another entry can, so the screen
     /// should leave it now (`request_leave`).
     pub fn stranded(&self, can_show: impl Fn(Role) -> bool) -> bool {

@@ -17,8 +17,10 @@ use std::sync::Arc;
 
 mod holds;
 mod live;
+mod place;
 
 pub use live::Moves;
+pub use place::Place;
 
 /// Dwell per role on a cycling screen when the caller gives none.
 pub const DEFAULT_CYCLE_SECS: Secs = 15.0;
