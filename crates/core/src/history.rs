@@ -183,6 +183,17 @@ impl Hourly {
     }
 }
 
+/// The rack at one moment, for the web UI's graphs; `None` without data.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RackSample {
+    pub cpu_pct: Option<f32>,
+    pub mem_pct: Option<f32>,
+    /// The hottest node, °C.
+    pub temp_c: Option<f32>,
+    /// What the rack draws, W.
+    pub watts: Option<f32>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

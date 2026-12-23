@@ -562,6 +562,7 @@ impl RenderLoop {
                     let secs = t.duration_since(last_status).as_secs_f32().max(1e-3);
                     last_status = t;
                     next_status = t + STATUS_EVERY;
+                    hub.history.record(unix, &model.rack_sample());
                     for (i, s) in self.screens.iter().enumerate() {
                         let p = s.mailbox.take_push_stats();
                         let st = stats.screen(i);
@@ -1119,6 +1120,18 @@ mod tests {
         c.screens[0].cycle_secs = 60;
         c.screens[1].roles = vec!["pods".into()];
         c
+    }
+
+    #[test]
+    fn the_loop_publishes_links_and_feeds_the_history() {
+        let r = Rig::start(&two_screens());
+        for ev in rackscreen_sources::fake::FakeState::new(1).initial() {
+            r.events.send(ev).unwrap();
+        }
+        let s = r.until("every link", |s| s.link_table.len() > 10);
+        assert!(s.link_table.iter().all(|l| l.up && l.good_at.is_some()));
+        let day = r.hub.history.view(crate::hub::unix_now() as i64);
+        assert_eq!(day.cpu.iter().flatten().count(), 1);
     }
 
     #[test]

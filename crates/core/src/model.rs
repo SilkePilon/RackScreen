@@ -892,6 +892,25 @@ impl Model {
         })
     }
 
+    /// The numbers the web UI keeps a day of. Only live ones: with
+    /// Prometheus gone the last reading would draw a flat line.
+    pub fn rack_sample(&self) -> crate::history::RackSample {
+        let prom = self.links.up(LinkTarget::Prometheus);
+        let s = &self.state;
+        let metrics = prom && s.have_metrics;
+        crate::history::RackSample {
+            cpu_pct: metrics.then_some(s.cpu_pct),
+            mem_pct: metrics.then_some(s.mem_pct),
+            temp_c: s
+                .temps
+                .iter()
+                .map(|(_, t)| *t)
+                .max_by(f32::total_cmp)
+                .filter(|_| prom && s.have_temps),
+            watts: self.live_watts(),
+        }
+    }
+
     pub fn watts(&self) -> crate::watts::WattsView {
         crate::watts::watts_view(
             &self.watts_hist,
@@ -2055,6 +2074,21 @@ mod tests {
         assert_eq!(m.screen_count(), 1);
         assert!(m.screen(0).is_some());
         assert!(m.screen(1).is_none());
+    }
+
+    #[test]
+    fn a_rack_sample_has_live_numbers_only() {
+        let mut m = Model::new(Thresholds::default());
+        assert_eq!(m.rack_sample(), Default::default());
+        m.apply(Event::link_up(LinkTarget::Prometheus), 0.0);
+        m.apply(
+            Event::NodeTemps(vec![("a".into(), 41.0), ("b".into(), 53.5)]),
+            0.0,
+        );
+        let s = m.rack_sample();
+        assert_eq!((s.cpu_pct, s.temp_c), (None, Some(53.5)));
+        m.apply(Event::link_down(LinkTarget::Prometheus, None), 1.0);
+        assert_eq!(m.rack_sample(), Default::default());
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub mod config_patch;
 pub mod control;
 pub mod gif_memory;
 pub mod gif_search;
+pub mod history;
 pub mod host;
 pub mod live;
 pub mod logs;
@@ -85,6 +86,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/roles", get(roles::roles))
         .route("/shows", get(roles::shows))
         .route("/sources", get(sources::sources))
+        .route("/history", get(history::history))
         .route("/shows/{id}/card.png", get(show_cards::card))
         .route(
             "/config",

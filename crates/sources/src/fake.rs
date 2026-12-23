@@ -8,6 +8,7 @@ use rackscreen_core::event::{
     App, AppHealth, AppSync, CiRun, CiStatus, CoverRef, Download, Event, IssPass, IssTrack, JfKind,
     JfSession, JfStatus, LinkTarget, MusicSource, NodeLoad, Robustness, Torrent, Track,
 };
+use rackscreen_core::history::RackSample;
 use rackscreen_core::music::demo_cover;
 use rackscreen_core::theme::Color;
 
@@ -208,6 +209,9 @@ impl FakeCmd {
     }
 }
 
+/// What the simulated UPS carries, and of how much.
+const MAINS_LOAD_PCT: f32 = 7.0;
+const UPS_NOMINAL_W: f32 = 900.0;
 /// Ticks between two rounds of link news.
 const LINKS_EVERY: u64 = 10;
 /// The tick the AI models source runs into its limit.
@@ -713,7 +717,7 @@ impl FakeState {
     fn mains(&self) -> Event {
         Event::Mains {
             volts: if self.brownout { BROWNOUT_V } else { MAINS_V },
-            ups_load_pct: 7.0,
+            ups_load_pct: MAINS_LOAD_PCT,
         }
     }
 
@@ -910,7 +914,7 @@ impl FakeState {
             self.uptime(),
             self.fans(),
             self.mains_history(),
-            Event::UpsNominal(900.0),
+            Event::UpsNominal(UPS_NOMINAL_W),
             self.watts_history(),
             self.mains(),
             self.load(),
@@ -1460,6 +1464,37 @@ impl FakeState {
             }
         }
     }
+}
+
+/// A day of history up to `end` (unix seconds), one sample per five minutes,
+/// that runs into what the simulated rack shows first. Half an hour is
+/// missing, as if the Pi was off.
+pub fn rack_day(end: i64) -> Vec<(i64, RackSample)> {
+    let mut rng = fastrand::Rng::with_seed(7);
+    let hottest = NODES.iter().map(|n| n.1).fold(0.0, f32::max);
+    let watts = UPS_NOMINAL_W * MAINS_LOAD_PCT / 100.0;
+    (0..288)
+        .rev()
+        .filter(|ago| !(110..116).contains(ago))
+        .map(|ago| {
+            let day = ago as f32 / 288.0 * std::f32::consts::TAU;
+            // a quiet night, a busy evening, and a backup job every 6 h
+            let busy = day.sin() * 9.0
+                + if (30..34).contains(&(ago % 72)) {
+                    14.0
+                } else {
+                    0.0
+                };
+            let mut noise = |by: f32| (rng.f32() - 0.5) * by;
+            let sample = RackSample {
+                cpu_pct: Some(42.0 + busy + noise(5.0)),
+                mem_pct: Some(67.0 + (day * 2.0).sin() * 3.0 + noise(1.0)),
+                temp_c: Some(hottest + busy * 0.3 + noise(1.0)),
+                watts: Some(watts + busy * 0.8 + noise(3.0)),
+            };
+            (end - ago * 300, sample)
+        })
+        .collect()
 }
 
 pub async fn run_fake(ctx: SourceCtx, cmds: Receiver<FakeCmd>, seed: u64) {

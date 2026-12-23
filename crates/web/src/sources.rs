@@ -366,12 +366,12 @@ fn never_set_up(l: &LinkInfo, cfg: &Config) -> bool {
 fn fix(l: &LinkInfo, cfg: &Config) -> (&'static str, Option<&'static str>) {
     use Fault::*;
     use LinkTarget::*;
-    const WAIT: (&str, Option<&str>) = (
-        "RackScreen tries again by itself. Check the internet connection if this stays.",
-        None,
-    );
     let fault = l.reason.as_ref().map_or(Other, |r| r.fault());
     let text = l.reason.as_ref().map_or("", |r| r.text());
+    let wait = match fault {
+        Unreachable => "Check the internet connection. RackScreen tries again by itself.",
+        _ => "RackScreen tries again by itself.",
+    };
     match (l.target, fault) {
         (K8sApi, NotFound) => (
             "Put the kubeconfig there, or change the path.",
@@ -473,7 +473,7 @@ fn fix(l: &LinkInfo, cfg: &Config) -> (&'static str, Option<&'static str>) {
         ),
         (AiModels, Denied) => ("Check the API key.", Some("ai_models.api_key")),
         (Electricity | Weather | Rain | Iss | Sen | Spotify | Github | AiModels | PortWatch, _) => {
-            WAIT
+            (wait, None)
         }
     }
 }
@@ -601,12 +601,17 @@ fn source_info(s: &Source, cfg: &Config, status: &StatusSnapshot, now: Instant) 
     let astro_only =
         s.id == "weather" && !(cfg.weather.enabled || cfg.rain.enabled || cfg.iss.enabled);
     if links.is_empty() && !(from_prometheus || astro_only || s.id == "gif-search") {
-        let on_demand = matches!(s.id, "sen" | "portwatch" | "homeassistant");
+        let on_demand = match s.id {
+            // it runs only while its turn is near, by day
+            "sen" => true,
+            "portwatch" | "homeassistant" => !on_a_screen(s.id, cfg),
+            _ => false,
+        };
         return SourceInfo {
             state: "waiting",
             detail: if s.id == "homeassistant" && cfg.homeassistant.entities.is_empty() {
                 "Add an entity to show it".into()
-            } else if on_demand && !on_a_screen(s.id, cfg) {
+            } else if on_demand {
                 "Starts when a screen shows it".into()
             } else {
                 "Waits for the first answer".into()

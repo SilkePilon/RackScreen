@@ -193,6 +193,15 @@ fn run(args: RunArgs) -> Result<()> {
             tracing::error!("power controller not started: {e:#}");
         }
     }
+    if fake {
+        hub.history.fill(&rackscreen_sources::fake::rack_day(
+            rackscreen_app::hub::unix_now() as i64,
+        ));
+    } else if let Some(state) = rackscreen_app::play::state_dir() {
+        hub.history
+            .keep_at(rackscreen_app::history::path_in(&state));
+        rackscreen_app::history::save_regularly(hub.clone());
+    }
     let web = if args.no_web || !cfg.web.enabled {
         tracing::info!("web UI off");
         None
@@ -206,9 +215,11 @@ fn run(args: RunArgs) -> Result<()> {
             }
         }
     };
-    let exit = supervise(hub, cfg, opts, move || {
+    let exit = supervise(hub.clone(), cfg, opts, move || {
         Config::load_or_default(&path).with_context(|| format!("reload {}", path.display()))
-    })?;
+    });
+    hub.history.save();
+    let exit = exit?;
     // The web thread is detached: the process exits and takes it along.
     drop(web);
     match exit {

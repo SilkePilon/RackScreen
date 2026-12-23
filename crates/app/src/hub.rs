@@ -16,6 +16,7 @@ use rackscreen_core::source_id::SourceId;
 use rackscreen_core::theme::Role;
 use serde::Serialize;
 
+use crate::history::HistoryStore;
 use crate::live::LiveConfig;
 use crate::logs::LogSink;
 
@@ -529,6 +530,9 @@ pub struct Hub {
     supervisor_tx: Mutex<Option<mpsc::Sender<SupervisorCmd>>>,
     /// The power controller (outlives the render loop like the night override).
     power: Mutex<Option<crate::power::PowerHandle>>,
+    /// The last day of cpu, memory, temperature and power. It outlives a
+    /// restart of the monitor.
+    pub history: HistoryStore,
 }
 
 impl Hub {
@@ -553,6 +557,7 @@ impl Hub {
             night_override: Mutex::new(None),
             supervisor_tx: Mutex::new(None),
             power: Mutex::new(None),
+            history: HistoryStore::default(),
         }
     }
 

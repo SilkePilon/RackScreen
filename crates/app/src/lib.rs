@@ -2,6 +2,7 @@
 pub mod bambu;
 pub mod calibrate;
 pub mod config;
+pub mod history;
 pub mod hub;
 pub mod live;
 pub mod logs;

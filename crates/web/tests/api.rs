@@ -2181,3 +2181,42 @@ async fn sources_tell_what_works_and_what_to_fix() {
     let (_, _, status) = send(&f.app, get("/api/status")).await;
     assert!(status.get("link_table").is_none() && status.get("blocked").is_none());
 }
+
+#[tokio::test]
+async fn history_survives_a_restart() {
+    use rackscreen_app::history::path_in;
+    use rackscreen_core::history::RackSample;
+    let f = fixture("");
+    let state = f._dir.path().join("state");
+    f.hub.history.keep_at(path_in(&state));
+    let (st, _, body) = send(&f.app, get("/api/history")).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["step_secs"], 300);
+    for list in ["cpu", "mem", "temp", "power"] {
+        let list = body[list].as_array().unwrap();
+        assert!(list.len() == 288 && list.iter().all(Value::is_null));
+    }
+    let now = rackscreen_app::hub::unix_now() as i64;
+    f.hub.history.record(
+        now - 600,
+        &RackSample {
+            cpu_pct: Some(21.46),
+            watts: Some(63.0),
+            ..Default::default()
+        },
+    );
+    f.hub.history.save();
+
+    let next = fixture("");
+    next.hub.history.keep_at(path_in(&state));
+    let (_, _, body) = send(&next.app, get("/api/history")).await;
+    let end = body["end_unix"].as_i64().unwrap();
+    assert!((0..=300).contains(&(end - now)), "{end} {now}");
+    let known = |list: &str| -> Vec<f64> {
+        let list = body[list].as_array().unwrap();
+        list.iter().filter_map(Value::as_f64).collect()
+    };
+    assert_eq!(known("cpu"), [21.5]);
+    assert_eq!(known("power"), [63.0]);
+    assert!(known("temp").is_empty());
+}
