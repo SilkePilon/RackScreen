@@ -968,6 +968,32 @@ fn every_role_normal() {
     }
 }
 
+/// Not a check: draws the scenes of `every_role_normal` at three times the
+/// size into `$WIDGET_PICTURES`, for `scripts/widget-pictures.sh`.
+#[test]
+#[ignore = "writes the web UI's widget pictures"]
+fn widget_pictures() {
+    const TIMES: u32 = 3;
+    let dir = PathBuf::from(std::env::var_os("WIDGET_PICTURES").expect("WIDGET_PICTURES"));
+    let m = full_model();
+    let mut r = Renderer::new().unwrap();
+    // every ha:<name> role shares one picture
+    let ha = [(Role::Ha(0), "ha")];
+    for (role, name) in Role::ALL.map(|r| (r, r.name())).into_iter().chain(ha) {
+        let px = if role == Role::Sen {
+            // a video picture has no more pixels than the panel
+            render(&m, role, 120.0)
+        } else {
+            let scene = m.scene_for_role(role, 120.0, &mut ScreenUi::new());
+            let side = rackscreen_core::theme::layout::SIZE * TIMES;
+            let mut px = Pixmap::new(side, side).unwrap();
+            r.render(&scene.scaled(TIMES as f32), &mut px);
+            px
+        };
+        px.save_png(dir.join(format!("{name}.png"))).unwrap();
+    }
+}
+
 /// The base cache hit path draws what one fresh pass draws, for every role,
 /// also with a fade frame in between.
 #[test]

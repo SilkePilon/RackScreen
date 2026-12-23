@@ -191,6 +191,88 @@ impl Scene {
     pub fn push(&mut self, d: Drawable) {
         self.items.push(d);
     }
+
+    /// The same scene for a frame `k` times the panel's size, drawn sharp.
+    /// Pixel shows, GIFs and video keep their own size: they are pictures of
+    /// the panel's pixels, for the caller to enlarge.
+    pub fn scaled(&self, k: f32) -> Scene {
+        Scene {
+            items: self.items.iter().map(|d| d.scaled(k)).collect(),
+            ..*self
+        }
+    }
+}
+
+impl Drawable {
+    fn scaled(&self, k: f32) -> Drawable {
+        let mut d = self.clone();
+        let points = |p: &[(f32, f32)]| p.iter().map(|(x, y)| (x * k, y * k)).collect::<Vec<_>>();
+        let lengths: &mut [&mut f32] = match &mut d {
+            Drawable::Clear(_)
+            | Drawable::World { .. }
+            | Drawable::Image { .. }
+            | Drawable::Video(_) => &mut [],
+            Drawable::Icon {
+                cx, cy, size, dy, ..
+            } => &mut [cx, cy, size, dy],
+            Drawable::Arc {
+                cx, cy, r, width, ..
+            } => &mut [cx, cy, r, width],
+            Drawable::RoundRect { x, y, w, h, r, .. } => &mut [x, y, w, h, r],
+            Drawable::Polygon { points: p, .. } => {
+                *p = points(p);
+                &mut []
+            }
+            Drawable::Ellipse { cx, cy, rx, ry, .. } => &mut [cx, cy, rx, ry],
+            Drawable::Polyline {
+                points: p, width, ..
+            } => {
+                *p = points(p).into();
+                &mut [width]
+            }
+            Drawable::Dashed {
+                points: p,
+                width,
+                on,
+                off,
+                ..
+            } => {
+                *p = points(p).into();
+                &mut [width, on, off]
+            }
+            Drawable::IconOutline {
+                cx,
+                cy,
+                size,
+                width,
+                ..
+            } => &mut [cx, cy, size, width],
+            Drawable::Globe { r, .. } => &mut [r],
+            Drawable::Run {
+                x,
+                baseline,
+                px,
+                letter_spacing,
+                clip,
+                ..
+            } => {
+                if let Some(c) = clip {
+                    *c = ClipRect {
+                        x: c.x * k,
+                        y: c.y * k,
+                        w: c.w * k,
+                        h: c.h * k,
+                    };
+                }
+                &mut [x, baseline, px, letter_spacing]
+            }
+            Drawable::Cover { x, y, size, r, .. } => &mut [x, y, size, r],
+        };
+        for v in lengths {
+            **v *= k;
+        }
+        d
+    }
 }
 
 /// What one screen shows this frame: a scene, or two blended by a
@@ -286,6 +368,66 @@ mod tests {
         let s = role_scene(&m, Role::Cpu, 5.0, &mut ScreenUi::new());
         assert!(matches!(s.items[0], Drawable::Clear(_)));
         assert_eq!(icons(&s), vec!["ms-memory"], "the top icon and no other");
+    }
+    #[test]
+    fn a_scaled_scene_grows_its_lengths_and_keeps_the_rest() {
+        let mut s = Scene::new();
+        s.base_len = 1;
+        s.fade = 0.5;
+        s.push(Drawable::Icon {
+            name: "ms-memory",
+            cx: 120.0,
+            cy: 30.0,
+            size: 22.0,
+            color: BLACK,
+            alpha: 0.7,
+            scale: 1.2,
+            dy: 2.0,
+        });
+        let run = |k: f32| Drawable::Run {
+            x: 10.0 * k,
+            baseline: 40.0 * k,
+            text: "42".into(),
+            font: FontId::Bold,
+            px: 30.0 * k,
+            letter_spacing: 0.5 * k,
+            color: BLACK,
+            alpha: 1.0,
+            clip: Some(ClipRect {
+                x: 1.0 * k,
+                y: 2.0 * k,
+                w: 3.0 * k,
+                h: 4.0 * k,
+            }),
+        };
+        let line = |k: f32| Drawable::Dashed {
+            points: vec![(1.0 * k, 2.0 * k), (3.0 * k, 4.0 * k)].into(),
+            width: 2.0 * k,
+            on: 5.0 * k,
+            off: 6.0 * k,
+            color: BLACK,
+            alpha: 1.0,
+        };
+        s.push(run(1.0));
+        s.push(line(1.0));
+        let big = s.scaled(3.0);
+        assert_eq!((big.base_len, big.fade), (1, 0.5));
+        assert_eq!(big.items[0], s.items[0]);
+        assert_eq!(
+            big.items[1],
+            Drawable::Icon {
+                name: "ms-memory",
+                cx: 360.0,
+                cy: 90.0,
+                size: 66.0,
+                color: BLACK,
+                alpha: 0.7,
+                scale: 1.2,
+                dy: 6.0,
+            }
+        );
+        assert_eq!(big.items[2..], [run(3.0), line(3.0)]);
+        assert_eq!(s.scaled(1.0), s);
     }
     #[test]
     fn health_scene_switches_to_torrent_mode() {

@@ -302,7 +302,7 @@ mod tests {
     }
 
     /// The Screens page shows `web/public/roles/<name>.webp` for every
-    /// built-in role; `scripts/role-previews.sh` makes them from the goldens.
+    /// built-in role; `scripts/widget-pictures.sh` draws them from the golden test's scenes.
     #[test]
     fn every_role_has_a_web_preview() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/public/roles");
@@ -313,7 +313,7 @@ mod tests {
             .collect();
         assert!(
             missing.is_empty(),
-            "no preview for {missing:?}: run scripts/role-previews.sh"
+            "no preview for {missing:?}: run scripts/widget-pictures.sh"
         );
     }
 }
