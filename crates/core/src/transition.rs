@@ -385,12 +385,7 @@ fn pack4(p: [u8; 4]) -> u64 {
 
 #[inline(always)]
 fn unpack4(v: u64) -> [u8; 4] {
-    [
-        v as u8,
-        (v >> 16) as u8,
-        (v >> 32) as u8,
-        (v >> 48) as u8,
-    ]
+    [v as u8, (v >> 16) as u8, (v >> 32) as u8, (v >> 48) as u8]
 }
 
 /// Blend a whole row of `W` pixels by `a/256` using 4-channel SWAR.
@@ -722,7 +717,11 @@ fn clock(from: &[u8], to: &[u8], out: &mut [u8], e: f32, dir: Direction) {
     if dir == Direction::Ccw {
         for i in 0..N {
             let (ang, r) = polar[i];
-            let a_u = if ang == 0 { 0.0 } else { (65536 - ang as u32) as f32 };
+            let a_u = if ang == 0 {
+                0.0
+            } else {
+                (65536 - ang as u32) as f32
+            };
             let d = (s_u - a_u) * (r as f32 * scale_r);
             o[i] = if d <= -1.0 {
                 f[i]

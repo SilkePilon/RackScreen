@@ -903,9 +903,8 @@ fn ai_models_all_pages() {
         (4, "p2_ai-models_labs"),
     ] {
         let mut ui = ScreenUi::new();
-        let scene = rackscreen_core::p2::roles::ai_models::ai_models_page_scene(
-            snap, page, 120.0, &mut ui,
-        );
+        let scene =
+            rackscreen_core::p2::roles::ai_models::ai_models_page_scene(snap, page, 120.0, &mut ui);
         let mut px = new_pixmap();
         r.render(&scene, &mut px);
         check(name, &px);

@@ -406,16 +406,76 @@ mod tests {
     #[test]
     fn snapshot_dedupes_variants_and_picks_rival_fastest_value_and_labs() {
         let models = vec![
-            raw("Claude Fable 5.2 (Max, Default Fallback)", "Anthropic", "#cc785c", 65.0, Some(109.0), Some(8.0), Some(40.0)),
-            raw("Claude Fable 5.2 (High, Default Fallback)", "Anthropic", "#cc785c", 62.0, Some(106.0), Some(8.0), Some(40.0)),
-            raw("GPT-6.3 Astra (Max)", "OpenAI", "#1f1f1f", 64.0, None, Some(8.0), Some(40.0)),
-            raw("GPT-6.3 Astra (Xhigh)", "OpenAI", "#1f1f1f", 62.0, None, Some(8.0), Some(40.0)),
-            raw("Gemini 4 Neon (Xhigh)", "Google", "#34A853", 62.0, Some(104.0), Some(3.0), Some(15.0)),
-            raw("Muse Wonder Full (Max)", "Meta", "#0089f4", 50.0, Some(160.0), Some(2.0), Some(8.0)),
-            raw("MiniMax-M4 (Max)", "MiniMax", "#EB3568", 47.0, Some(83.0), Some(0.8), Some(3.1)),
+            raw(
+                "Claude Fable 5.2 (Max, Default Fallback)",
+                "Anthropic",
+                "#cc785c",
+                65.0,
+                Some(109.0),
+                Some(8.0),
+                Some(40.0),
+            ),
+            raw(
+                "Claude Fable 5.2 (High, Default Fallback)",
+                "Anthropic",
+                "#cc785c",
+                62.0,
+                Some(106.0),
+                Some(8.0),
+                Some(40.0),
+            ),
+            raw(
+                "GPT-6.3 Astra (Max)",
+                "OpenAI",
+                "#1f1f1f",
+                64.0,
+                None,
+                Some(8.0),
+                Some(40.0),
+            ),
+            raw(
+                "GPT-6.3 Astra (Xhigh)",
+                "OpenAI",
+                "#1f1f1f",
+                62.0,
+                None,
+                Some(8.0),
+                Some(40.0),
+            ),
+            raw(
+                "Gemini 4 Neon (Xhigh)",
+                "Google",
+                "#34A853",
+                62.0,
+                Some(104.0),
+                Some(3.0),
+                Some(15.0),
+            ),
+            raw(
+                "Muse Wonder Full (Max)",
+                "Meta",
+                "#0089f4",
+                50.0,
+                Some(160.0),
+                Some(2.0),
+                Some(8.0),
+            ),
+            raw(
+                "MiniMax-M4 (Max)",
+                "MiniMax",
+                "#EB3568",
+                47.0,
+                Some(83.0),
+                Some(0.8),
+                Some(3.1),
+            ),
         ];
         let snap = snapshot(&models, 1_700_000_000).unwrap();
-        assert_eq!(snap.top_models.len(), 5, "duplicate effort variants removed");
+        assert_eq!(
+            snap.top_models.len(),
+            5,
+            "duplicate effort variants removed"
+        );
         assert_eq!(snap.leader().unwrap().short_name, "Fable 5.2");
         assert_eq!(snap.rival.as_ref().unwrap().short_name, "GPT-6.3 Astra");
         assert_eq!(snap.rival.as_ref().unwrap().color, TEXT);

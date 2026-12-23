@@ -87,7 +87,11 @@ pub fn parse_page(body: &[u8]) -> Result<(Vec<RawAiModel>, bool)> {
         else {
             continue;
         };
-        let Some(name) = m.name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+        let Some(name) = m
+            .name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         let creator = m.model_creator.unwrap_or_default();
@@ -249,7 +253,10 @@ mod tests {
         let rival = snap.rival.as_ref().unwrap();
         assert_eq!(rival.short_name, "GPT-6.3 Astra");
         assert_eq!(rival.lab, AiLab::OpenAi);
-        assert_eq!(rival.color, TEXT, "OpenAI is white on OLED, never dark or green");
+        assert_eq!(
+            rival.color, TEXT,
+            "OpenAI is white on OLED, never dark or green"
+        );
         assert_eq!(rival.speed_tps, None);
     }
 }

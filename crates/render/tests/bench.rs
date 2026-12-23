@@ -297,7 +297,11 @@ fn globe_raster() {
     println!("{:<14} {:.3} ms", "iss flush", flush / n);
     println!("{:<14} {:.4} ms", "skipped frame", still / n);
     // GLOBE_STEP_SECS is 2 s, so 2 * ITERATIONS seconds step the globe ITERATIONS times.
-    assert_eq!(r.globe_rasters(), ITERATIONS, "one raster per 2-second step");
+    assert_eq!(
+        r.globe_rasters(),
+        ITERATIONS,
+        "one raster per 2-second step"
+    );
 }
 
 /// Four-screen 60 FPS stress benchmark: measures real multi-threaded render +
@@ -441,7 +445,5 @@ fn four_screens_60fps_budget() {
         + (pushed_rects[0] + pushed_rects[1]) as f64 * 0.15 / FRAMES as f64;
     let spi1_tick = (pushed_bytes[2] + pushed_bytes[3]) as f64 / (4.4 * 1024.0 * FRAMES as f64)
         + (pushed_rects[2] + pushed_rects[3]) as f64 * 0.15 / FRAMES as f64;
-    println!(
-        "bus load/tick (16.67ms budget): SPI0={spi0_tick:.2}ms  SPI1={spi1_tick:.2}ms"
-    );
+    println!("bus load/tick (16.67ms budget): SPI0={spi0_tick:.2}ms  SPI1={spi1_tick:.2}ms");
 }

@@ -109,7 +109,15 @@ fn bordered_rrect(
     let inner_r = (r - bw).max(0.0);
     vec![
         rrect(x, y, w, h, r, border, 1.0),
-        rrect(x + bw, y + bw, w - 2.0 * bw, h - 2.0 * bw, inner_r, BLACK, 1.0),
+        rrect(
+            x + bw,
+            y + bw,
+            w - 2.0 * bw,
+            h - 2.0 * bw,
+            inner_r,
+            BLACK,
+            1.0,
+        ),
         rrect(
             x + bw,
             y + bw,
@@ -221,16 +229,7 @@ fn page_leader_dial(snap: &AiModelsSnapshot, now: Secs, ui: &mut ScreenUi) -> Sc
     let target_frac = ((lead.score - lo) / span).clamp(0.15, 0.96);
 
     let band_cols = [
-        TEXT2,
-        TEXT2,
-        CYAN,
-        CYAN,
-        BLUE,
-        BLUE,
-        TEAL,
-        TEAL,
-        lead.color,
-        lead.color,
+        TEXT2, TEXT2, CYAN, CYAN, BLUE, BLUE, TEAL, TEAL, lead.color, lead.color,
     ];
 
     // Base track + top sparkle icon
@@ -336,7 +335,14 @@ fn page_leader_dial(snap: &AiModelsSnapshot, now: Secs, ui: &mut ScreenUi) -> Sc
     let unit_x = h.x1 + unit_gap;
     let unit_base = h.baseline - cap_height(FontId::Bold, h.px) + cap_height(FontId::Bold, unit_px);
     scene.items.extend(h.drawables);
-    scene.push(run_left(unit_x, unit_base, "idx", FontId::Bold, unit_px, TEXT2));
+    scene.push(run_left(
+        unit_x,
+        unit_base,
+        "idx",
+        FontId::Bold,
+        unit_px,
+        TEXT2,
+    ));
 
     // Tightly fitted PortWatch-style tinted pill: [lab icon] short_name
     const PILL_CY_AI: f32 = 124.0;
@@ -395,7 +401,11 @@ fn page_leader_dial(snap: &AiModelsSnapshot, now: Secs, ui: &mut ScreenUi) -> Sc
     scene.push(rrect(rx, TILE_Y, TILE_W, TILE_H, TILE_R, CARD, 1.0));
 
     let speed_str = fmt_speed(lead.speed_tps);
-    let speed_col = if lead.speed_tps.is_some() { TEXT } else { TEXT3 };
+    let speed_col = if lead.speed_tps.is_some() {
+        TEXT
+    } else {
+        TEXT3
+    };
     scene.push(run_centred(
         lc,
         middle_baseline(FontId::SemiBold, 18.0, 160.0),
@@ -446,7 +456,11 @@ fn page_top_models(snap: &AiModelsSnapshot) -> Scene {
     const H: f32 = 37.0;
     const R: f32 = 15.0;
 
-    for (i, ((y, w), m)) in rows.into_iter().zip(snap.top_models.iter().take(4)).enumerate() {
+    for (i, ((y, w), m)) in rows
+        .into_iter()
+        .zip(snap.top_models.iter().take(4))
+        .enumerate()
+    {
         let x = CX - w / 2.0;
         let cy = y + H / 2.0 - 0.5;
         let score_str = fmt_score(m.score);
@@ -475,7 +489,15 @@ fn page_top_models(snap: &AiModelsSnapshot) -> Scene {
         } else {
             scene.push(rrect(x, y, w, H, R, CARD, 1.0));
             let badge_alpha = if m.color == TEXT { 0.12 } else { 0.16 };
-            scene.push(rrect(x + 8.0, y + 6.5, 24.0, 24.0, 9.0, m.color, badge_alpha));
+            scene.push(rrect(
+                x + 8.0,
+                y + 6.5,
+                24.0,
+                24.0,
+                9.0,
+                m.color,
+                badge_alpha,
+            ));
             scene.push(icon(m.lab.icon(), x + 20.0, cy, 14.0, m.color, 1.0));
             let score_w = measure(FontId::Bold, 14.5, &score_str, 0.0);
             let max_name_w = (w - 39.0 - score_w - 24.0).max(40.0);
@@ -517,7 +539,11 @@ enum Side {
 fn cmp_higher(a: Option<f32>, b: Option<f32>) -> Side {
     match (a, b) {
         (Some(x), Some(y)) if (x - y).abs() > 0.05 => {
-            if x > y { Side::Left } else { Side::Right }
+            if x > y {
+                Side::Left
+            } else {
+                Side::Right
+            }
         }
         (Some(_), None) => Side::Left,
         (None, Some(_)) => Side::Right,
@@ -528,7 +554,11 @@ fn cmp_higher(a: Option<f32>, b: Option<f32>) -> Side {
 fn cmp_lower(a: Option<f32>, b: Option<f32>) -> Side {
     match (a, b) {
         (Some(x), Some(y)) if (x - y).abs() > 0.05 => {
-            if x < y { Side::Left } else { Side::Right }
+            if x < y {
+                Side::Left
+            } else {
+                Side::Right
+            }
         }
         (Some(_), None) => Side::Left,
         (None, Some(_)) => Side::Right,
@@ -1041,10 +1071,16 @@ mod tests {
             assert!(t.contains(ATTRIBUTION), "page {p} missing attribution: {t}");
         }
         let p0 = texts(&ai_models_page_scene(&snap, 0, 120.0, &mut ScreenUi::new()));
-        assert!(p0.contains("Fable 5.2") && p0.contains("109") && p0.contains("tok/s"), "{p0}");
+        assert!(
+            p0.contains("Fable 5.2") && p0.contains("109") && p0.contains("tok/s"),
+            "{p0}"
+        );
 
         let p2 = texts(&ai_models_page_scene(&snap, 2, 120.0, &mut ScreenUi::new()));
-        assert!(p2.contains("Head to head") && p2.contains("GPT-6.3 Astra"), "{p2}");
+        assert!(
+            p2.contains("Head to head") && p2.contains("GPT-6.3 Astra"),
+            "{p2}"
+        );
     }
 
     #[test]
@@ -1059,7 +1095,11 @@ mod tests {
         assert!(texts(&s0).contains("tok/s"));
 
         let s_fade = ai_models_scene(&m, 109.85, &mut ui);
-        assert!(s_fade.fade < 0.6, "fading out near boundary: {}", s_fade.fade);
+        assert!(
+            s_fade.fade < 0.6,
+            "fading out near boundary: {}",
+            s_fade.fade
+        );
 
         let s1 = ai_models_scene(&m, 111.0, &mut ui);
         assert_eq!(s1.fade, 1.0);

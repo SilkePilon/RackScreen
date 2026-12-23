@@ -59,9 +59,7 @@ pub fn screen(model: &Model, role: Role, now: Secs) -> Option<P2Screen> {
         | Role::Gif(_)
         | Role::Sen
         | Role::PortWatch
-        | Role::AiModels => {
-            return None
-        }
+        | Role::AiModels => return None,
     };
     screen.icon = role.icon();
     Some(screen)

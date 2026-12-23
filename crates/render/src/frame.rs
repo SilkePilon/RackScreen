@@ -95,7 +95,11 @@ impl Orient {
     #[inline]
     pub fn dst_to_src(&self, dx: u32, dy: u32) -> (u32, u32) {
         let n = self.size;
-        let (rx, ry) = if self.hflip { (n - 1 - dx, dy) } else { (dx, dy) };
+        let (rx, ry) = if self.hflip {
+            (n - 1 - dx, dy)
+        } else {
+            (dx, dy)
+        };
         match self.rotate {
             0 => (rx, ry),
             90 => (ry, n - 1 - rx),

@@ -824,8 +824,7 @@ mod tests {
                         (lon / PI + 1.0) * 0.5 * MAP_W as f32,
                         (0.5 - lat / PI) * MAP_H as f32,
                     );
-                    let k =
-                        sx * view.sun_local[0] + sy * view.sun_local[1] + z * view.sun_local[2];
+                    let k = sx * view.sun_local[0] + sy * view.sun_local[1] + z * view.sun_local[2];
                     let (base, _) = bilinear_colour(map, u, v);
                     let s = view.shade(base, (u, v), k, z);
                     for ch in 0..3 {

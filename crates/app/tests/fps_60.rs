@@ -101,13 +101,7 @@ fn four_screens_sustain_60fps_on_shared_spi_buses() {
             Box::new(disp),
             mb.clone(),
         ));
-        slots.push(ScreenSlot::new(
-            i,
-            role,
-            Orient::new(90, false),
-            mb,
-            1.0,
-        ));
+        slots.push(ScreenSlot::new(i, role, Orient::new(90, false), mb, 1.0));
     }
 
     let (ev_tx, ev_rx) = mpsc::channel();
@@ -163,7 +157,12 @@ fn four_screens_sustain_60fps_on_shared_spi_buses() {
         screens: slots,
         screen_entries: roles
             .iter()
-            .map(|&r| vec![Entry { role: r, secs: 60.0 }])
+            .map(|&r| {
+                vec![Entry {
+                    role: r,
+                    secs: 60.0,
+                }]
+            })
             .collect(),
         thresholds: Thresholds::default(),
         night: NightWindow {
@@ -267,10 +266,7 @@ fn four_screens_sustain_60fps_on_shared_spi_buses() {
             "screen {i} recorded no steady-state FPS samples"
         );
         let avg_fps = samples_fps[i].iter().sum::<f32>() / samples_fps[i].len() as f32;
-        let min_fps = samples_fps[i]
-            .iter()
-            .copied()
-            .fold(f32::INFINITY, f32::min);
+        let min_fps = samples_fps[i].iter().copied().fold(f32::INFINITY, f32::min);
         let avg_ren = samples_render[i].iter().sum::<f32>() / samples_render[i].len() as f32;
         let avg_p95 = samples_p95[i].iter().sum::<f32>() / samples_p95[i].len() as f32;
         let avg_push = samples_push[i].iter().sum::<f32>() / samples_push[i].len() as f32;
