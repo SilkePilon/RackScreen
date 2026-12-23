@@ -2,6 +2,7 @@
 
 use crate::anim::Secs;
 use crate::gif::GifState;
+use crate::hold::HoldView;
 use crate::p2::screen::compose;
 use crate::p2::status::{connecting_scene, no_data_screen, NoData};
 use crate::p2::ui::ScreenUi;
@@ -141,6 +142,35 @@ impl crate::model::Model {
                     ),
                 };
             }
+        }
+        let held = self
+            .hold_on(screen)
+            .and_then(|h| Some((h, h.view(now)?)))
+            // waiting for its turn over the bare loop: the loop shows, a
+            // running change included
+            .filter(|(h, v)| *v != HoldView::Loop || h.over.is_some());
+        if let Some((hold, view)) = held {
+            // what was up when the hold came: the loop, or the hold before it
+            let before = hold.over.unwrap_or(role);
+            let (from, to, t) = match view {
+                HoldView::Loop => (before, before, None),
+                HoldView::Held => (hold.role, hold.role, None),
+                HoldView::Mix { t, back: false } => (before, hold.role, Some(t)),
+                HoldView::Mix { t, back: true } => (hold.role, role, Some(t)),
+            };
+            let Some(t) = t else {
+                ui.end_transition();
+                return self.scene_for_role(to, now, ui).into();
+            };
+            let mut out = ui.take_outgoing(from);
+            let frame = blend(
+                hold.spec.kind,
+                t,
+                || self.scene_for_role(from, now, &mut out),
+                || self.scene_for_role(to, now, ui),
+            );
+            ui.put_outgoing(out);
+            return frame;
         }
         if let Some(tr) = state.transition(now) {
             // both halves are live: the old role keeps animating in its own
@@ -568,6 +598,35 @@ mod tests {
             None,
             "the outgoing slot was dropped"
         );
+    }
+
+    #[test]
+    fn a_held_widget_covers_the_loop_and_blends_both_ways() {
+        let mut m = ready_model();
+        m.set_screens(vec![vec![Role::Cpu, Role::Mem]], vec![15.0]);
+        let mut ui = ScreenUi::new();
+        m.tick(0.0);
+        let icon = |m: &Model, ui: &mut ScreenUi, now: Secs| icon_of(&m.scene(0, now, ui));
+        let cpu = icon(&m, &mut ui, 0.0);
+        m.hold(Some(0), Role::Mem, 10.0, 1.0).unwrap();
+        // the default change fades out and in: CPU first, then memory
+        let out = m.scene(0, 1.1, &mut ui);
+        assert!(out.fade < 1.0);
+        assert_eq!(icon_of(&out), cpu);
+        assert_eq!(icon(&m, &mut ui, 1.3), Some("ms-memory_alt"));
+        m.tick(5.0);
+        let held = m.scene(0, 5.0, &mut ui);
+        assert_eq!((icon_of(&held), held.fade), (Some("ms-memory_alt"), 1.0));
+        // back to the loop
+        assert_eq!(icon(&m, &mut ui, 11.3), cpu);
+        m.tick(11.5);
+        assert!(m.hold_on(0).is_none());
+        assert_eq!(icon(&m, &mut ui, 11.5), cpu);
+        // asked for during a change of the loop: that one finishes first
+        assert!(m.force_transition(Some(0), 12.0));
+        m.tick(12.0);
+        m.hold(Some(0), Role::Cpu, 10.0, 12.1).unwrap();
+        assert!(m.scene(0, 12.15, &mut ui).fade < 1.0, "still fading");
     }
 
     #[test]

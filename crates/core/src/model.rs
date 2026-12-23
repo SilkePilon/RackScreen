@@ -7,12 +7,15 @@ use crate::event::{
     NodeLoad, Robustness, Torrent,
 };
 use crate::history::{History, Hourly};
+use crate::hold::Hold;
 use crate::screens::{Entry, ScreenState};
 use crate::shows::schedule::{Request, ShowRun, ShowScheduler};
 use crate::shows::world::{Layout, WorldFrame};
 use crate::theme::Role;
 use crate::transition::{Spec, Transitions};
 use std::sync::Arc;
+
+mod holds;
 
 /// Dwell per role on a cycling screen when the caller gives none.
 pub const DEFAULT_CYCLE_SECS: Secs = 15.0;
@@ -476,6 +479,8 @@ pub struct Model {
     night_override: Option<bool>,
     /// One entry per physical screen, top to bottom.
     screens: Vec<ScreenState>,
+    /// The widget held over each screen's loop.
+    holds: Vec<Option<Hold>>,
     /// Only one screen may transition at a time, in random order: simultaneous
     /// transitions on the Pi make four displays fight over one SPI bus.
     one_at_a_time: bool,
@@ -601,6 +606,7 @@ impl Model {
                 .into_iter()
                 .map(|r| ScreenState::new(vec![Entry::new(r, DEFAULT_CYCLE_SECS)]))
                 .collect(),
+            holds: vec![None; 4],
             one_at_a_time: false,
             transition_free_at: 0.0,
             transitions: Transitions::default(),
@@ -665,6 +671,9 @@ impl Model {
             return false;
         }
         let could_show = |r: Role| r == Role::Sen || self.role_available(r);
+        if self.holds.iter().flatten().any(|h| h.role == Role::Sen) {
+            return true;
+        }
         self.screens.iter().any(|s| {
             s.current() == Role::Sen
                 || matches!(s.upcoming(now, could_show),
@@ -1010,6 +1019,7 @@ impl Model {
                 DEFAULT_CYCLE_SECS,
             )]));
         }
+        self.holds = vec![None; self.screens.len()];
     }
 
     /// Whether `role` has something to show right now. A screen skips an entry
@@ -1038,11 +1048,13 @@ impl Model {
     }
 
     /// Show `role` on `screen` now; false when the screen or the role (in
-    /// that screen's list) does not exist. Ignored while a show plays.
+    /// that screen's list) does not exist. Ignored while a show plays. A
+    /// widget held on the screen makes way.
     pub fn jump_to(&mut self, screen: usize, role: Role, now: Secs) -> bool {
         if self.shows.current().is_some() {
             return false;
         }
+        self.drop_hold(screen, now);
         self.screens
             .get_mut(screen)
             .is_some_and(|s| s.jump_to(role, now))
@@ -1078,15 +1090,27 @@ impl Model {
         self.transitions.for_screen(r)
     }
 
+    /// Between two screens that change one after the other: a slot each
+    /// when transitions are serialised, else a quick ripple.
+    fn stagger_secs(&self) -> Secs {
+        let secs = self.transitions.screens.secs;
+        if self.one_at_a_time {
+            secs + crate::screens::TRANSITION_GAP_SECS + 0.05
+        } else {
+            secs * crate::transition::STAGGER
+        }
+    }
+
     /// Make `screen` (or every cycling screen, one after the other from the
     /// left) change to its next role now, in the configured style: the web
     /// UI's "try it". Refused while a show runs; a screen with one role has
-    /// nothing to change to.
+    /// nothing to change to, and one with a held widget keeps it.
     pub fn force_transition(&mut self, screen: Option<usize>, now: Secs) -> bool {
         if self.shows.current().is_some() {
             return false;
         }
         match screen {
+            Some(i) if self.hold_on(i).is_some() => false,
             Some(i) => match self.screens.get_mut(i) {
                 Some(s) if s.entries().len() >= 2 => {
                     s.make_due(now, 0.0);
@@ -1095,15 +1119,12 @@ impl Model {
                 _ => false,
             },
             None => {
-                let secs = self.transitions.screens.secs;
-                // serialised: one slot each, in order; else a quick ripple
-                let step = if self.one_at_a_time {
-                    secs + crate::screens::TRANSITION_GAP_SECS + 0.05
-                } else {
-                    secs * crate::transition::STAGGER
-                };
+                let step = self.stagger_secs();
                 let mut any = false;
                 for i in 0..self.screens.len() {
+                    if self.holds[i].is_some() {
+                        continue;
+                    }
                     let pos = self.show_position(i);
                     let s = &mut self.screens[i];
                     if s.entries().len() >= 2 {
@@ -1171,6 +1192,9 @@ impl Model {
         if day && !self.night_day {
             self.show_wake = true;
         }
+        if !day && self.night_day {
+            self.end_holds(self.now);
+        }
         self.night_day = day;
         if !day {
             self.show_request = None;
@@ -1223,8 +1247,13 @@ impl Model {
         if self.screens.len() < 2 {
             self.show_request = None;
         }
+        // a show takes the screens from the holds: they go out first
+        if self.night_day && (self.show_request.is_some() || self.shows.due(now)) {
+            self.end_holds(now);
+        }
         let allowed = self.night_day
             && self.screens.len() >= 2
+            && self.holds.iter().all(Option::is_none)
             && !self.screens.iter().any(|s| s.transitioning());
         let request = if allowed {
             self.show_request.take()
@@ -1264,13 +1293,15 @@ impl Model {
     pub fn tick(&mut self, now: Secs) {
         self.now = now;
         self.roll_deploy_day();
+        self.tick_holds(now);
         // Role cycling pauses while a show runs (the dwells cover it anyway).
         let show_on = self.shows.current().is_some_and(|r| r.phase(now).is_some());
         let mut waiting: Vec<usize> = Vec::new();
         for i in 0..self.screens.len() {
             // Finish a running transition; starting one is decided below.
             self.screens[i].advance(now);
-            if show_on {
+            // a hold stops the loop under it
+            if show_on || self.holds[i].is_some() {
                 continue;
             }
             // A role that can no longer show gives way at once.
@@ -1297,6 +1328,7 @@ impl Model {
     fn start_one_transition(&mut self, now: Secs, waiting: &[usize]) {
         if waiting.is_empty()
             || now < self.transition_free_at
+            || self.hold_changing(now)
             || self.screens.iter().any(|s| s.transitioning())
         {
             return;

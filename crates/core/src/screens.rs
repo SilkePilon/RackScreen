@@ -330,6 +330,11 @@ impl ScreenState {
         self.transition_started
     }
 
+    /// When the running transition is over, if one is running.
+    pub fn busy_until(&self) -> Option<Secs> {
+        self.transition_started.map(|t| t + self.spec.secs)
+    }
+
     pub fn transitioning(&self) -> bool {
         self.transition_started.is_some()
     }
