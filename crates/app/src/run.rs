@@ -3,16 +3,16 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rackscreen_core::theme::Role;
 use rackscreen_sources::SourceCtx;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{expand_home, Config};
-use crate::hub::{ControlHandle, Hub};
-use crate::live::LiveConfig;
+use crate::hub::{Apply, Control, ControlHandle, HoldRequest, Hub};
+use crate::live::{needs_monitor_restart, LiveConfig};
 use crate::panels::{open_panels, Panels};
 use crate::runloop::{RenderLoop, ScreenSlot};
 use crate::sources::{self, Launcher, SourceSet};
@@ -50,7 +50,13 @@ pub struct Monitor {
     runtime: tokio::runtime::Runtime,
     render_thread: Option<JoinHandle<()>>,
     panels: Option<Panels>,
-    _sources: SourceSet,
+    sources: SourceSet,
+    /// The config the monitor runs with.
+    cfg: Config,
+    fake: bool,
+    control: mpsc::Sender<Control>,
+    /// Widgets shown outside the loops, and until when their sources stay.
+    held: Vec<(Role, Instant)>,
     /// The hub whose control handle points at this monitor's render loop.
     hub: Option<Arc<Hub>>,
 }
@@ -76,12 +82,7 @@ impl Monitor {
         // a config that cannot be used fails here, before anything runs
         let fake = source == SourceKind::Fake;
         let live = LiveConfig::from_config(cfg, fake)?;
-        if let Some(h) = &hub {
-            h.power_config(crate::power::PowerInit {
-                power: cfg.power.clone(),
-                kubeconfig: expand_home(&cfg.k8s.kubeconfig),
-            });
-        }
+        send_power_config(hub.as_deref(), cfg);
         let (tx, rx) = mpsc::channel();
         let (control_tx, control_rx) = mpsc::channel();
         let shutdown = CancellationToken::new();
@@ -137,12 +138,7 @@ impl Monitor {
             shutdown.clone(),
             Launcher::new(fake, sen_wanted).into_launch(),
         );
-        if !fake {
-            for what in sources::incomplete(cfg) {
-                tracing::warn!("{what}");
-            }
-        }
-        rackscreen_sources::sen::set_fps(cfg.sen.fps);
+        prepare_sources(cfg, fake);
         sources.start_missing(&sources::wanted(cfg, fake, &[]));
         warm_globe(cfg, &[]);
 
@@ -171,7 +167,7 @@ impl Monitor {
             h.frames.set_active(cfg.screens.len());
             h.set_control(Some(ControlHandle {
                 events: tx.clone(),
-                control: control_tx,
+                control: control_tx.clone(),
             }));
         }
         let render_thread = std::thread::Builder::new()
@@ -193,9 +189,99 @@ impl Monitor {
             runtime,
             render_thread: Some(render_thread),
             panels: Some(panels),
-            _sources: sources,
+            sources,
+            cfg: cfg.clone(),
+            fake,
+            control: control_tx.clone(),
+            held: Vec::new(),
             hub,
         })
+    }
+
+    /// `cfg` cannot be applied: the displays have to be opened again.
+    pub fn needs_restart(&self, cfg: &Config) -> bool {
+        needs_monitor_restart(&self.cfg, cfg)
+    }
+
+    /// Change the running monitor over to `cfg`: the panels keep their
+    /// picture and sources whose settings did not change keep running. An
+    /// error leaves it half changed; restart it then.
+    pub fn apply(&mut self, cfg: &Config) -> Result<()> {
+        if *cfg == self.cfg {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            !self.needs_restart(cfg),
+            "the displays have to be opened again"
+        );
+        let live = LiveConfig::from_config(cfg, self.fake)?;
+        send_power_config(self.hub.as_deref(), cfg);
+        prepare_sources(cfg, self.fake);
+        let old = std::mem::replace(&mut self.cfg, cfg.clone());
+        // a held GIF or entity may have another number now, or be gone
+        let roles = cfg.pickable_roles();
+        self.held.retain_mut(|(role, _)| {
+            let name = old.role_name(*role);
+            let now = roles.iter().find(|r| cfg.role_name(**r) == name);
+            now.inspect(|r| *role = **r).is_some()
+        });
+        self.change(Some(live), None)
+    }
+
+    /// Hold a widget over the loops (`Model::hold`). Its source runs for as
+    /// long, in a loop or not.
+    pub fn hold(&mut self, h: HoldRequest) -> Result<()> {
+        let until = Instant::now() + Duration::from_secs(h.secs as u64) + HOLD_SLACK;
+        self.held.push((h.role, until));
+        self.change(None, Some(h))
+    }
+
+    /// End every held widget and the running show.
+    pub fn end_all(&mut self) -> Result<()> {
+        let soon = Instant::now() + HOLD_SLACK;
+        for (_, until) in &mut self.held {
+            *until = (*until).min(soon);
+        }
+        self.control
+            .send(Control::Stop)
+            .ok()
+            .context("the render loop is gone")
+    }
+
+    /// When the first held widget's source can stop.
+    pub fn next_due(&self) -> Option<Instant> {
+        self.held.iter().map(|(_, until)| *until).min()
+    }
+
+    /// Stop the sources of held widgets whose time is over.
+    pub fn end_due_holds(&mut self) -> Result<()> {
+        let now = Instant::now();
+        self.held.retain(|(_, until)| *until > now);
+        self.change(None, None)
+    }
+
+    /// Stop what is no longer wanted, change the render loop over, start
+    /// what is new; in that order, so no event meets the wrong settings.
+    fn change(&mut self, live: Option<LiveConfig>, hold: Option<HoldRequest>) -> Result<()> {
+        let held: Vec<Role> = self.held.iter().map(|(r, _)| *r).collect();
+        let wanted = sources::wanted(&self.cfg, self.fake, &held);
+        let forget = self.sources.stop_unwanted(&wanted);
+        let (done, taken) = mpsc::channel();
+        self.control
+            .send(Control::Apply(Box::new(Apply {
+                live,
+                forget,
+                hold,
+                done,
+            })))
+            .ok()
+            .context("the render loop is gone")?;
+        taken
+            .recv_timeout(TAKE_OVER_WAIT)
+            .context("the render loop did not take the change over")?;
+        self.sources.start_missing(&wanted);
+        warm_globe(&self.cfg, &held);
+        Ok(())
     }
 
     pub fn stop(&self) {
@@ -240,6 +326,33 @@ impl Drop for Monitor {
             p.shutdown();
         }
     }
+}
+
+/// How long the render loop gets to change over; it does so between two
+/// frames, at night within half a second.
+const TAKE_OVER_WAIT: Duration = Duration::from_secs(5);
+
+/// A held widget's source runs this much longer than asked: the screens
+/// start and end one after the other.
+const HOLD_SLACK: Duration = Duration::from_secs(30);
+
+/// The power controller outlives monitors: every one hands it its config.
+fn send_power_config(hub: Option<&Hub>, cfg: &Config) {
+    if let Some(h) = hub {
+        h.power_config(crate::power::PowerInit {
+            power: cfg.power.clone(),
+            kubeconfig: expand_home(&cfg.k8s.kubeconfig),
+        });
+    }
+}
+
+fn prepare_sources(cfg: &Config, fake: bool) {
+    if !fake {
+        for what in sources::incomplete(cfg) {
+            tracing::warn!("{what}");
+        }
+    }
+    rackscreen_sources::sen::set_fps(cfg.sen.fps);
 }
 
 /// The globe's map is decoded on first use; do it now, off the render

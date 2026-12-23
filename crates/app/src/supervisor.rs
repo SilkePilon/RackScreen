@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
@@ -21,6 +21,8 @@ pub enum Wake {
     /// The render loop stopped on its own (window closed, renderer error).
     MonitorStopped,
     Cmd(SupervisorCmd),
+    /// `due` has come.
+    Due,
 }
 
 /// What the supervisor loop decided to do when it returned.
@@ -34,9 +36,14 @@ pub enum Exit {
     MonitorDied,
 }
 
-/// Wait for a signal, a supervisor command or the stop flag of the running
-/// monitor (`None` when it failed to start: then only signals and commands).
-async fn wait(stop: Option<&AtomicBool>, rx: &Receiver<SupervisorCmd>) -> Wake {
+/// Wait for a signal, a supervisor command, `due` or the stop flag of the
+/// running monitor (`None` when it failed to start: then only signals and
+/// commands).
+async fn wait(
+    stop: Option<&AtomicBool>,
+    rx: &Receiver<SupervisorCmd>,
+    due: Option<Instant>,
+) -> Wake {
     let poll = async {
         loop {
             if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
@@ -49,6 +56,9 @@ async fn wait(stop: Option<&AtomicBool>, rx: &Receiver<SupervisorCmd>) -> Wake {
                     std::future::pending::<()>().await;
                 }
                 Err(TryRecvError::Empty) => {}
+            }
+            if due.is_some_and(|d| Instant::now() >= d) {
+                return Wake::Due;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -87,7 +97,7 @@ pub fn supervise(
         };
         let monitor =
             config.and_then(|c| Monitor::start_with_hub(&c, opts.clone(), Some(hub.clone())));
-        let (monitor, stop) = match monitor {
+        let (mut monitor, stop) = match monitor {
             Ok(m) => {
                 hub.set_monitor("running", None);
                 let stop = m.stop_flag();
@@ -100,7 +110,26 @@ pub fn supervise(
                 (None, None)
             }
         };
-        let wake = runtime.block_on(wait(stop.as_deref(), &rx));
+        // Most edits change the running monitor; the rest leaves this loop.
+        let wake = loop {
+            let due = monitor.as_ref().and_then(Monitor::next_due);
+            let wake = runtime.block_on(wait(stop.as_deref(), &rx, due));
+            let changed = match (&mut monitor, wake) {
+                (Some(m), Wake::Cmd(SupervisorCmd::Apply)) => match load() {
+                    Ok(c) if m.needs_restart(&c) => break wake,
+                    c => c.and_then(|c| m.apply(&c)),
+                },
+                (Some(m), Wake::Cmd(SupervisorCmd::Hold(h))) => m.hold(h),
+                (Some(m), Wake::Cmd(SupervisorCmd::Stop)) => m.end_all(),
+                (None, Wake::Cmd(SupervisorCmd::Stop)) => Ok(()),
+                (Some(m), Wake::Due) => m.end_due_holds(),
+                _ => break wake,
+            };
+            if let Err(e) = changed {
+                tracing::warn!("cannot change the running monitor, restarting it: {e:#}");
+                break Wake::Cmd(SupervisorCmd::RestartMonitor);
+            }
+        };
         // The monitor is dropped (and its threads joined) before anything else.
         drop(monitor);
         match wake {
@@ -118,7 +147,14 @@ pub fn supervise(
                 hub.set_monitor("error", Some("the render loop stopped".into()));
                 return Ok(Exit::MonitorDied);
             }
-            Wake::Cmd(SupervisorCmd::RestartMonitor) => {
+            // without a running monitor an edit may be what gets it going
+            Wake::Cmd(
+                SupervisorCmd::RestartMonitor
+                | SupervisorCmd::Apply
+                | SupervisorCmd::Hold(_)
+                | SupervisorCmd::Stop,
+            )
+            | Wake::Due => {
                 tracing::info!("restarting the monitor");
                 hub.set_monitor("starting", None);
             }
@@ -149,16 +185,21 @@ mod tests {
         let stop = AtomicBool::new(false);
         tx.send(SupervisorCmd::RestartMonitor).unwrap();
         assert_eq!(
-            wait(Some(&stop), &rx).await,
+            wait(Some(&stop), &rx, None).await,
             Wake::Cmd(SupervisorCmd::RestartMonitor)
         );
         stop.store(true, Ordering::Relaxed);
-        assert_eq!(wait(Some(&stop), &rx).await, Wake::MonitorStopped);
+        assert_eq!(wait(Some(&stop), &rx, None).await, Wake::MonitorStopped);
         // without a monitor the stop flag is not consulted
         tx.send(SupervisorCmd::RestartProcess).unwrap();
         assert_eq!(
-            wait(None, &rx).await,
+            wait(None, &rx, None).await,
             Wake::Cmd(SupervisorCmd::RestartProcess)
         );
+        // a command goes before something that is due
+        let past = Some(Instant::now());
+        tx.send(SupervisorCmd::Apply).unwrap();
+        assert_eq!(wait(None, &rx, past).await, Wake::Cmd(SupervisorCmd::Apply));
+        assert_eq!(wait(None, &rx, past).await, Wake::Due);
     }
 }

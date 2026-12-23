@@ -22,7 +22,7 @@ use rackscreen_display::{DisplayCmd, Mailbox, PushStats};
 use rackscreen_render::frame::Orient;
 
 use crate::hub::{
-    gif_status, Control, GifStatus, Hub, LinkStatus, NightStatus, ScreenStat, ScreenStatus,
+    gif_status, Apply, Control, GifStatus, Hub, LinkStatus, NightStatus, ScreenStat, ScreenStatus,
     StatusSnapshot,
 };
 use crate::live::LiveConfig;
@@ -416,12 +416,7 @@ impl RenderLoop {
             let (minutes, unix, offset) = cached_clock;
             model.set_unix_now(unix);
             model.set_utc_offset_secs(offset);
-            while let Ok(ev) = self.rx.try_recv() {
-                if let Event::Link { target, .. } = &ev {
-                    heard.insert(*target);
-                }
-                model.apply(ev, now);
-            }
+            self.drain_events(&mut model, &mut heard, now);
             while let Ok(c) = self.control_rx.try_recv() {
                 match c {
                     Control::Identify { secs } => {
@@ -454,6 +449,14 @@ impl RenderLoop {
                         }
                     }
                     Control::Play(req) => apply_play(req, &mut model, phase),
+                    Control::Apply(change) => {
+                        self.take_over(*change, &mut model, &mut heard, &workers, now)
+                    }
+                    Control::Stop => {
+                        tracing::info!("stop: held widgets and the show end");
+                        model.end_holds(now);
+                        model.stop_show(now);
+                    }
                     Control::TransitionTest { screen } => {
                         let which = match screen {
                             Some(i) => format!("screen {}", i + 1),
@@ -666,6 +669,52 @@ impl RenderLoop {
         }
         // `_guard` sends Quit to every mailbox and sets `stop` on drop.
         Ok(())
+    }
+
+    fn drain_events(&self, model: &mut Model, heard: &mut HashSet<LinkTarget>, now: Secs) {
+        while let Ok(ev) = self.rx.try_recv() {
+            if let Event::Link { target, .. } = &ev {
+                heard.insert(*target);
+            }
+            model.apply(ev, now);
+        }
+    }
+
+    /// Change over to new settings between two frames.
+    fn take_over(
+        &mut self,
+        change: Apply,
+        model: &mut Model,
+        heard: &mut HashSet<LinkTarget>,
+        workers: &[ScreenWorker],
+        now: Secs,
+    ) {
+        // what the stopped sources sent last belongs to the old settings:
+        // GIF and entity events carry places in the old lists
+        self.drain_events(model, heard, now);
+        for link in change.forget.iter().filter_map(|id| id.link()) {
+            heard.remove(&link);
+        }
+        model.forget(&change.forget);
+        if let Some(live) = change.live {
+            live.update(&self.live, model, now);
+            for w in workers {
+                w.set_brightness(live.brightness);
+            }
+            for (s, e) in self.screens.iter_mut().zip(&live.entries) {
+                s.role = e.first().map_or(s.role, |e| e.role);
+            }
+            self.live = live;
+            tracing::info!("settings applied");
+        }
+        if let Some(h) = change.hold {
+            let name = self.role_name(h.role);
+            match model.hold(h.screen, h.role, h.secs as Secs, now) {
+                Ok(()) => tracing::info!("show now: {name} for {} s", h.secs),
+                Err(why) => tracing::info!("show now: {name} refused: {}", why.message()),
+            }
+        }
+        let _ = change.done.send(());
     }
 
     /// The name a role has in the config: `gif:<name>` for a GIF.
@@ -887,5 +936,148 @@ mod tests {
         assert!(rows
             .iter()
             .all(|r| r.state == "ok" && r.detail == "simulated"));
+    }
+
+    /// A render loop on two panels nobody looks at.
+    struct Rig {
+        hub: Arc<Hub>,
+        events: std::sync::mpsc::Sender<Event>,
+        control: std::sync::mpsc::Sender<Control>,
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Rig {
+        fn start(cfg: &crate::config::Config) -> Rig {
+            let hub = Arc::new(Hub::new(
+                "/tmp/none.yaml".into(),
+                true,
+                "0",
+                crate::logs::LogSink::new(5),
+                cfg.screens.len(),
+            ));
+            let (events, rx) = std::sync::mpsc::channel();
+            let (control, control_rx) = std::sync::mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            let live = LiveConfig::from_config(cfg, true).unwrap();
+            let screens = (0..cfg.screens.len())
+                .map(|i| ScreenSlot::new(i, Role::Cpu, Orient::identity(), Mailbox::new()))
+                .collect();
+            let render = RenderLoop {
+                rx,
+                screens,
+                live,
+                fps: 30,
+                stop: stop.clone(),
+                play_path: None,
+                control_rx,
+                hub: Some(hub.clone()),
+                sen_demand: tokio::sync::watch::channel(false).0,
+            };
+            let thread = std::thread::spawn(move || render.run().unwrap());
+            Rig {
+                hub,
+                events,
+                control,
+                stop,
+                thread: Some(thread),
+            }
+        }
+
+        fn apply(
+            &self,
+            live: Option<LiveConfig>,
+            forget: Vec<rackscreen_core::source_id::SourceId>,
+            hold: Option<crate::hub::HoldRequest>,
+        ) {
+            let (done, ack) = std::sync::mpsc::channel();
+            self.control
+                .send(Control::Apply(Box::new(Apply {
+                    live,
+                    forget,
+                    hold,
+                    done,
+                })))
+                .unwrap();
+            ack.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+
+        /// The first status that is `ok`, within a few seconds.
+        fn until(&self, what: &str, ok: impl Fn(&StatusSnapshot) -> bool) -> StatusSnapshot {
+            let end = Instant::now() + Duration::from_secs(8);
+            loop {
+                let s = self.hub.status();
+                if ok(&s) {
+                    return s;
+                }
+                assert!(Instant::now() < end, "never: {what}; last {s:?}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    fn two_screens() -> crate::config::Config {
+        let mut c = crate::config::Config::default();
+        c.screens.truncate(2);
+        c.shows.enabled = false;
+        c.night.enabled = false;
+        c.screens[0].roles = vec!["cpu".into(), "mem".into()];
+        c.screens[0].cycle_secs = 60;
+        c.screens[1].roles = vec!["pods".into()];
+        c
+    }
+
+    #[test]
+    fn settings_change_while_the_loop_runs() {
+        let cfg = two_screens();
+        let r = Rig::start(&cfg);
+        r.until("a first status", |s| s.screens.len() == 2);
+        let mut new = cfg.clone();
+        new.screens[0].roles = vec!["moon".into(), "cpu".into()];
+        new.screens[1].roles = vec!["rain".into()];
+        new.display.brightness = 0.4;
+        r.apply(
+            Some(LiveConfig::from_config(&new, true).unwrap()),
+            vec![],
+            None,
+        );
+        let s = r.until("the new loop", |s| s.screens[0].roles == ["moon", "cpu"]);
+        assert_eq!(s.screens[0].role, "cpu", "the picture stays");
+        r.until("the other screen changed", |s| s.screens[1].role == "rain");
+        assert!(!r.stop.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn events_sent_before_a_change_are_applied_before_it() {
+        use rackscreen_core::source_id::SourceId;
+        let r = Rig::start(&two_screens());
+        r.until("a first status", |s| s.screens.len() == 2);
+        // the last words of a source that was stopped
+        r.events
+            .send(Event::PodSnapshot {
+                running: 3,
+                pending: 0,
+                failed: 0,
+                total: 3,
+            })
+            .unwrap();
+        r.apply(None, vec![SourceId::Pods], None);
+        let at = r.hub.status_age_ms();
+        std::thread::sleep(Duration::from_millis(1100 - at.min(1000)));
+        let s = r.hub.status();
+        assert!(
+            s.tiles.iter().all(|t| t.key != "pods" || t.value != "3"),
+            "{:?}",
+            s.tiles
+        );
     }
 }

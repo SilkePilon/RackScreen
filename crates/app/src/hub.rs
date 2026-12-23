@@ -11,9 +11,11 @@ use std::time::Instant;
 use rackscreen_core::event::Event;
 use rackscreen_core::gif::GifState;
 use rackscreen_core::shows::schedule::Request;
+use rackscreen_core::source_id::SourceId;
 use rackscreen_core::theme::Role;
 use serde::Serialize;
 
+use crate::live::LiveConfig;
 use crate::logs::LogSink;
 
 // ---------------------------------------------------------------- frames
@@ -247,6 +249,31 @@ pub enum Control {
     /// `screen` (or every cycling screen, left to right) changes to its
     /// next role now, in the configured style: the web UI's "try it".
     TransitionTest { screen: Option<usize> },
+    /// Change over to new settings (from the supervisor).
+    Apply(Box<Apply>),
+    /// End every held widget and the running show (from the supervisor).
+    Stop,
+}
+
+/// Show `role` on `screen` (or on every one) for `secs`, in a loop or not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HoldRequest {
+    pub screen: Option<usize>,
+    pub role: Role,
+    pub secs: u32,
+}
+
+/// One change to a running render loop. The sources that had to stop have
+/// stopped, and the new ones start only once `done` got its answer, so no
+/// event meets the wrong settings.
+#[derive(Clone, Debug)]
+pub struct Apply {
+    /// The edited config; `None` for only a hold or stopped sources.
+    pub live: Option<LiveConfig>,
+    /// Sources whose data no longer holds.
+    pub forget: Vec<SourceId>,
+    pub hold: Option<HoldRequest>,
+    pub done: mpsc::Sender<()>,
 }
 
 /// Senders into the current render loop: model events (`Event::ForceNight`
@@ -419,6 +446,14 @@ pub enum SupervisorCmd {
     /// Exit the process with code 0 (the `web:` block changed; systemd
     /// starts us again). In `--sim` the supervisor only logs it.
     RestartProcess,
+    /// Reload the config and change the running monitor over to it, or start
+    /// it again when the displays have to be opened again.
+    Apply,
+    /// Hold a widget; its source is started when no loop needs it.
+    Hold(HoldRequest),
+    /// End every held widget and the running show. Goes this way so it
+    /// cannot overtake a `Hold` that was asked for just before.
+    Stop,
 }
 
 // ---------------------------------------------------------------- hub

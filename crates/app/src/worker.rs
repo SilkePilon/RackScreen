@@ -1,6 +1,7 @@
 //! One render thread per screen: skip unchanged scenes, render, darken for
 //! the night fade, diff, pack and hand the frame to the display thread.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -93,6 +94,7 @@ impl BlendCache {
 pub struct ScreenFrames {
     orient: Orient,
     mailbox: Mailbox,
+    brightness: f32,
     /// Pre-shifted big-endian RGB565 LUT for this screen's brightness.
     lut: PackLut,
     /// The frame being rendered, unrotated.
@@ -115,6 +117,7 @@ impl ScreenFrames {
         Self {
             orient,
             mailbox,
+            brightness,
             lut: PackLut::new(brightness),
             cur: new_pixmap(),
             prev: new_pixmap(),
@@ -130,6 +133,16 @@ impl ScreenFrames {
     pub fn with_tap(mut self, index: usize, tap: Arc<FrameTap>) -> Self {
         self.tap = Some((index, tap));
         self
+    }
+
+    /// Pack at another brightness from the next frame on, which is a full
+    /// one: every pixel of the panel changes.
+    pub fn set_brightness(&mut self, brightness: f32) {
+        if brightness != self.brightness {
+            self.brightness = brightness;
+            self.lut = PackLut::new(brightness);
+            self.first = true;
+        }
     }
 
     /// Copy the latest frame (`prev` after a flush) into the tap when it
@@ -257,6 +270,8 @@ impl ScreenFrames {
 pub struct ScreenWorker {
     jobs: Option<SyncSender<Job>>,
     done: Receiver<Done>,
+    /// The brightness for the next job, as `f32` bits.
+    brightness: Arc<AtomicU32>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -271,6 +286,8 @@ impl ScreenWorker {
         let (jobs, job_rx) = sync_channel::<Job>(1);
         let (done_tx, done) = sync_channel::<Done>(1);
         let (ready_tx, ready_rx) = sync_channel::<Result<()>>(1);
+        let wanted = Arc::new(AtomicU32::new(brightness.to_bits()));
+        let level = wanted.clone();
         let handle = std::thread::Builder::new()
             .name(format!("render-{index}"))
             .spawn(move || {
@@ -289,6 +306,7 @@ impl ScreenWorker {
                     frames = frames.with_tap(index, tap);
                 }
                 for job in job_rx {
+                    frames.set_brightness(f32::from_bits(level.load(Ordering::Relaxed)));
                     if done_tx.send(frames.run(&mut renderer, job)).is_err() {
                         break;
                     }
@@ -300,8 +318,14 @@ impl ScreenWorker {
         Ok(Self {
             jobs: Some(jobs),
             done,
+            brightness: wanted,
             handle: Some(handle),
         })
+    }
+
+    pub fn set_brightness(&self, brightness: f32) {
+        self.brightness
+            .store(brightness.to_bits(), Ordering::Relaxed);
     }
 
     pub fn send(&self, job: Job) -> Result<()> {
@@ -535,5 +559,26 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(110));
         assert!(!f.run(&mut r, job(scene(70.0))).skipped);
         assert_eq!(tap.seq(0), 2, "no watchers again");
+    }
+
+    #[test]
+    fn a_new_brightness_pushes_the_whole_panel_once() {
+        let mb = Mailbox::new();
+        let mut r = Renderer::new().unwrap();
+        let mut f = ScreenFrames::new(Orient::identity(), mb.clone(), 1.0);
+        f.run(&mut r, job(scene(10.0)));
+        let packed = |mb: &Mailbox| match mb.take() {
+            DisplayCmd::Frame(f) => (f.rects.clone(), f.bytes.clone()),
+            DisplayCmd::Quit => panic!("no frame"),
+        };
+        let (_, bright) = packed(&mb);
+        f.set_brightness(1.0);
+        assert!(f.run(&mut r, job(scene(10.0))).skipped, "the same level");
+        f.set_brightness(0.5);
+        assert!(!f.run(&mut r, job(scene(10.0))).skipped);
+        let (rects, dim) = packed(&mb);
+        assert_eq!(rects, full_round());
+        assert_ne!(dim, bright);
+        assert!(f.run(&mut r, job(scene(10.0))).skipped);
     }
 }

@@ -17,6 +17,62 @@ use rackscreen_core::transition::Transitions;
 use crate::config::Config;
 use crate::runloop::{music_ready, LinkCfg, NightWindow};
 
+/// What it takes for an edited config to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplyKind {
+    /// Nothing changed, or only `gif_search:`, which the web server reads
+    /// from the file on every search.
+    None,
+    /// The running monitor takes it over.
+    Live,
+    /// The displays have to be opened again.
+    Monitor,
+    /// The `web:` block changed: the whole process starts again.
+    Process,
+}
+
+impl ApplyKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            ApplyKind::None => "none",
+            ApplyKind::Live => "live",
+            ApplyKind::Monitor => "monitor",
+            ApplyKind::Process => "process",
+        }
+    }
+}
+
+/// What the displays were opened with: the panels, their wiring and the frame rate.
+fn hardware(c: &Config) -> impl PartialEq {
+    let panels: Vec<_> = c
+        .screens
+        .iter()
+        .map(|s| (s.spi, s.cs, s.dc, s.rst, s.rotate, s.hflip, s.hz))
+        .collect();
+    (panels, c.display.fps, c.display.spi_chunk)
+}
+
+/// Going from `old` to `new` needs the displays opened again.
+pub fn needs_monitor_restart(old: &Config, new: &Config) -> bool {
+    hardware(old) != hardware(new)
+}
+
+pub fn apply_kind(old: &Config, new: &Config) -> ApplyKind {
+    let same_but_search = Config {
+        gif_search: new.gif_search.clone(),
+        ..old.clone()
+    };
+    if old.web != new.web {
+        ApplyKind::Process
+    } else if needs_monitor_restart(old, new) {
+        ApplyKind::Monitor
+    } else if same_but_search != *new {
+        ApplyKind::Live
+    } else {
+        ApplyKind::None
+    }
+}
+
 /// When shows play, and which.
 #[derive(Clone, Debug)]
 pub struct ShowPlan {
@@ -371,6 +427,52 @@ mod tests {
         assert_eq!(m.screen(0).unwrap().elapsed(3.0), 2.0);
         m.tick(3.0);
         assert!(!m.screen(0).unwrap().transitioning());
+    }
+
+    #[test]
+    fn apply_kind_follows_what_changed() {
+        use ApplyKind::*;
+        type Edit = fn(&mut Config);
+        let kind = |edit: Edit| {
+            let mut new = Config::default();
+            edit(&mut new);
+            apply_kind(&Config::default(), &new)
+        };
+        let cases: [(Edit, ApplyKind); 24] = [
+            (|_| {}, None),
+            (|c| c.gif_search.giphy_key = "k".into(), None),
+            (|c| c.web.port = 1, Process),
+            (|c| c.web.password = "x".into(), Process),
+            (
+                |c| {
+                    c.web.port = 1;
+                    c.display.fps = 30;
+                },
+                Process,
+            ),
+            (|c| drop(c.screens.pop()), Monitor),
+            (|c| c.screens[0].spi = 9, Monitor),
+            (|c| c.screens[0].cs = 9, Monitor),
+            (|c| c.screens[0].dc = 99, Monitor),
+            (|c| c.screens[0].rst = 99, Monitor),
+            (|c| c.screens[0].rotate = 180, Monitor),
+            (|c| c.screens[0].hflip = true, Monitor),
+            (|c| c.screens[0].hz = 1, Monitor),
+            (|c| c.display.fps = 30, Monitor),
+            (|c| c.display.spi_chunk = 1, Monitor),
+            (|c| c.screens[0].roles = vec!["moon".into()], Live),
+            (|c| c.screens[0].cycle_secs = 99, Live),
+            (|c| c.display.brightness = 0.3, Live),
+            (|c| c.night.enabled = !c.night.enabled, Live),
+            (|c| c.thresholds.hot_cpu = 1.0, Live),
+            (|c| c.shows.every_mins = 99, Live),
+            (|c| c.github.token = "t".into(), Live),
+            (|c| c.k8s.kubeconfig = "/x".into(), Live),
+            (|c| c.power.nut.ups = "other".into(), Live),
+        ];
+        for (i, (edit, want)) in cases.into_iter().enumerate() {
+            assert_eq!(kind(edit), want, "case {i}");
+        }
     }
 
     #[test]
