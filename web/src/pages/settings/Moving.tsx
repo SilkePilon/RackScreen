@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react"
 import { useReducedMotion } from "motion/react"
 
 import { pictureOf } from "@/data/catalog"
-import { showArt, STRIP } from "@/data/show-art"
+import { CARD, showArt } from "@/data/show-art"
 import { composite, effectiveDirection, STYLES } from "@/data/transitions"
 import styles from "./Settings.module.css"
 
@@ -32,7 +32,7 @@ function frameOf(picture: Picture, w: number): Promise<Frame> {
 }
 async function draw(picture: Picture, w: number): Promise<Frame> {
   const img = new Image()
-  img.src = typeof picture === "string" ? pictureOf(picture) : showArt(picture.show, false)
+  img.src = typeof picture === "string" ? pictureOf(picture) : showArt(picture.show)
   await img.decode()
   const canvas = document.createElement("canvas")
   canvas.width = canvas.height = w
@@ -40,7 +40,9 @@ async function draw(picture: Picture, w: number): Promise<Frame> {
   if (typeof picture === "string") ctx.drawImage(img, 0, 0, w, w)
   else {
     ctx.imageSmoothingEnabled = false
-    ctx.drawImage(img, picture.screen * STRIP.step, 0, STRIP.screen, STRIP.screen, 0, 0, w, w)
+    // the four screens side by side in the picture, each a little further along
+    const x = (picture.screen / 3) * (CARD.width - CARD.height)
+    ctx.drawImage(img, x, 0, CARD.height, CARD.height, 0, 0, w, w)
   }
   return ctx.getImageData(0, 0, w, w).data
 }
