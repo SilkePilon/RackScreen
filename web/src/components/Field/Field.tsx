@@ -68,13 +68,16 @@ interface TextProps {
   unit?: string
   numeric?: boolean
   optional?: boolean
+  /** No line below it, for a field that is explained elsewhere. */
+  bare?: boolean
   /** A paste that is more than this field; true when it is taken care of. */
   onPaste?: (text: string) => boolean
 }
 
 /** Text that saves itself when it is left, or on Enter. What is wrong stays, with the reason below it. */
 export function TextField(props: TextProps) {
-  const { label, value, read, save, hint, missing, placeholder, unit, numeric, optional, onPaste } = props
+  const { label, value, read, save, hint, missing, placeholder, unit, numeric, optional, bare, onPaste } =
+    props
   const [draft, setDraft] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const changed = draft !== null && draft.trim() !== value
@@ -101,6 +104,7 @@ export function TextField(props: TextProps) {
   }
   return (
     <FormField
+      className={bare ? styles.bare : undefined}
       label={label}
       hint={hint}
       optional={optional}

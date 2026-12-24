@@ -1,0 +1,239 @@
+.track {
+  --area: color-mix(in oklab, var(--ups) var(--tint), var(--background));
+  --mark: color-mix(in oklab, var(--ups) var(--mark-mix), var(--foreground));
+  position: relative;
+  margin-top: var(--space-10);
+  font-variant-numeric: tabular-nums;
+}
+.track[data-stale] {
+  filter: grayscale(1);
+}
+.area {
+  position: absolute;
+  left: 0;
+  overflow: visible;
+}
+.charge {
+  fill: var(--area);
+}
+.level {
+  stroke: var(--mark);
+  stroke-linecap: round;
+  stroke-width: 2;
+}
+.floor {
+  stroke: var(--border);
+}
+.low {
+  fill: url("#power-low");
+}
+.area pattern line {
+  stroke: color-mix(in oklab, var(--danger) 55%, transparent);
+  stroke-width: 2.5;
+}
+.battery {
+  position: absolute;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.unknown {
+  position: absolute;
+  inset-inline: 0;
+  display: grid;
+  place-content: center;
+  padding-inline: var(--space-4);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+.unknown span {
+  z-index: 1;
+  padding-inline: var(--space-3);
+  background: var(--background);
+}
+
+.stem {
+  position: absolute;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--border-strong);
+  pointer-events: none;
+}
+.stem[data-first] {
+  background: var(--foreground);
+}
+.stem[data-low] {
+  background: var(--danger);
+}
+.flag {
+  position: absolute;
+  display: inline-flex;
+  height: 30px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 15px;
+  background: var(--surface);
+  color: var(--foreground);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+span.flag[data-low] {
+  border-color: transparent;
+  background: color-mix(in oklab, var(--danger) 12%, var(--background));
+  color: var(--danger);
+}
+button.flag {
+  cursor: ew-resize;
+  touch-action: pan-y;
+  user-select: none;
+}
+button.flag[aria-disabled] {
+  cursor: default;
+}
+button.flag::before {
+  position: absolute;
+  inset: -4px 0;
+  content: "";
+}
+.flag svg {
+  fill: none;
+  opacity: 0.55;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-width: 1.5;
+}
+.flag[data-first] {
+  border-color: var(--foreground);
+  background: var(--foreground);
+  color: var(--background);
+}
+.track[data-mode="off"] .flag:not([data-low]) {
+  color: var(--text-muted);
+}
+
+.block {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+  padding-left: 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--foreground);
+  color: var(--background);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.block:has(b:only-child) {
+  justify-content: center;
+  padding: 0;
+}
+.block b {
+  flex: none;
+  font-weight: 500;
+}
+.block span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.block[data-step="wait"] {
+  background: var(--area);
+  color: var(--foreground);
+}
+/* Only what is armed looks like the real thing. */
+.track:not([data-mode="armed"]) .block:not([data-step="wait"], [data-low]) {
+  border: 1.5px dashed var(--text-muted);
+  background: transparent;
+  color: var(--text-secondary);
+}
+.block[data-low] {
+  background: color-mix(in oklab, var(--danger) 14%, var(--background));
+  color: var(--danger);
+}
+/* How long it takes is not known, so it has no end. */
+.block[data-open] {
+  mask-image: linear-gradient(to right, black 30%, transparent 95%);
+}
+.block[data-past] {
+  opacity: 0.5;
+}
+.nothing {
+  position: absolute;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  line-height: 48px;
+}
+
+.now {
+  position: absolute;
+  z-index: 1;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--foreground);
+  pointer-events: none;
+  transition: left 1s linear;
+}
+.now::before {
+  position: absolute;
+  top: -3px;
+  left: -4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: inherit;
+  content: "";
+}
+.now span {
+  position: absolute;
+  top: 6px;
+  left: 8px;
+  padding: 0 7px;
+  border-radius: 10px;
+  background: var(--foreground);
+  color: var(--background);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+}
+.now span[data-left] {
+  right: 8px;
+  left: auto;
+}
+.tick {
+  position: absolute;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 20px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.tick[data-edge="start"] {
+  transform: none;
+}
+.tick[data-edge="end"] {
+  transform: translateX(-100%);
+}
+@media (pointer: coarse) {
+  button.flag::before {
+    inset: -7px 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .now {
+    transition: none;
+  }
+}
