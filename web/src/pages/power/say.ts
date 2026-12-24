@@ -141,15 +141,18 @@ export function nextOf(
 
 // ---------------------------------------------------------------- the plan
 
+const noLow = (status: PowerStatus | null): string =>
+  status?.ups && !status.setup.nut_applied
+    ? "Nothing powers the machines off before the battery is empty, because low battery is not set up yet."
+    : "The machines run until low battery powers them off."
+
 /** What happens when the power fails, in one or two sentences. */
 export function planText(plan: Plan, cfg: PowerCfg, status: PowerStatus | null): string {
   const { start, empty, failsafe, off, needs, have, alone, triggers } = plan
   const { mode } = cfg
   const low =
     failsafe === null
-      ? status?.ups && !status.setup.nut_applied
-        ? "Nothing powers the machines off before the battery is empty, because low battery is not set up yet."
-        : "The machines run until low battery powers them off."
+      ? noLow(status)
       : `The machines run until low battery powers them off, after ${about(failsafe)}. The apps are not stopped first.`
   if (alone) return `RackScreen does nothing. ${low}`
   if (triggers.length === 0) return `Nothing starts the shutdown, because every trigger is off. ${low}`
@@ -192,11 +195,13 @@ export function liveText(plan: Plan, cfg: PowerCfg, status: PowerStatus | null, 
     return `${started} Everything is off in ${about(plan.off - now)}, if each step takes as long as drawn here.${battery}`
   }
   if (!out) return planText(plan, cfg, status)
-  const low =
-    plan.failsafe === null || now === null
-      ? " The machines run until low battery powers them off."
-      : ` The machines run until low battery powers them off, in ${about(plan.failsafe - now)}.`
-  if (kind === "dry") return `Nothing is stopped: this is a dry run.${low} The apps are not stopped first.`
+  if (kind === "dry") {
+    const low =
+      plan.failsafe === null || now === null
+        ? noLow(status)
+        : `The machines run until low battery powers them off, in ${about(plan.failsafe - now)}.`
+    return `Nothing is stopped: this is a dry run. ${low} The apps are not stopped first.`
+  }
   if (cfg.mode !== "armed" || !plan.start || plan.start.by === "failsafe") return planText(plan, cfg, status)
   return `${upper(whenText(plan.start.by, cfg))}, the apps stop and the machines power off.${battery}`
 }

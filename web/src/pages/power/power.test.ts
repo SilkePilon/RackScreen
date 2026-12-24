@@ -223,6 +223,9 @@ describe("an outage", () => {
     expect(liveText(planOf(CFG, status, dry), CFG, status, dry)).toMatch(
       /^Nothing is stopped: this is a dry run/
     )
+    // without low battery nothing else powers them off either
+    const bare = { ...status, setup: { ...status.setup, nut_applied: null } }
+    expect(liveText(planOf(CFG, bare, dry), CFG, bare, dry)).toMatch(/because low battery is not set up yet/)
   })
   it("does not take an earlier run for this one", () => {
     const log = [

@@ -115,7 +115,10 @@ export function Hero() {
                 ? `${Math.round(ups.load_pct)}%`
                 : `${watt}\u00a0W, ${Math.round(ups.load_pct)}%`}
             </Fact>
-            <Fact name="Input">{`${Math.round(ups.input_v)}\u00a0V`}</Fact>
+            {/* a UPS that does not measure it is told as 0 */}
+            {(ups.input_v > 0 || ups.on_battery) && (
+              <Fact name="Input">{`${Math.round(ups.input_v)}\u00a0V`}</Fact>
+            )}
             <Fact name="Full battery">
               {recs?.full_runtime_secs == null ? "Not known" : `About ${duration(recs.full_runtime_secs)}`}
             </Fact>

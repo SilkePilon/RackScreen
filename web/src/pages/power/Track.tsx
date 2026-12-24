@@ -263,7 +263,7 @@ export function Track() {
               step={step}
               number={i + 1}
               left={x(step.from)}
-              width={(step.basis === null ? width : x(step.to)) - x(step.from)}
+              width={(step.id === "return" ? width : x(step.to)) - x(step.from)}
               top={laneTop}
               byLow={plan.start?.by === "failsafe"}
               past={now !== null && step.to < now}

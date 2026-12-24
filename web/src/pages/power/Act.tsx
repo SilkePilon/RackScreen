@@ -41,7 +41,9 @@ export function Act() {
       ? "Not while the power is out."
       : cfg.mode === "off"
         ? "Not while automatic shutdown is off."
-        : null)
+        : !status?.setup.token
+          ? "It needs access to the cluster, under Setup."
+          : null)
   const nowBlock = going ?? (cfg.mode !== "armed" ? "Only when automatic shutdown is armed." : null)
   return (
     <section className={styles.section} aria-labelledby="power-act">
