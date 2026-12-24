@@ -7,6 +7,3 @@ export const HEADER: (number | "3V3" | "5V" | "GND")[] = [
   9, 25, 11, 8, "GND", 7, 0, 1, 5, "GND",
   6, 12, 13, "GND", 19, 16, 26, 20, "GND", 21,
 ] // prettier-ignore
-
-/** The place on the board of a GPIO, from 1; null when it is not on the header. */
-export const boardPin = (gpio: number): number | null => HEADER.indexOf(gpio) + 1 || null

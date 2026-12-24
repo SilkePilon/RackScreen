@@ -152,7 +152,7 @@ function Tests() {
         {why ??
           (pattern
             ? "It stops by itself after 10 minutes."
-            : "The second one puts a number on each screen for 5 seconds.")}
+            : "The number of each screen shows for 5 seconds.")}
       </p>
     </div>
   )

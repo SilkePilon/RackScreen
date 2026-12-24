@@ -36,7 +36,6 @@ export default function Advanced() {
   return (
     <>
       <Page title="Advanced">
-        <title>{`${now.name} · RackScreen`}</title>
         <Tabs
           value={now.id}
           onValueChange={(id) => void navigate(`${HERE}/${id}`, { preventScrollReset: true })}

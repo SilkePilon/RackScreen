@@ -56,7 +56,7 @@ export function Header(props: { screens: ScreenCfg[]; troubles: Trouble[]; over:
   const rows = [1, 0].map((side) => HEADER.map((_, at) => at).filter((at) => at % 2 === side))
   return (
     <figure className={styles.board} aria-label="The 40 pins of the Pi">
-      <div>
+      <div tabIndex={0} role="group" aria-label="Pins">
         {rows.map((row, side) => (
           <ol key={side} data-side={side ? "odd" : "even"}>
             {row.map(pin)}

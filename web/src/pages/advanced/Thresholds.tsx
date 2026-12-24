@@ -83,10 +83,7 @@ export function Thresholds() {
   return (
     <>
       <div className={page.intro}>
-        <p>
-          Below the limit a widget has its own color. Past it, it warns. The marks are how your cluster is
-          now.
-        </p>
+        <p>The inner ring is your cluster now. The outer ring shows from where a widget warns.</p>
         {changed && (
           <Button
             variant="secondary"
@@ -108,29 +105,31 @@ export function Thresholds() {
           return (
             <li key={key}>
               <Dial limit={limit} hot={hot} now={now} />
-              <h2>{limit.name}</h2>
-              <p>{limit.says(hot)}</p>
-              <Anchor path={`thresholds.${key}`}>
-                <Slider
-                  label="Hot from"
-                  value={hot}
-                  min={limit.min}
-                  max={limit.max}
-                  step={1}
-                  format={(v) => `${Math.round(v)}${unit}`}
-                  disabled={!editable}
-                  onValueChange={(value) => setDrag({ key, value })}
-                  onValueCommit={(value) =>
-                    void change({
-                      text: `${limit.saved} ${value}${unit}`,
-                      set: { [`thresholds.${key}`]: value },
-                      key: `thresholds.${key}`,
-                    })
-                      .catch(() => {})
-                      .finally(() => setDrag(null))
-                  }
-                />
-              </Anchor>
+              <div>
+                <h2>{limit.name}</h2>
+                <p>{limit.says(hot)}</p>
+                <Anchor path={`thresholds.${key}`}>
+                  <Slider
+                    label="Hot from"
+                    value={hot}
+                    min={limit.min}
+                    max={limit.max}
+                    step={1}
+                    format={(v) => `${Math.round(v)}${unit}`}
+                    disabled={!editable}
+                    onValueChange={(value) => setDrag({ key, value })}
+                    onValueCommit={(value) =>
+                      void change({
+                        text: `${limit.saved} ${value}${unit}`,
+                        set: { [`thresholds.${key}`]: value },
+                        key: `thresholds.${key}`,
+                      })
+                        .catch(() => {})
+                        .finally(() => setDrag(null))
+                    }
+                  />
+                </Anchor>
+              </div>
             </li>
           )
         })}
