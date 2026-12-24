@@ -71,7 +71,8 @@ test.describe("display", () => {
   test("sleep follows the schedule, or is on or off", async ({ page }) => {
     await open(page)
     await page.getByRole("radio", { name: /^Asleep/ }).click()
-    await expect(page.getByRole("heading", { name: "The screens are asleep" })).toBeVisible()
+    // at once, not when the Pi reports the next time
+    await expect(page.getByRole("heading", { name: "The screens are asleep" })).toBeVisible({ timeout: 700 })
     await expect(page.getByText("You turned them down.", { exact: false })).toBeVisible()
     await page.getByRole("radio", { name: /^Awake/ }).click()
     await expect(page.getByRole("heading", { name: "The screens are awake" })).toBeVisible()

@@ -16,14 +16,20 @@ import styles from "./Settings.module.css"
 
 const percent = (v: number) => `${Math.round(v)}%`
 
-/** What the screens do now and why, and when that changes. */
-function stateOf(status: Status | undefined, night: NightCfg, now: number): { title: string; text: string } {
+/** What the screens do now and why, and when that changes. `asked` was clicked, and the Pi has not said it yet. */
+function stateOf(
+  status: Status | undefined,
+  asked: NightMode | null,
+  night: NightCfg,
+  now: number
+): { title: string; text: string } {
   if (!status) return { title: "Display", text: "The Pi has not said yet what the screens do." }
   const { state } = status.monitor
   if (state === "stopped" || state === "error")
     return { title: "The screens are off", text: "The panels are stopped, so nothing can be seen on them." }
   if (state === "starting") return { title: "The screens start", text: "They are on in a few seconds." }
-  const { mode, active } = status.night
+  const { active } = status.night
+  const mode = asked ?? status.night.mode
   if (mode === "on")
     return {
       title: "The screens are asleep",
@@ -53,7 +59,7 @@ export function Display() {
   const [asked, setAsked] = useState<NightMode | null>(null)
   const now = useMinute()
   const shown = draft ?? brightness * 100
-  const { title, text } = stateOf(status, night, now)
+  const { title, text } = stateOf(status, asked, night, now)
   const mode = asked ?? status?.night.mode ?? "auto"
   const off = status?.monitor.state === "stopped" || status?.monitor.state === "error"
 
