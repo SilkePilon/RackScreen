@@ -66,8 +66,29 @@ In the mock a token, key or password `wrong` is refused and an address with
 `two@…` and none for `none@…`. Spotify takes
 `http://127.0.0.1:8888/callback?code=x&state=mockstate`.
 
-`?update` gives a newer release. From the console: `__mock.offline(true)`,
-`__mock.login(true)`, `__mock.state`.
+The Pi itself and its version:
+
+| State         | What it shows                                                      |
+| ------------- | ------------------------------------------------------------------ |
+| `update`      | There is a newer release                                           |
+| `updatefails` | There is, and it cannot be installed                               |
+| `updatesame`  | There is, and the service comes back with the old version          |
+| `norelease`   | GitHub does not answer, so the newest release is not known         |
+| `noself`      | There is a newer release, and RackScreen may not install it itself |
+| `undervolt`   | The power supply is too weak                                       |
+| `nosystem`    | The Pi says nothing about itself                                   |
+| `wrongpins`   | Two screens on the same pin, so the panels cannot start            |
+
+`?ts=` picks where Tailscale is: `missing`, `nosudo`, `setup`, `login`,
+`approve`, `running`, `down`, `starting` or `unknown`, with `&nohttps`,
+`&taken`, `&unwell` and `&alone` (see `mock/tailscale.ts`). Port 3493 is in use,
+and an address that the Pi does not have never comes back.
+
+A change of the password, the port or the address restarts the service of the
+mock too: it is away for a few seconds, everyone is logged out and the page loads
+again, with what was saved until then. The password is `rackscreen`.
+
+From the console: `__mock.offline(true)`, `__mock.login(true)`, `__mock.state`.
 
 ## Layout
 
@@ -115,6 +136,25 @@ In the mock a token, key or password `wrong` is refused and an address with
   without React. `Track.tsx` draws the plan and holds the triggers. The Pi
   decides everything about power: the page only shows and asks. The password of
   the machines is copied, and never drawn (`Secretive`).
+- `src/pages/settings/`: Settings, a section per file. `night.ts` has the line of
+  one day from noon to noon, `update.ts` reads from the log of an update how far
+  it is and how it ended, `pi.ts` puts the numbers of the Pi in words. `Moving`
+  draws a transition as the service does it. An update goes on over the restart:
+  what was asked is in `sessionStorage` until its end is told.
+- `src/pages/advanced/`: Advanced, a tab per file, each with its own address.
+  What restarts the panels waits in `draft.ts` and is saved in one go; the bar
+  for it stays while tabs change, and leaving asks first. `wiring.ts` has what
+  cannot work with the pins (the Pi does not check it before it saves),
+  `speed.ts` whether the frames keep up, `web.ts` what another address or port
+  does to who can open the page, and `logbook.ts` the log lines, of which only
+  the ones in view are drawn.
+- `src/pages/advanced/yaml.ts`: the config file without its secrets.
+  `GET /api/config/yaml` has every password and token in full, so the text goes
+  through `hide()` before anything draws it, `restore()` puts the values back
+  for what is sent, and `scrub()` takes them out of an error. CodeMirror gets
+  only the hidden text and is loaded only here.
+- `src/data/restart.ts`: follows a restart of the service to where the page is
+  after it, or says why it cannot be opened there.
 - `src/data/api.ts`, `types.ts`, `queries.ts`: the typed client and a hook per
   endpoint. Every request that is not a GET sends `X-RackScreen: 1`. `piNow()`
   is the clock of the Pi, from its answers.
@@ -130,7 +170,8 @@ In the mock a token, key or password `wrong` is refused and an address with
   each source, and the page of every setting for search.
 - `src/data/settings.ts`: title, help text and default of each setting.
 - `src/data/words.ts`: lists, counts and lengths of time in words.
-- `src/data/play.ts`: show a widget, a pixel show or a GIF now.
+- `src/data/play.ts`: what the rack does now and is not saved: show a widget, a
+  pixel show or a GIF, sleep, try a transition, the test pattern, start and stop.
 - `src/data/live.ts`: the shared `/api/live` socket and the log stream.
 
 The dock floats over the page. `--dock-height` on the root is what it and the
