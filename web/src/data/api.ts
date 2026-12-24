@@ -176,7 +176,7 @@ export const api = {
     get<HaValue>(`/homeassistant/entity?${new URLSearchParams({ entity, attribute, unit })}`),
 
   spotify: () => get<SpotifyState>("/spotify"),
-  spotifyLogin: () => post<{ url: string }>("/spotify/login"),
+  spotifyLogin: () => post<{ url: string; expires_in: number }>("/spotify/login"),
   spotifyCallback: (pasted: string) => post<{ ok: boolean; status: string }>("/spotify/callback", { pasted }),
   spotifyLogout: () => post<unknown>("/spotify/logout"),
 

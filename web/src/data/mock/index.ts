@@ -871,6 +871,7 @@ async function handle(method: string, path: string, body: unknown, headers: Head
       if (!state.config.spotify.client_id) return json(400, { error: "set spotify.client_id first" })
       if (now - state.spotifyLogin > SPOTIFY_LOGIN_MS) state.spotifyLogin = now
       return json(200, {
+        expires_in: Math.floor((SPOTIFY_LOGIN_MS - (now - state.spotifyLogin)) / 1000),
         url: `https://accounts.spotify.com/authorize?client_id=${state.config.spotify.client_id}&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A8888%2Fcallback&code_challenge_method=S256&code_challenge=mockchallenge&state=mockstate&scope=user-read-currently-playing%20user-read-playback-state`,
       })
     case "POST /spotify/callback": {

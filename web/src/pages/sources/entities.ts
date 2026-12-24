@@ -92,9 +92,3 @@ export function removed(config: Config, e: HaEntityCfg): Set {
     ),
   }
 }
-
-/** The entity that Home Assistant does not have, from the problem of the source. */
-export function lostEntity(problem: string | null, entities: EntityList): HaEntityCfg | null {
-  const id = /has no entity ([a-z0-9_]+\.[a-z0-9_]+)/.exec(problem ?? "")?.[1]
-  return entities.find((e) => e.entity === id) ?? null
-}

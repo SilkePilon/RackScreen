@@ -366,7 +366,7 @@ export const sources: SourceInfo[] = [
     about: "Rankings of AI models",
     fields: [
       field("ai_models.api_key", "secret"),
-      field("ai_models.page_secs", "number", { label: "Seconds per page", min: 1, unit: "s" }),
+      field("ai_models.page_secs", "number", { label: "Seconds per page", min: 4, unit: "s" }),
       poll("ai_models.poll_secs", 1800),
     ],
   },
@@ -381,10 +381,9 @@ export const sources: SourceInfo[] = [
     id: "gif-search",
     name: "GIF search",
     logo: brand(siGiphy),
-    about: "Find GIFs on GIPHY and Tenor",
+    about: "Find GIFs on GIPHY",
     fields: [
       field("gif_search.giphy_key", "secret"),
-      field("gif_search.tenor_key", "secret"),
       field("gif_search.rating", "choice", {
         options: ["g", "pg", "pg-13", "r"].map((value) => ({ value, label: value.toUpperCase() })),
       }),

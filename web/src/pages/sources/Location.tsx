@@ -48,6 +48,8 @@ export function LocationFields({ onSaved }: { onSaved?: () => void }) {
   }
   const commit = () => {
     if (draft.lat === undefined && draft.lon === undefined) return
+    const both = Object.values(draft).map(bothIn).find(Boolean)
+    if (both) return save(both)
     if (!text("lat").trim() && !text("lon").trim()) {
       setWrong(spot ? { spot: null, lat: "Fill in the latitude, or disconnect the weather below." } : null)
       return
@@ -81,7 +83,8 @@ export function LocationFields({ onSaved }: { onSaved?: () => void }) {
       <div
         className={styles.pair}
         onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget)) commit()
+          // going to the map in another window is not the end of the typing
+          if (!e.currentTarget.contains(e.relatedTarget ?? document.activeElement)) commit()
         }}
       >
         {AXES.map(({ key, path, label, example }) => (
@@ -97,10 +100,14 @@ export function LocationFields({ onSaved }: { onSaved?: () => void }) {
                     autoComplete="off"
                     spellCheck={false}
                     onChange={(e) => {
-                      const both = bothIn(e.target.value)
-                      if (both) return save(both)
                       setDraft({ ...draft, [key]: e.target.value })
                       setWrong(null)
+                    }}
+                    onPaste={(e) => {
+                      const both = bothIn(e.clipboardData.getData("text"))
+                      if (!both) return
+                      e.preventDefault()
+                      save(both)
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") commit()

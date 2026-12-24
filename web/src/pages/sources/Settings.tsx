@@ -17,7 +17,7 @@ import { Disconnect } from "./DisconnectDialog"
 import { Entities } from "./Entities"
 import { Field } from "./Field"
 import { LocationFields } from "./Location"
-import { SpotifySettings } from "./Spotify"
+import { newClientId, SpotifySettings } from "./Spotify"
 import styles from "./Settings.module.css"
 
 const LOCATION: SettingPath[] = ["location.lat", "location.lon"]
@@ -135,7 +135,7 @@ export function Settings({ source, omit = null, bare = false, onTry }: Props) {
         {id === "sen" && !isOn && <SenNeeds onTry={onTry} />}
         {id === "spotify" &&
           (bare ? (
-            <Field field={info.fields[0]} needed onSaved={onTry} />
+            <Field field={info.fields[0]} needed onSaved={() => (newClientId(), onTry())} />
           ) : (
             <Anchor path={byLogin ? "spotify.enabled" : []}>
               <SpotifySettings asked={asked} omit={omit} onTry={onTry} />

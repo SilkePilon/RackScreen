@@ -38,15 +38,26 @@ const ADDRESS = /^[\w.-]+(:\d+)?(\/.*)?$/
 
 function url(text: string, example: string): Checked {
   // an address without http:// can only mean one thing
-  const full = !text.includes("://") && ADDRESS.test(text) ? `http://${text}` : text
-  if (!/^https?:\/\//i.test(full))
-    return no(`An address starts with http:// or https://, such as ${example}.`)
+  const full =
+    !text.includes("://") && ADDRESS.test(text)
+      ? `http://${text}`
+      : text.replace(/^https?:/i, (scheme) => scheme.toLowerCase())
+  if (!/^https?:\/\//.test(full)) return no(`An address starts with http:// or https://, such as ${example}.`)
   try {
     if (!/\s/.test(full) && new URL(full).hostname) return yes(full)
   } catch {
     // said below
   }
   return no(`This is not an address. It looks like ${example}.`)
+}
+
+/** An address as the browser shows it, without the page that was open. */
+function server(text: string, example: string, page: (url: URL) => string): Checked {
+  const read = url(text, example)
+  if (read.error !== undefined) return read
+  const at = new URL(String(read.value))
+  const root = page(at)
+  return root === at.pathname && !at.search && !at.hash ? read : yes(at.origin + root)
 }
 
 function host(text: string): Checked {
@@ -109,9 +120,11 @@ export function check(field: FieldInfo, raw: string, needed = false): Checked {
   }
   switch (path) {
     case "jellyfin.url":
-      return url(text, "http://192.168.1.10:8096")
+      // it can live below a path of its own, and its pages are below /web
+      return server(text, "http://192.168.1.10:8096", (at) => at.pathname.replace(/\/web(\/.*)?$/, ""))
     case "homeassistant.url":
-      return url(text, "http://homeassistant.local:8123")
+      // always at the top of its address
+      return server(text, "http://homeassistant.local:8123", (at) => (at.pathname === "/" ? "/" : ""))
     case "bambu.host":
       return host(text)
     case "bambu.serial": {

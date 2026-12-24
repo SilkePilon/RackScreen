@@ -4,7 +4,7 @@
 import { sourceInfo, type Widget } from "@/data/catalog"
 import type { RackScreen } from "@/data/rack"
 import { actionFor, gifProblem, hit, reasonOf, type Action } from "@/data/trouble"
-import type { PowerStatus, SourceStatus, Status, Tile } from "@/data/types"
+import type { HaEntityCfg, PowerStatus, SourceStatus, Status, Tile } from "@/data/types"
 import { duration, list } from "@/data/words"
 
 export interface Trouble {
@@ -29,6 +29,8 @@ export interface Input {
   widgetOf: (role: string) => Widget
   status: Status | undefined
   power: PowerStatus | undefined
+  /** The entities of Home Assistant. */
+  entities?: HaEntityCfg[]
 }
 
 /** "CPU and Watts on Screen 1", "Rain on Screens 2 and 3", "5 widgets". */
@@ -117,7 +119,7 @@ export function healthOf(input: Input): Health {
     const own = roles.filter((r) => widgetOf(r).source === source.id && !r.startsWith("gif:"))
     const bare = own.filter((r) => widgetOf(r).needs !== null)
     if (source.state === "attention") {
-      const without = own.filter(hit(source, status?.links ?? []))
+      const without = own.filter(hit(source, status?.links ?? [], input.entities ?? []))
       if (without.length === 0) quiet.push(source)
       else {
         const { text, many } = where(without, input)

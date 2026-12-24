@@ -3,10 +3,11 @@ import { describe, expect, it } from "vitest"
 import { sources as catalog } from "@/data/catalog"
 import { defaultConfig } from "@/data/mock/config"
 import type { SettingPath } from "@/data/settings"
+import { lostEntities } from "@/data/trouble"
 import type { Config, SourceId, SourceStatus } from "@/data/types"
 import { check, checkEntry, missing, neededBy } from "./check"
 import { canDisconnect, disconnected, onScreens, screenNames, toDefaults } from "./disconnect"
-import { added, edited, freeName, lostEntity, nameProblem, onlyOn, rangeIn, removed } from "./entities"
+import { added, edited, freeName, nameProblem, onlyOn, rangeIn, removed } from "./entities"
 import { bothIn, hasRain, locate, mapLink, readSpot, rounded } from "./location"
 import { bambuRefusal, codeIn, daysLeft, pastedProblem, spotifyRefusal } from "./login"
 import { DONE_MS, phaseOf, remember, stillTrying, type Memories } from "./phases"
@@ -18,6 +19,11 @@ describe("what is typed", () => {
   it.each<[SettingPath, string, string | number]>([
     ["jellyfin.url", " 192.168.1.10:8096 ", "http://192.168.1.10:8096"],
     ["homeassistant.url", "https://ha.example.com", "https://ha.example.com"],
+    ["homeassistant.url", "Http://homeassistant.local:8123", "http://homeassistant.local:8123"],
+    ["homeassistant.url", "http://ha.lan:8123/lovelace/0?kiosk", "http://ha.lan:8123"],
+    ["jellyfin.url", "http://nas:8096/web/#/home.html", "http://nas:8096"],
+    ["jellyfin.url", "https://nas.example.com/jellyfin/web/index.html", "https://nas.example.com/jellyfin"],
+    ["jellyfin.url", "https://nas.example.com/jellyfin", "https://nas.example.com/jellyfin"],
     ["bambu.host", "printer.local", "printer.local"],
     ["bambu.serial", "01p00a391800123", "01P00A391800123"],
     ["electricity.zone", "dk-dk1", "DK-DK1"],
@@ -193,8 +199,8 @@ describe("entities", () => {
 
   it("are found in the problem that names them", () => {
     const says = `Home Assistant has no entity ${entity.entity}.`
-    expect(lostEntity(says, [entity])).toBe(entity)
-    expect(lostEntity("Home Assistant refuses the access token.", [entity])).toBeNull()
+    expect(lostEntities(says, [entity])).toEqual([entity])
+    expect(lostEntities("Home Assistant refuses the access token.", [entity])).toEqual([])
   })
 })
 

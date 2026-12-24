@@ -172,7 +172,7 @@ function setup(id: SourceId, { config: c, secret }: Pi): Setup {
         "ai_models.api_key",
       ])
     case "gif-search":
-      return secret("gif_search.giphy_key") || secret("gif_search.tenor_key") ? "ready" : "off"
+      return secret("gif_search.giphy_key") ? "ready" : "off"
   }
 }
 

@@ -2,7 +2,7 @@
 // can be put right.
 
 import { placeOf, sourceInfo, type Widget } from "./catalog"
-import type { GifStatus, LinkStatus, SourceStatus, Status } from "./types"
+import type { GifStatus, HaEntityCfg, LinkStatus, SourceStatus, Status } from "./types"
 
 export interface Action {
   label: string
@@ -33,8 +33,20 @@ const LINKS_OF: Partial<Record<SourceStatus["id"], string[]>> = {
   weather: ["Weather", "Rain"],
 }
 
+/** The entities that Home Assistant does not have, from the problem of the source. */
+export function lostEntities(problem: string | null, entities: HaEntityCfg[]): HaEntityCfg[] {
+  const id = /has no entity ([a-z0-9_]+\.[a-z0-9_]+)/.exec(problem ?? "")?.[1]
+  return entities.filter((e) => e.entity === id)
+}
+
 /** Which of its widgets a source in trouble leaves without data. */
-export function hit(source: SourceStatus, links: LinkStatus[]): (role: string) => boolean {
+export function hit(
+  source: SourceStatus,
+  links: LinkStatus[],
+  entities: HaEntityCfg[]
+): (role: string) => boolean {
+  const lost = source.id === "homeassistant" ? lostEntities(source.problem, entities) : []
+  if (lost.length > 0) return (role) => lost.some((e) => role === `ha:${e.name}`)
   const own = LINKS_OF[source.id]
   if (!own || source.detail === "Not complete") return () => true
   const down = links.filter((l) => l.state === "down" && own.includes(l.name))
@@ -73,7 +85,8 @@ const NOTHING = "It has nothing to show at this moment."
 export function lackOf(
   widget: Widget,
   sources: SourceStatus[] | undefined,
-  status: Pick<Status, "links" | "gifs"> | undefined
+  status: Pick<Status, "links" | "gifs"> | undefined,
+  entities: HaEntityCfg[] = []
 ): Lack | null {
   const { id, needs, source: from } = widget
   const passed = !widget.available
@@ -92,7 +105,7 @@ export function lackOf(
       action: { label: `Set up ${name}`, to: `/sources/${from}` },
     }
   const source = sources?.find((s) => s.id === from)
-  if (source?.state === "attention" && hit(source, status?.links ?? [])(id))
+  if (source?.state === "attention" && hit(source, status?.links ?? [], entities)(id))
     return { passed, text: reasonOf(source), action: actionFor(source) }
   if (!passed) return null
   return {

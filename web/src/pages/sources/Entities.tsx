@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useId, useState, type ReactNode } from "react"
+import { useDeferredValue, useEffect, useId, useRef, useState, type ReactNode } from "react"
 import { ChevronDown, Pencil, Plus, Trash2 } from "lucide-react"
 import { Link } from "react-router"
 
@@ -49,8 +49,19 @@ export function Entities() {
   const token = useSecret("homeassistant.token")
   const list = homeassistant.entities ?? []
   const [adding, setAdding] = useState(false)
-  /** By its name in the config. */
+  /** The key of a row stays when its entity gets another name, and so does what is open in it. */
+  const [keys, setKeys] = useState<Record<string, string>>({})
+  const renames = useRef(0)
+  const keyOf = (name: string) => keys[name] ?? name
   const [open, setOpen] = useState<string | null>(null)
+  const add = useRef<HTMLButtonElement>(null)
+  /** What the keyboard was in is gone: it goes on from the button to add one. */
+  const follow = useRef(false)
+  useEffect(() => {
+    if (!follow.current) return
+    follow.current = false
+    add.current?.focus()
+  }, [adding, list.length])
   const reachable = !!homeassistant.url && token
   return (
     <section className={styles.entities} aria-label="Entities" data-list="">
@@ -59,14 +70,28 @@ export function Entities() {
       {list.length > 0 && (
         <ul>
           {list.map((e) => (
-            <Entity key={e.name} entity={e} open={open === e.name} onOpen={setOpen} />
+            <Entity
+              key={keyOf(e.name)}
+              entity={e}
+              open={open === keyOf(e.name)}
+              onOpen={(on) => setOpen(on ? keyOf(e.name) : null)}
+              onRenamed={(to) =>
+                setKeys({ ...keys, [to]: keyOf(e.name), [e.name]: `${e.name} ${++renames.current}` })
+              }
+              onRemoved={() => (follow.current = true)}
+            />
           ))}
         </ul>
       )}
       {adding ? (
-        <AddEntity onClose={() => setAdding(false)} />
+        <AddEntity
+          onClose={() => {
+            follow.current = true
+            setAdding(false)
+          }}
+        />
       ) : (
-        <Button size="sm" variant="secondary" disabled={!reachable} onClick={() => setAdding(true)}>
+        <Button ref={add} size="sm" variant="secondary" disabled={!reachable} onClick={() => setAdding(true)}>
           <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
           Add an entity
         </Button>
@@ -79,9 +104,11 @@ export function Entities() {
 interface EntityProps {
   entity: HaEntityCfg
   open: boolean
-  onOpen: (name: string | null) => void
+  onOpen: (open: boolean) => void
+  onRenamed: (name: string) => void
+  onRemoved: () => void
 }
-function Entity({ entity, open, onOpen }: EntityProps) {
+function Entity({ entity, open, onOpen, onRenamed, onRemoved }: EntityProps) {
   const { data, error } = useHaEntity(entity)
   const id = useId()
   const title = titleOf(entity)
@@ -102,11 +129,11 @@ function Entity({ entity, open, onOpen }: EntityProps) {
           aria-label={`Change ${title}`}
           aria-expanded={open}
           aria-controls={id}
-          onClick={() => onOpen(open ? null : entity.name)}
+          onClick={() => onOpen(!open)}
         >
           <Pencil size={16} strokeWidth={1.75} aria-hidden="true" />
         </Button>
-        <RemoveEntity entity={entity} compact />
+        <RemoveEntity entity={entity} compact onRemoved={onRemoved} />
       </div>
       {open && (
         <div id={id} className={styles.edit}>
@@ -118,7 +145,7 @@ function Entity({ entity, open, onOpen }: EntityProps) {
             read={read(() => null)}
             save={(label) => edit(entity, { label: String(label) })}
           />
-          <Finer entity={entity} onRenamed={onOpen} />
+          <Finer entity={entity} onRenamed={onRenamed} />
         </div>
       )}
     </li>
@@ -257,6 +284,17 @@ interface RemoveProps {
 export function RemoveEntity({ entity, compact = false, onRemoved }: RemoveProps) {
   const config = useConfig()
   const [asking, setAsking] = useState(false)
+  const button = useRef<HTMLButtonElement>(null)
+  const kept = useRef(false)
+  useEffect(() => {
+    if (asking || !kept.current) return
+    kept.current = false
+    button.current?.focus()
+  }, [asking])
+  const keep = () => {
+    kept.current = true
+    setAsking(false)
+  }
   const title = titleOf(entity)
   const screens = screensWith(config, entity)
   const alone = onlyOn(config, entity)
@@ -273,7 +311,7 @@ export function RemoveEntity({ entity, compact = false, onRemoved }: RemoveProps
         onKeyDown={(e) => {
           if (e.key !== "Escape") return
           e.stopPropagation()
-          setAsking(false)
+          keep()
         }}
       >
         {alone.length > 0 ? (
@@ -282,17 +320,17 @@ export function RemoveEntity({ entity, compact = false, onRemoved }: RemoveProps
               It is the only widget on {screenNames(alone)}. <Link to="/screens">Add another one</Link> there
               first.
             </p>
-            <Button size="sm" variant="secondary" autoFocus onClick={() => setAsking(false)}>
+            <Button size="sm" variant="secondary" autoFocus onClick={keep}>
               Keep it
             </Button>
           </>
         ) : (
           <>
-            <p>{screenNames(screens)} shows it. It goes there too.</p>
+            <p>{screenNames(screens)} shows it. It leaves that loop too.</p>
             <Button size="sm" variant="danger" autoFocus onClick={remove}>
               Remove
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setAsking(false)}>
+            <Button size="sm" variant="ghost" onClick={keep}>
               Keep it
             </Button>
           </>
@@ -301,11 +339,11 @@ export function RemoveEntity({ entity, compact = false, onRemoved }: RemoveProps
     )
   const start = () => (screens.length ? setAsking(true) : remove())
   return compact ? (
-    <Button size="sm" variant="ghost" iconOnly aria-label={`Remove ${title}`} onClick={start}>
+    <Button ref={button} size="sm" variant="ghost" iconOnly aria-label={`Remove ${title}`} onClick={start}>
       <Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />
     </Button>
   ) : (
-    <Button variant="secondary" onClick={start}>
+    <Button ref={button} variant="secondary" onClick={start}>
       Remove the entity
     </Button>
   )
@@ -369,7 +407,10 @@ function AddEntity({ onClose }: { onClose: () => void }) {
       onSubmit={(e) => {
         e.preventDefault()
         e.stopPropagation()
-        submit()
+        // the ring says itself what is wrong with it
+        const wrong = e.currentTarget.querySelector<HTMLElement>('[role="group"] [aria-invalid="true"]')
+        if (wrong) wrong.focus()
+        else submit()
       }}
       onKeyDown={(e) => {
         if (e.key !== "Escape" || e.defaultPrevented) return

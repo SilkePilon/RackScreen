@@ -18,7 +18,6 @@ const LINKS: Partial<Record<SettingPath, [label: string, href: string]>> = {
   "github.token": ["Make a token", "https://github.com/settings/personal-access-tokens/new"],
   "ai_models.api_key": ["Get a key", "https://artificialanalysis.ai/data-api/docs"],
   "gif_search.giphy_key": ["Get a key", "https://developers.giphy.com/dashboard/"],
-  "gif_search.tenor_key": ["Get a key", "https://developers.google.com/tenor/guides/quickstart"],
   "electricity.zone": ["See the map", "https://app.electricitymaps.com/map"],
 }
 
@@ -78,7 +77,8 @@ export function SecretField({ path, label, hint, missing, again = false, onSaved
     <div
       ref={box}
       onBlur={(e) => {
-        if (editing && !e.currentTarget.contains(e.relatedTarget)) commit(false)
+        // half a key is not saved when the person only looks at another window
+        if (editing && !e.currentTarget.contains(e.relatedTarget ?? document.activeElement)) commit(false)
       }}
     >
       <FormField label={label} hint={hint} error={error || (!set && !draft && missing) || undefined}>

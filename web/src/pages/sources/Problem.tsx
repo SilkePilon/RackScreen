@@ -9,11 +9,10 @@ import { Disc } from "@/components/Disc/Disc"
 import { placeOf, settingOf, sources, type SettingPath } from "@/data/catalog"
 import { useConfig, useSecret } from "@/data/changes"
 import { useStatus } from "@/data/queries"
-import { hit } from "@/data/trouble"
+import { hit, lostEntities } from "@/data/trouble"
 import type { SecretPath, SourceStatus } from "@/data/types"
 import { BambuLogin } from "./Bambu"
 import { screenNames } from "./disconnect"
-import { lostEntity, roleOf } from "./entities"
 import { Entities, EntityIdField, RemoveEntity } from "./Entities"
 import { Field } from "./Field"
 import { LocationFields } from "./Location"
@@ -43,8 +42,7 @@ export function Problem({ source, phase, open, onToggle, onTry }: Props) {
   const { hash } = useLocation()
 
   const { homeassistant } = useConfig()
-  const lost = source.field === "homeassistant.entities" && lostEntity(problem, homeassistant.entities ?? [])
-  const without = lost ? (role: string) => role === roleOf(lost) : hit(source, status?.links ?? [])
+  const without = hit(source, status?.links ?? [], homeassistant.entities ?? [])
   const dark = all.filter((w) => without(w.id))
   const touched = dark.filter((w) => on.has(w.id))
   const face = touched[0] ?? dark[0] ?? all[0]
@@ -162,7 +160,7 @@ function OneField({ path, onTry }: { path: SettingPath; onTry: () => void }) {
 
 function LostEntity({ problem, onTry }: { problem: string | null; onTry: () => void }) {
   const { homeassistant } = useConfig()
-  const entity = lostEntity(problem, homeassistant.entities ?? [])
+  const [entity] = lostEntities(problem, homeassistant.entities ?? [])
   return (
     <Anchor path="homeassistant.entities">
       {entity ? (

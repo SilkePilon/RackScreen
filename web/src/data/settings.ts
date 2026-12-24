@@ -402,10 +402,6 @@ const list = {
     title: "GIPHY API key",
     description: "Free: create an app there and choose API.",
   },
-  "gif_search.tenor_key": {
-    title: "Tenor API key",
-    description: "A key of Google Cloud with the Tenor API on.",
-  },
   "gif_search.rating": {
     title: "Content rating",
     description: "The most grown-up GIFs that a search may find.",

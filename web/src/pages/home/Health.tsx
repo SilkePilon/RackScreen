@@ -12,7 +12,7 @@ import { useValue } from "@/data/changes"
 import { startPanels, stop, type Playing } from "@/data/play"
 import { usePower, useSources, useStatus } from "@/data/queries"
 import type { RackScreen, RackState } from "@/data/rack"
-import type { PowerStatus, Status, Tone } from "@/data/types"
+import type { HaEntityCfg, PowerStatus, Status, Tone } from "@/data/types"
 import { duration } from "@/data/words"
 import { healthOf, type Trouble } from "./health"
 import styles from "./Health.module.css"
@@ -30,12 +30,13 @@ export function Health({ screens, state, playing }: Props) {
   const { data: power } = usePower()
   const widgetOf = useWidgetOf()
   const wake = useValue<string>("night.end")
+  const entities = useValue<HaEntityCfg[] | null>("homeassistant.entities") ?? undefined
   const [open, setOpen] = useState(false)
   const reduced = useReducedMotion()
 
   const health = useMemo(
-    () => (sources && status ? healthOf({ sources, screens, widgetOf, status, power }) : null),
-    [sources, screens, widgetOf, status, power]
+    () => (sources && status ? healthOf({ sources, screens, widgetOf, status, power, entities }) : null),
+    [sources, screens, widgetOf, status, power, entities]
   )
   const around = lineFor(state, status, wake)
   const dark = state === "stopped" && status ? stopped(status) : null
