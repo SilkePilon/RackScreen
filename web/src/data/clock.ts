@@ -174,36 +174,49 @@ export function sinceOf(screen: number, now: number): number {
 
 const seconds = () => performance.now() / 1000
 const now = motionValue(seconds())
-let ticks = seconds()
-const users = new Set<() => void>()
+let markers = 0
 let frame = 0
 
 function step() {
   now.set(seconds())
-  if (now.get() - ticks >= 0.2) {
-    ticks = now.get()
-    users.forEach((fn) => fn())
-  }
   frame = requestAnimationFrame(step)
 }
-function run(fn: () => void) {
-  const user = () => fn()
-  users.add(user)
-  if (users.size === 1) step()
+function runFrames() {
+  if (markers++ === 0) step()
   return () => {
-    users.delete(user)
-    if (users.size === 0) cancelAnimationFrame(frame)
+    if (--markers === 0) cancelAnimationFrame(frame)
   }
 }
-const runQuietly = () => run(() => {})
 const never = () => 0
+
+const TICK_MS = 200
+let ticks = seconds()
+let timer: ReturnType<typeof setInterval> | undefined
+const texts = new Set<() => void>()
+
+function tick() {
+  ticks = seconds()
+  texts.forEach((fn) => fn())
+}
+function runTicks(fn: () => void) {
+  const user = () => fn()
+  texts.add(user)
+  if (texts.size === 1) {
+    ticks = seconds()
+    timer = setInterval(tick, TICK_MS)
+  }
+  return () => {
+    texts.delete(user)
+    if (texts.size === 0) clearInterval(timer)
+  }
+}
 const lastTick = () => ticks
 
 /** Seconds on the page's clock, every frame, without rendering: for markers. */
 export function useNow(): MotionValue<number> {
-  useSyncExternalStore(runQuietly, never)
+  useSyncExternalStore(runFrames, never)
   return now
 }
 
 /** Seconds on the page's clock, five times a second: for text. */
-export const useTick = (): number => useSyncExternalStore(run, lastTick)
+export const useTick = (): number => useSyncExternalStore(runTicks, lastTick)

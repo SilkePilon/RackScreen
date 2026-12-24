@@ -5,7 +5,7 @@ use rackscreen_app::config::Config;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::config_api::{get_path, merge_secrets};
+use crate::config_api::{get_path, merge_secrets, SECRET_PATHS};
 use crate::ApiError;
 
 /// `{"set": {"screens.0.cycle_secs": 20}, "expect": {"screens.0.cycle_secs": 15}}`
@@ -31,8 +31,10 @@ fn set_path(v: &mut Value, path: &str, to: Value) -> Result<(), ApiError> {
     };
     match parent {
         Some(Value::Object(o)) => {
-            // `merge_secrets` would make a block of it again, all defaults
-            if o.get(key).is_some_and(Value::is_object) && !to.is_object() {
+            // `merge_secrets` would make a block of it again, all defaults.
+            // Another block may be one that can be left out: serde knows.
+            let left_out = to.is_null() && !has_secret(path);
+            if o.get(key).is_some_and(Value::is_object) && !to.is_object() && !left_out {
                 return Err(ApiError::bad_request(format!("{path} must be a block")));
             }
             o.insert(key.to_string(), to);
@@ -44,6 +46,13 @@ fn set_path(v: &mut Value, path: &str, to: Value) -> Result<(), ApiError> {
         }
         _ => Err(unknown(path)),
     }
+}
+
+fn has_secret(block: &str) -> bool {
+    SECRET_PATHS.iter().any(|s| {
+        s.strip_prefix(block)
+            .is_some_and(|rest| rest.starts_with('.'))
+    })
 }
 
 fn step<'a>(v: &'a mut Value, key: &str) -> Option<&'a mut Value> {
@@ -160,6 +169,18 @@ mod tests {
         assert_eq!(c, want, "and nothing else, the token included");
         assert_eq!(c.gifs[0].name, "cat");
         assert_ne!(c.power.mode, stored().power.mode);
+    }
+
+    #[test]
+    fn only_a_block_that_can_be_left_out_takes_null() {
+        let mut c = stored();
+        c.transitions.shows = Some(Default::default());
+        let set = |path: &str| patched(&c, map(json!({ path: null })));
+        assert_eq!(set("transitions.shows").unwrap().transitions.shows, None);
+        for path in ["github", "web", "media", "shows", "transitions"] {
+            let e = set(path).unwrap_err();
+            assert_eq!(e.0, axum::http::StatusCode::BAD_REQUEST, "{path}");
+        }
     }
 
     #[test]

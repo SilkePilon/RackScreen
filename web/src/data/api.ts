@@ -57,22 +57,27 @@ export function onUnauthorized(fn: Listener) {
   }
 }
 
+const CONFIG_TIMEOUT_MS = 30_000
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" }
   if (method !== "GET") headers["X-RackScreen"] = "1"
   if (body !== undefined) headers["Content-Type"] = "application/json"
   let res: Response
+  let text: string
   try {
     res = await fetch(`/api${path}`, {
       method,
       headers,
       credentials: "same-origin",
       body: body === undefined ? undefined : JSON.stringify(body),
+      // one request that hangs must not hold up the changes after it
+      signal: path.startsWith("/config") ? AbortSignal.timeout(CONFIG_TIMEOUT_MS) : undefined,
     })
+    text = await res.text()
   } catch {
     throw new ApiError(0, "RackScreen does not answer. Check that the Pi is on and in the same network.")
   }
-  const text = await res.text()
   let data: unknown = null
   if (text) {
     try {

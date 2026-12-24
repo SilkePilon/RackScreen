@@ -174,9 +174,36 @@ describe("a failed change", () => {
     await pi.answer()
     expect(value("shows.every_mins")).toBe(40)
     expect(queue.tray?.text).toBe("Not saved. It was changed somewhere else just now.")
+    expect(queue.tray?.retry).toBeUndefined()
+  })
+
+  it("is not tried again over what someone else changed since", async () => {
+    void queue.change(every(20))
+    await pi.fail(down)
+    pi.config = setAt(pi.config, "shows.every_mins", 40)
+    shown = queue.adopt(pi.state())
+    queue.tray!.retry!()
+    expect(pi.asked).toHaveLength(1)
+    expect(queue.tray).toMatchObject({ state: "failed", retry: undefined })
+  })
+
+  it("does not take the retry of the one before it away", async () => {
+    void queue.change(every(20))
+    void queue.change(bright(0.5))
+    await pi.fail(down)
+    await pi.fail(down)
+    expect(queue.tray?.text).toBe("2 changes are not saved. RackScreen does not answer.")
     queue.tray!.retry!()
     await pi.answer()
+    await pi.answer()
     expect(pi.config.shows.every_mins).toBe(20)
+    expect(pi.config.display.brightness).toBe(0.5)
+  })
+
+  it("has no retry when the Pi refuses it", async () => {
+    void queue.change(every(20))
+    await pi.fail(new ApiError(400, "too often"))
+    expect(queue.tray).toMatchObject({ text: "Not saved. Too often.", retry: undefined })
   })
 })
 
@@ -263,6 +290,51 @@ describe("undo", () => {
     queue.undo()
     await pi.answer()
     expect(pi.config.shows.every_mins).toBe(15)
+  })
+
+  it("that the Pi refuses does not stand in the way of older steps", async () => {
+    void queue.change(every(20))
+    await pi.answer()
+    void queue.change(bright(0.5))
+    await pi.answer()
+    queue.undo()
+    await pi.fail(new ApiError(400, "no"))
+    expect(queue.tray?.text).toBe("Not undone. No.")
+    queue.undo()
+    await pi.answer()
+    expect(pi.config.shows.every_mins).toBe(15)
+  })
+
+  it("comes back at its own place after it failed", async () => {
+    void queue.change(every(20))
+    await pi.answer()
+    queue.undo()
+    void queue.change(bright(0.5))
+    await pi.fail(down)
+    await pi.answer()
+    queue.undo()
+    await pi.answer()
+    expect(pi.config.display.brightness).toBe(0.85)
+    expect(pi.config.shows.every_mins).toBe(20)
+  })
+
+  it("empties a text that the file left out", async () => {
+    pi.config = setAt(pi.config, "homeassistant.entities", [{ name: "a", entity: "sensor.a" }])
+    shown = queue.adopt(pi.state())
+    void queue.change({ text: "Label", set: { "homeassistant.entities.0.label": "Desk" } })
+    await pi.answer()
+    queue.undo()
+    expect(pi.asked[1].set).toEqual({ "homeassistant.entities.0.label": "" })
+  })
+
+  it("does not arm the shutdown or restart the service", async () => {
+    void queue.change({ text: "Off", set: { "power.mode": "off" } })
+    await pi.answer()
+    void queue.change({ text: "Port", set: { "web.port": 81 } })
+    await pi.answer()
+    expect(queue.tray).toMatchObject({ undo: false })
+    queue.undo()
+    expect(pi.asked).toHaveLength(2)
   })
 
   it("goes 20 steps back", async () => {

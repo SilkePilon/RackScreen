@@ -47,6 +47,8 @@ interface Step {
   text: string
   key?: string
   at: number
+  /** Its place among the steps: the newest is undone first. */
+  order: number
   traces: Trace[]
 }
 interface Job {
@@ -89,6 +91,12 @@ function overlay(state: ConfigResponse, set: Values): ConfigResponse {
   return { ...state, config, secrets }
 }
 
+/**
+ * Undo must not switch a real shutdown back on, or restart the service under
+ * the page: these are only changed on purpose.
+ */
+const ON_PURPOSE = ["power.mode", "web"]
+
 const hasSecret = (set: Values) =>
   SECRET_PATHS.some((s) =>
     Object.entries(set).some(
@@ -118,6 +126,10 @@ export class EditQueue {
   private steps: Step[] = []
   private sending = false
   private lastTray = 0
+  private lastOrder = 0
+  /** What did not arrive since the last thing that did: one retry sends it all. */
+  private lost: Job[] = []
+  private whenIdle: (() => void)[] = []
   private shownTray: Tray | null = null
   private readonly listeners = new Set<() => void>()
 
@@ -138,6 +150,10 @@ export class EditQueue {
   get idle(): boolean {
     return this.jobs.length === 0
   }
+  /** Waits until every change is stored or rolled back. */
+  settled(): Promise<void> {
+    return this.idle ? Promise.resolve() : new Promise((r) => this.whenIdle.push(r))
+  }
   subscribe = (fn: () => void) => {
     this.listeners.add(fn)
     return () => {
@@ -152,7 +168,8 @@ export class EditQueue {
     const config = this.visible().config
     if (!secret && paths.every((p) => same(getAt(config, p), edit.set[p]))) return Promise.resolve()
 
-    const canUndo = !secret && edit.undo !== false
+    const onPurpose = paths.some((p) => ON_PURPOSE.some((o) => overlaps(p, o)))
+    const canUndo = !secret && !onPurpose && edit.undo !== false
     const trace = { before: pick(config, paths), after: edit.set }
     const step = canUndo ? this.stepFor(edit, trace) : undefined
     return this.enqueue({ edit, expect: this.stored(paths), step, trace }, secret ? null : edit.text, canUndo)
@@ -160,9 +177,15 @@ export class EditQueue {
 
   undo(): void {
     const step = this.steps.pop()
-    if (!step) return
+    if (step) this.takeBack(step)
+  }
+
+  private takeBack(step: Step) {
     const set = Object.assign({}, ...step.traces.map((r) => r.before).reverse()) as Values
     const after = Object.assign({}, ...step.traces.map((r) => r.after)) as Values
+    // a text that the file left out is empty; only a missing block is null
+    for (const path of Object.keys(set))
+      if (set[path] === null && typeof after[path] === "string") set[path] = ""
     const stored = this.stored(Object.keys(after))
     if (Object.keys(after).some((p) => !same(stored[p], after[p]))) {
       this.notice(`${step.text}: not undone, it was changed somewhere else since`)
@@ -184,6 +207,7 @@ export class EditQueue {
   }
 
   private setTray(tray: Tray | null) {
+    if (!tray || tray.state === "saved") this.lost = []
     this.shownTray = tray
     this.listeners.forEach((fn) => fn())
   }
@@ -221,9 +245,10 @@ export class EditQueue {
       last.traces.push(trace)
       last.text = edit.text
       last.at = now
+      last.order = ++this.lastOrder
       return last
     }
-    const step = { text: edit.text, key: edit.key, at: now, traces: [trace] }
+    const step = { text: edit.text, key: edit.key, at: now, order: ++this.lastOrder, traces: [trace] }
     this.steps = [...this.steps, step].slice(-MAX_STEPS)
     return step
   }
@@ -255,6 +280,7 @@ export class EditQueue {
       }
     }
     this.sending = false
+    this.whenIdle.splice(0).forEach((fn) => fn())
   }
 
   /**
@@ -309,25 +335,48 @@ export class EditQueue {
       if (Object.keys(later.edit.set).some((p) => dropped.some((d) => touches(d, p)))) dropped.push(later)
     this.jobs = this.jobs.filter((j) => !dropped.includes(j))
 
-    const conflict = e instanceof ApiError && e.status === 409
-    if (conflict && isConfig(e.data)) this.adopt(e.data)
+    const status = e instanceof ApiError ? e.status : 0
+    const conflict = status === 409
+    // what the Pi refuses once, it refuses again
+    const again = status === 0 || status === 401 || status >= 500
+    if (conflict && e instanceof ApiError && isConfig(e.data)) this.adopt(e.data)
     for (const d of dropped) {
       if (d.step) d.step.traces = d.step.traces.filter((t) => t !== d.trace)
-      if (d.undoes && !conflict) this.steps.push(d.undoes)
+      if (d.undoes && again) this.steps.push(d.undoes)
     }
-    this.steps = this.steps.filter((s) => s.traces.length)
+    this.steps = this.steps.filter((s) => s.traces.length).sort((a, b) => a.order - b.order)
+    if (again) this.lost.push(...dropped)
     this.options.show(this.visible())
 
-    if (conflict && job.undoes) this.fail("Not undone: it was changed somewhere else since.")
+    if (conflict && job.undoes) this.sayLost("Not undone: it was changed somewhere else since.")
     else {
       const why = conflict ? "It was changed somewhere else just now." : sentence(errorMessage(e))
-      this.fail(`Not saved. ${why}`, () => {
-        for (const d of dropped) {
-          if (d.undoes) this.undo()
-          else void this.change(d.edit)
-        }
-      })
+      const what =
+        again && this.lost.length > dropped.length
+          ? `${this.lost.length} changes are not saved.`
+          : job.undoes
+            ? "Not undone."
+            : "Not saved."
+      this.sayLost(`${what} ${why}`)
     }
     dropped.forEach((d) => d.failed(e))
+  }
+
+  private sayLost(text: string) {
+    this.fail(text, this.lost.length ? () => this.retry() : undefined)
+  }
+
+  private retry() {
+    for (const job of this.lost.splice(0)) {
+      if (job.undoes) {
+        if (!this.steps.includes(job.undoes)) continue
+        this.steps = this.steps.filter((s) => s !== job.undoes)
+        this.takeBack(job.undoes)
+        continue
+      }
+      const stored = this.stored(Object.keys(job.expect))
+      if (Object.keys(job.expect).every((p) => same(stored[p], job.expect[p]))) void this.change(job.edit)
+      else this.fail("Not saved. It was changed somewhere else since.")
+    }
   }
 }
