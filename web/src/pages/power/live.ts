@@ -4,8 +4,7 @@
 import { createContext, use, useEffect, useMemo, useState } from "react"
 
 import { useLost, useRackTick } from "@/app/lost"
-import { ask, type Question } from "@/components/Ask"
-import { Kept } from "@/components/Field/Field"
+import { ask, Kept, type Question } from "@/components/Ask"
 import { api, ApiError, errorMessage, piAt, piNow } from "@/data/api"
 import { change, configNow, failure, notice, useConfig, type Path } from "@/data/changes"
 import { setAt } from "@/data/path"

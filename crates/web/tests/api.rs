@@ -319,6 +319,22 @@ async fn config_round_trip_masks_merges_and_asks_for_a_restart() {
     )
     .await;
     assert_eq!(body["ok"], true, "{body}");
+    // the shutdown as the file has it, with what it leaves out filled in
+    let (_, _, body) = send(
+        &f.app,
+        post_json(
+            "POST",
+            "/api/config/validate",
+            json!({"yaml": "screens:\n  - { roles: [cpu], spi: 0, cs: 0, dc: 6, rst: 5 }\npower:\n  triggers:\n    on_battery: { enabled: true, secs: 30 }\n"}),
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(body["ok"], true, "{body}");
+    assert_eq!(body["power"]["mode"], "dry");
+    assert_eq!(body["power"]["triggers"]["on_battery"]["secs"], 30);
+    assert_eq!(body["power"]["triggers"]["runtime_left"]["enabled"], true);
     // a role with its own time: accepted in range, refused out of it
     let mut timed = cfg.clone();
     timed["screens"][0]["roles"] = json!(["cpu", { "role": "mem", "secs": 30 }]);
@@ -884,10 +900,9 @@ async fn yaml_goes_through_the_same_checks_as_the_form() {
         ),
     )
     .await;
-    assert_eq!(
-        body,
-        json!({"ok": true, "restart": "none", "apply": "none"})
-    );
+    assert_eq!(body["ok"], true, "{body}");
+    assert_eq!(body["restart"], "none");
+    assert_eq!(body["apply"], "none");
 }
 
 #[tokio::test]

@@ -5,6 +5,7 @@ import { useLocation, useNavigate, useParams } from "react-router"
 import { Button } from "@/components/arc/button/button"
 import { motionTokens } from "@/components/arc/lib/motion-tokens"
 import { Skeleton } from "@/components/arc/skeleton/skeleton"
+import { AskDialog } from "@/components/Ask"
 import { Page } from "@/components/Page/Page"
 import { useSources } from "@/data/queries"
 import { keys, queryClient } from "@/data/query-client"
@@ -142,6 +143,7 @@ export default function Sources() {
           )}
         </>
       )}
+      <AskDialog />
     </Page>
   )
 }

@@ -10,6 +10,7 @@ import { EditQueue, type Edit, type Tray } from "./edit-queue"
 import { getAt, overlaps, type Path } from "./path"
 import { keys, queryClient } from "./query-client"
 import { followRestart, serviceBack } from "./restart"
+import { risksOf, steady } from "./steady"
 import type { Config, ConfigResponse, SaveResponse, SecretPath, Status } from "./types"
 
 export type { Edit, Path, Tray }
@@ -18,7 +19,7 @@ export type { Edit, Path, Tray }
  * A setting of the shutdown can start one while the power is out. The Power
  * page asks about that; an undo or a retry cannot, so they only go on mains.
  */
-async function powerIsCalm(): Promise<string | null> {
+async function powerIsCalm(onPower: boolean): Promise<string | null> {
   try {
     const { ups, state } = await queryClient.fetchQuery({
       queryKey: keys.power,
@@ -27,14 +28,20 @@ async function powerIsCalm(): Promise<string | null> {
       retry: false,
     })
     if (!ups?.on_battery && state.state === "idle") return null
-    return `${ups?.on_battery ? "The power is out" : "A run is going on"}, so change it on the page Power, which says what that does now.`
+    const why = ups?.on_battery ? "The power is out" : "A run is going on"
+    return onPower
+      ? `${why}, so change it on the page Power, which says what that does now.`
+      : `${why}, and this could get in the way of a shutdown. Do it again when that is over.`
   } catch {
-    return "The Pi does not say if the power is on. Change it on the page Power."
+    return `The Pi does not say if the power is on. ${onPower ? "Change it on the page Power." : "Try it again later."}`
   }
 }
 
 const queue = new EditQueue({
-  hold: (paths) => (paths.some((p) => overlaps(p, "power")) ? powerIsCalm() : null),
+  hold: (paths) => {
+    const onPower = paths.some((p) => overlaps(p, "power"))
+    return onPower || risksOf(paths).length ? powerIsCalm(onPower) : null
+  },
   send: async (body) => {
     await serviceBack()
     return api.patchConfig(body)
@@ -83,7 +90,11 @@ export function checkRev(status: Status) {
     void queryClient.invalidateQueries({ queryKey: keys.config, exact: true }, { cancelRefetch: false })
 }
 
-export const change = (edit: Edit): Promise<void> => queue.change(edit)
+/** Asks first when it gets in the way of a shutdown, and fails with `Kept` when that is not to happen. */
+export function change(edit: Edit): Promise<void> {
+  const risks = risksOf(Object.keys(edit.set))
+  return risks.length ? steady(risks).then(() => queue.change(edit)) : queue.change(edit)
+}
 export const undo = (): void => queue.undo()
 /** Something happened that cannot be undone: "Sen shows now". */
 export const notice = (text: string): void => queue.notice(text)

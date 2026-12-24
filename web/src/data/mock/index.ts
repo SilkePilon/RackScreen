@@ -927,7 +927,7 @@ async function handle(method: string, path: string, body: unknown, headers: Head
       const no = refusal(cfg, yaml)
       if (no) return json(200, { ok: false, error: no[1] })
       const apply = applyOf(cfg, yaml)
-      return json(200, { ok: true, restart: restartOf(apply), apply })
+      return json(200, { ok: true, restart: restartOf(apply), apply, power: cfg.power })
     }
     case "GET /config/yaml":
       return json(200, {

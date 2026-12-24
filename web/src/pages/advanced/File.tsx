@@ -4,12 +4,15 @@ import { CircleAlert, CircleCheck, Download, Upload } from "lucide-react"
 
 import { Button } from "@/components/arc/button/button"
 import { Skeleton } from "@/components/arc/skeleton/skeleton"
-import { ask } from "@/components/Ask"
+import { ask, Kept } from "@/components/Ask"
 import { useEditable } from "@/components/Field/Field"
 import { api, errorMessage } from "@/data/api"
 import { failure, notice, saveYaml } from "@/data/changes"
 import { useInfo, useStatus } from "@/data/queries"
 import { keys, queryClient } from "@/data/query-client"
+import { risksOf, steady } from "@/data/steady"
+import { askFile } from "@/pages/power/ask"
+import { agreed } from "@/pages/power/live"
 import { editFile, useFileEdit } from "./draft"
 import { Review, type Proposal } from "./Review"
 import { changesBetween, hide } from "./yaml"
@@ -57,7 +60,10 @@ export function File() {
     }
     try {
       const answer = await api.validateYaml(next.yaml)
-      if (answer.ok) return { yaml: next.yaml, apply: answer.apply, scrub: (m) => hidden.scrub(m, next.yaml) }
+      if (answer.ok) {
+        const { apply, power } = answer
+        return { yaml: next.yaml, apply, power, scrub: (m) => hidden.scrub(m, next.yaml) }
+      }
       setCheck({ ok: false, text: hidden.scrub(answer.error, next.yaml), line: lineOf(answer.error) })
     } catch (e) {
       setCheck({ ok: false, text: hidden.scrub(errorMessage(e), next.yaml), line: null })
@@ -122,7 +128,18 @@ export function File() {
       setBusy(null)
     }
   }
-  const store = async ({ yaml, from }: Proposal) => {
+  const store = async ({ yaml, from, apply, power, changes }: Proposal) => {
+    // while the power is out a file can start a shutdown, or get in its way
+    if (!(await agreed(({ cfg, status, course }) => askFile(power, cfg, status, course)))) return
+    try {
+      await steady([
+        ...(apply === "process" ? ["restart" as const] : []),
+        ...risksOf(changes.map((c) => c.path)).filter((risk) => risk === "cluster"),
+      ])
+    } catch (e) {
+      if (e instanceof Kept) return
+      throw e
+    }
     await saveYaml(yaml)
     editFile(null)
     setCheck(null)

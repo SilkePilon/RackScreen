@@ -3,7 +3,7 @@ import { Check, CircleAlert, X } from "lucide-react"
 
 import { Button } from "@/components/arc/button/button"
 import { RadioCards } from "@/components/arc/radio-cards/radio-cards"
-import { ask } from "@/components/Ask"
+import { ask, Kept } from "@/components/Ask"
 import { Anchor, refused, TextField, useEditable } from "@/components/Field/Field"
 import { isAll, isIp, isLoopback } from "@/data/address"
 import { change, useSecret, useValue } from "@/data/changes"
@@ -60,7 +60,7 @@ export function WebAddress() {
       await change({ text: "The web page moves", set, undo: false })
       setDraft({})
     } catch (e) {
-      setError(refused(e))
+      if (!(e instanceof Kept)) setError(refused(e))
     } finally {
       setBusy(false)
     }

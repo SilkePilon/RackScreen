@@ -5,12 +5,14 @@ import { useLost } from "@/app/lost"
 import { Button } from "@/components/arc/button/button"
 import { CopyButton } from "@/components/arc/copy-button/copy-button"
 import { Skeleton } from "@/components/arc/skeleton/skeleton"
+import { Kept } from "@/components/Ask"
 import { Outside } from "@/components/Field/Field"
 import { api, errorMessage } from "@/data/api"
 import { failure, useSecret } from "@/data/changes"
 import { useUpdate } from "@/data/queries"
 import { keys, queryClient } from "@/data/query-client"
 import { expectLogin } from "@/data/restart"
+import { steady } from "@/data/steady"
 import type { UpdateState } from "@/data/types"
 import { Section } from "./Section"
 import { outcomeOf, STAGES, type Asked, type Progress } from "./update"
@@ -88,6 +90,8 @@ function Body({ update }: { update: UpdateState }) {
     setBusy("start")
     const next = { from: current, to: latest }
     try {
+      // it ends with a restart
+      await steady(["restart"])
       await api.startUpdate()
       keepAsked(next)
       setAsked(next)
@@ -95,7 +99,7 @@ function Body({ update }: { update: UpdateState }) {
       if (password) expectLogin()
       await queryClient.invalidateQueries({ queryKey: keys.update })
     } catch (e) {
-      failure(`The update did not start. ${errorMessage(e)}`)
+      if (!(e instanceof Kept)) failure(`The update did not start. ${errorMessage(e)}`)
     } finally {
       setBusy(null)
     }

@@ -333,6 +333,42 @@ test.describe("the config file", () => {
     await expect(page.locator("[role=status]").filter({ hasText: /./ }).last()).toBeVisible()
   })
 
+  test("asks what a file does to the shutdown while the power is out", async ({ page }) => {
+    await page.goto("/settings/advanced/configuration?mock=battery,armed")
+    await expect(editor(page)).toBeVisible()
+    const power = async () =>
+      (await config(page)).power as { triggers: { on_battery: { enabled: boolean; secs: number } } }
+    const { on_battery } = (await power()).triggers
+    const next = (await file(page)).replace(
+      new RegExp(`(on_battery:\\n\\s+enabled: true\\n\\s+secs: )${on_battery.secs}`),
+      "$130"
+    )
+    await upload(page, next)
+    const review = page.getByRole("dialog", { name: "1 setting will change" })
+    const question = page.getByRole("dialog", { name: "Change this during the outage?" })
+    await review.getByRole("button", { name: "Save", exact: true }).click()
+    await expect(question).toContainText("the rack shuts down at once")
+    await question.getByRole("button", { name: "Leave it as it is" }).click()
+    await expect(question).toHaveCount(0)
+    await expect(review.getByRole("button", { name: "Save", exact: true })).toBeEnabled()
+    expect((await power()).triggers.on_battery.secs).toBe(on_battery.secs)
+    await review.getByRole("button", { name: "Save", exact: true }).click()
+    await question.getByRole("button", { name: "Change and shut down" }).click()
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    expect((await power()).triggers.on_battery.secs).toBe(30)
+  })
+
+  test("asks before a restart while the power is out", async ({ page }) => {
+    await page.goto("/settings/advanced/configuration?mock=battery,armed")
+    await expect(editor(page)).toBeVisible()
+    await upload(page, (await file(page)).replace("port: 8740", "port: 9000"))
+    await button(page, "Save and restart").click()
+    const question = page.getByRole("dialog", { name: "Restart RackScreen now?" })
+    await expect(question).toContainText("counts the time on battery from zero again")
+    await question.getByRole("button", { name: "Leave it as it is" }).click()
+    expect((await config(page)).web.port).toBe(8740)
+  })
+
   test("a file that leaves the web page out does not switch it off", async ({ page }) => {
     await start(page)
     const less = (await file(page))

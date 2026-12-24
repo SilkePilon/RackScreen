@@ -276,7 +276,8 @@ export interface SaveResponse extends ConfigResponse {
 }
 /** The answer to `POST /api/config/validate`: what saving it would do, or what is wrong. */
 export type Validation =
-  { ok: true; restart: SaveResponse["restart"]; apply: ApplyKind } | { ok: false; error: string }
+  | { ok: true; restart: SaveResponse["restart"]; apply: ApplyKind; power: PowerCfg }
+  | { ok: false; error: string }
 /** The body of `PATCH /api/config`: dotted paths, all of them or none. */
 export interface PatchBody {
   set: Record<string, unknown>

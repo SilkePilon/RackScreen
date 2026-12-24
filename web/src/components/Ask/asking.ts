@@ -10,6 +10,9 @@ export interface Question {
   danger?: boolean
 }
 
+/** Someone chose to leave it as it is, so what was typed goes back to it. */
+export class Kept extends Error {}
+
 interface Asked {
   question: Question
   /** What had the keyboard, and gets it back. */

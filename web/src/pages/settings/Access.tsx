@@ -6,7 +6,7 @@ import { Button } from "@/components/arc/button/button"
 import { CopyButton } from "@/components/arc/copy-button/copy-button"
 import { FormField } from "@/components/arc/form-field/form-field"
 import { PasswordField } from "@/components/arc/password-field/password-field"
-import { ask } from "@/components/Ask"
+import { ask, Kept } from "@/components/Ask"
 import { Anchor, refused, useEditable } from "@/components/Field/Field"
 import { Qr } from "@/components/Qr/Qr"
 import { isLoopback, openAt } from "@/data/address"
@@ -129,7 +129,7 @@ function Password() {
       await change({ text: "Password", set: { "web.password": value } })
       setOpen(false)
     } catch (e) {
-      setError(refused(e))
+      if (!(e instanceof Kept)) setError(refused(e))
     } finally {
       setBusy(false)
     }

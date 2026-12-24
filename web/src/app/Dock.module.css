@@ -55,6 +55,20 @@
   inset: -5px 0;
   content: "";
 }
+/* On the icon, so it stays there when the name unfolds. */
+.item[data-news]::before {
+  position: absolute;
+  z-index: 1;
+  top: 8px;
+  left: 25px;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: var(--accent);
+  box-sizing: content-box;
+  content: "";
+}
 .item > svg {
   position: relative;
   flex: none;

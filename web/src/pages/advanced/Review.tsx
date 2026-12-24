@@ -3,10 +3,11 @@ import { ArrowRight, CircleAlert } from "lucide-react"
 
 import { Button } from "@/components/arc/button/button"
 import { Dialog, DialogContent } from "@/components/arc/dialog/dialog"
+import { useAsked } from "@/components/Ask"
 import { errorMessage } from "@/data/api"
 import { useConfig, useSecret } from "@/data/changes"
 import { useInfo, useTailscale } from "@/data/queries"
-import type { ApplyKind, WebCfg } from "@/data/types"
+import type { ApplyKind, PowerCfg, WebCfg } from "@/data/types"
 import { count } from "@/data/words"
 import { outcomeOf } from "./web"
 import type { Change } from "./yaml"
@@ -18,6 +19,8 @@ export interface Proposal {
   /** The name of an uploaded file; null for the editor. */
   from: string | null
   apply: ApplyKind
+  /** The shutdown by this file, as the Pi reads it. */
+  power: PowerCfg
   changes: Change[]
   /** A message without the secrets of the file. */
   scrub: (message: string) => string
@@ -48,6 +51,8 @@ export function Review(props: {
     setError(null)
   }
   const shown = proposal ?? last
+  // what the shutdown has to ask takes its place, and gives it back
+  const asked = useAsked() !== null
   const warning = useWarning(shown)
   if (!shown) return null
   const gone = shown.changes.filter((c) => c.from === null && c.what === "removed")
@@ -63,7 +68,7 @@ export function Review(props: {
     }
   }
   return (
-    <Dialog open={proposal !== null} onOpenChange={(open) => !open && !busy && onClose()}>
+    <Dialog open={proposal !== null && !asked} onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogContent
         className={styles.review}
         title={`${count(shown.changes.length, "setting")} will change`}

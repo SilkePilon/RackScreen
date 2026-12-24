@@ -2,8 +2,9 @@
 // now, not the next time.
 
 import type { Question } from "@/components/Ask"
+import { same } from "@/data/path"
 import type { PowerCfg, PowerMode, PowerStatus } from "@/data/types"
-import { count } from "@/data/words"
+import { count, list } from "@/data/words"
 import { holds, isRun, planOf, type Course } from "./plan"
 import { about, whenText } from "./say"
 
@@ -166,6 +167,44 @@ export function askChange(
     parts.push("Low battery stays as it is until you apply the change to the UPS under Setup.")
   if (parts.length === 1) parts.push("The change counts from now on.")
   return { title, text: parts.join(" "), go }
+}
+
+/**
+ * A whole config file takes the place of the stored one, and has other settings
+ * of the shutdown in it. The page Power does not arm what is not set up, and
+ * the file has to say that too.
+ */
+export function askFile(
+  next: PowerCfg,
+  cfg: PowerCfg,
+  status: PowerStatus | null,
+  course: Course
+): Question | null {
+  if (same(next, cfg)) return null
+  const arms = next.mode === "armed" && cfg.mode !== "armed"
+  if (!status)
+    return next.mode === "armed"
+      ? {
+          title: arms ? "Arm the shutdown with this file?" : "Change the shutdown with this file?",
+          text: "RackScreen does not know how the UPS is doing. If the power is out, this can shut the rack down at once.",
+          go: "Save it anyway",
+          danger: true,
+        }
+      : null
+  if (next.mode !== cfg.mode) {
+    // the mode as it was, with every other setting as it will be
+    const asked = askMode(next.mode, { ...next, mode: cfg.mode }, status, course)
+    if (asked) return asked
+    const missing = arms ? lacking(status) : []
+    if (missing.length)
+      return {
+        title: "The shutdown is not ready to be armed",
+        text: `Still to set up: ${list(missing)}. Until then a machine could lose its power without shutting down.`,
+        go: "Arm it anyway",
+        danger: true,
+      }
+  }
+  return askChange(next, cfg, status, course)
 }
 
 /**

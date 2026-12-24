@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import type { PowerLogEntry } from "@/data/types"
 import { exact } from "@/data/words"
-import { askChange, askMode, cancelOf, lacking } from "./ask"
+import { askChange, askFile, askMode, cancelOf, lacking } from "./ask"
 import { courseOf, withCountdown } from "./course"
 import { lineOf, linesOf } from "./history"
 import { limitAt, planOf, rowsOf, ticksOf, withLimit, type Course, type Plan } from "./plan"
@@ -312,6 +312,25 @@ describe("an outage", () => {
   const calm: Course = { ...battery, phase: "calm", out: false, now: null }
   const dry = { ...CFG, mode: "dry" as const }
 
+  it("asks about a whole file what the page asks about its settings", () => {
+    const soon = { ...CFG, triggers: triggers({ battery: 180 }) }
+    expect(askFile(structuredClone(CFG), CFG, waiting, battery)).toBeNull()
+    expect(askFile(soon, CFG, statusOf(), calm)).toBeNull()
+    expect(askFile(soon, CFG, waiting, battery)).toEqual(askChange(soon, CFG, waiting, battery))
+    // it arms, and its own trigger holds already where the stored one does not
+    expect(askFile(soon, dry, waiting, battery)).toMatchObject({ go: "Arm and shut down", danger: true })
+    expect(askFile({ ...soon, mode: "off" }, CFG, stopping, battery)!.text).toContain("The power is out")
+  })
+  it("does not let a file arm quietly what is not ready, or when the UPS is not known", () => {
+    const bare = statusOf({ setup: { ...statusOf().setup, nut_setup: false } })
+    expect(askFile(CFG, dry, bare, calm)).toMatchObject({
+      title: "The shutdown is not ready to be armed",
+      danger: true,
+    })
+    expect(askFile(CFG, dry, null, calm)).toMatchObject({ danger: true })
+    expect(askFile({ ...CFG, final_wait_secs: 99 }, CFG, null, calm)).toMatchObject({ danger: true })
+    expect(askFile({ ...dry, final_wait_secs: 99 }, dry, null, calm)).toBeNull()
+  })
   it("asks nothing on mains", () => {
     expect(askMode("armed", dry, statusOf(), calm)).toBeNull()
     expect(askMode("off", CFG, statusOf(), calm)).toBeNull()

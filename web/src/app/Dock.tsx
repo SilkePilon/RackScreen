@@ -15,6 +15,7 @@ import { Link, useLocation } from "react-router"
 
 import { motionTokens } from "@/components/arc/lib/motion-tokens"
 import { undo } from "@/data/changes"
+import { useUpdate } from "@/data/queries"
 import { Connection } from "./Connection"
 import { ITEMS } from "./items"
 import { useMedia } from "./media"
@@ -106,6 +107,9 @@ export function Dock() {
   const compact = useMedia("(max-width: 820px)")
   const phone = useMedia("(max-width: 640px)")
   useShortcuts(openSearch)
+  const { data: update } = useUpdate()
+  /** A new version, said where it is installed. */
+  const fresh = update?.newer && update.latest ? `version ${update.latest.replace(/^v/, "")} is ready` : null
 
   const open = (id: string) => near === id || (id === here && (!phone || near === null))
   const point = (id: string, load: () => void) => ({
@@ -128,28 +132,33 @@ export function Dock() {
         <Connection />
         {compact && <NowPlaying />}
         <nav className={styles.dock} aria-label="Main" onPointerLeave={() => setNear(null)}>
-          {ITEMS.map(({ id, name, to, icon: Icon }) => (
-            <Link
-              key={id}
-              to={to}
-              className={styles.item}
-              aria-label={name}
-              aria-current={here === id ? "page" : undefined}
-              data-open={open(id) || undefined}
-              {...point(id, () => preload(id))}
-            >
-              {here === id && (
-                <motion.span
-                  className={styles.here}
-                  layoutId="dock-here"
-                  layoutDependency={here}
-                  transition={reduced ? { duration: 0 } : motionTokens.spring.morph}
-                />
-              )}
-              <Icon size={20} strokeWidth={1.75} aria-hidden="true" />
-              <Name open={open(id)} text={name} />
-            </Link>
-          ))}
+          {ITEMS.map(({ id, name, to, icon: Icon }) => {
+            const news = id === "settings" ? fresh : null
+            return (
+              <Link
+                key={id}
+                to={news && here !== id ? `${to}#updates` : to}
+                className={styles.item}
+                aria-label={news ? `${name}, ${news}` : name}
+                title={news ? news.replace(/^v/, "V") : undefined}
+                data-news={news ? "" : undefined}
+                aria-current={here === id ? "page" : undefined}
+                data-open={open(id) || undefined}
+                {...point(id, () => preload(id))}
+              >
+                {here === id && (
+                  <motion.span
+                    className={styles.here}
+                    layoutId="dock-here"
+                    layoutDependency={here}
+                    transition={reduced ? { duration: 0 } : motionTokens.spring.morph}
+                  />
+                )}
+                <Icon size={20} strokeWidth={1.75} aria-hidden="true" />
+                <Name open={open(id)} text={name} />
+              </Link>
+            )
+          })}
           <span className={styles.rule} aria-hidden="true" />
           <button
             type="button"

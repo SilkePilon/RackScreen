@@ -36,6 +36,20 @@ test("links of the old UI lead to the new pages", async ({ page }) => {
   await expect(page).toHaveURL("/sources/spotify")
   await page.goto("/logs")
   await expect(page).toHaveURL("/settings/advanced/logs")
+  await page.goto("/system?mock=update#update")
+  await expect(page).toHaveURL("/settings?mock=update#updates")
+  await page.goto("/system#web.port")
+  await expect(page).toHaveURL("/settings/advanced/configuration#web-port")
+  await expect(page.locator("#web-port input")).toBeFocused()
+})
+
+test("a new version is marked in the dock, and leads to the update", async ({ page }) => {
+  await page.goto("/")
+  await expect(dock(page).getByRole("link", { name: "Settings", exact: true })).toBeVisible()
+  await page.goto("/?mock=update")
+  await dock(page).getByRole("link", { name: "Settings, version 0.26.0 is ready" }).click()
+  await expect(page).toHaveURL(/\/settings.*#updates$/)
+  await expect(page.getByRole("button", { name: "Update to 0.26.0" })).toBeInViewport()
 })
 
 test("the light and dark switch is on every page but Shows, and lasts", async ({ page }) => {

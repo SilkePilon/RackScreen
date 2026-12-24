@@ -6,6 +6,7 @@ import { ExternalLink, Plus, X } from "lucide-react"
 import { FormField } from "@/components/arc/form-field/form-field"
 import SegmentedControl from "@/components/arc/segmented-control/segmented-control"
 import { Switch } from "@/components/arc/switch/switch"
+import { Kept } from "@/components/Ask/asking"
 import { ApiError, errorMessage } from "@/data/api"
 import { placeOf } from "@/data/catalog"
 import { useInfo } from "@/data/queries"
@@ -46,9 +47,6 @@ export function Anchor({ path, children }: { path: SettingPath | SettingPath[]; 
     children
   )
 }
-
-/** Someone chose to leave the setting as it is, so the text goes back to it. */
-export class Kept extends Error {}
 
 export const refused = (e: unknown) =>
   e instanceof ApiError && !e.unreachable

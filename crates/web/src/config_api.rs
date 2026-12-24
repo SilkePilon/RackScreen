@@ -332,7 +332,14 @@ pub async fn validate(
     Ok(Json(match r {
         Ok((stored, cfg)) => {
             let kind = apply_kind(&stored, &cfg);
-            json!({ "ok": true, "restart": restart(kind), "apply": kind.name() })
+            // what the file makes of the shutdown, with the defaults filled in:
+            // the page asks about it before it is saved
+            json!({
+                "ok": true,
+                "restart": restart(kind),
+                "apply": kind.name(),
+                "power": cfg.power,
+            })
         }
         Err(e) => json!({ "ok": false, "error": e.1 }),
     }))
