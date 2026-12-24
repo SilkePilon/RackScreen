@@ -5,6 +5,7 @@ import { pictureOf } from "@/data/catalog"
 import { paint } from "@/data/live"
 import { useStatus } from "@/data/queries"
 import type { GifCfg } from "@/data/types"
+import { useGlide } from "./glide"
 import styles from "./Disc.module.css"
 
 /** Below this the disc is a thumbnail: a smaller shadow, and fewer live frames. */
@@ -19,11 +20,17 @@ interface Common {
 }
 export type DiscProps = Common & ({ screen: number; widget?: never } | { widget: string; screen?: never })
 
-/** One round picture that floats: the live one of a screen (0-based), or the still one of a widget. */
+/**
+ * One round picture that floats: the live one of a screen (0-based), or the
+ * still one of a widget. The large disc of a screen travels between pages.
+ */
 export function Disc({ size = "100%", label, className, ...what }: DiscProps) {
   const small = typeof size === "number" && size < SMALL_PX
+  const ref = useRef<HTMLSpanElement>(null)
+  useGlide(ref, small ? undefined : what.screen)
   return (
     <span
+      ref={ref}
       className={className ? `${styles.disc} ${className}` : styles.disc}
       style={{ width: size }}
       data-small={small || undefined}
@@ -53,6 +60,7 @@ function Live({ screen, thumb }: { screen: number; thumb: boolean }) {
   const { data: status } = useStatus()
   const { gifs } = useConfig()
   const now = status?.screens[screen]
+  const off = status?.monitor.state === "stopped" || status?.monitor.state === "error"
   useEffect(
     () =>
       canvas.current ? paint(canvas.current, screen, { thumb, onFrame: () => setSeen(true) }) : undefined,
@@ -60,8 +68,21 @@ function Live({ screen, thumb }: { screen: number; thumb: boolean }) {
   )
   return (
     <>
-      {!seen && now && <img src={pictureOf(now.hold?.role ?? now.role, gifs)} alt="" draggable={false} />}
-      <canvas ref={canvas} width={240} height={240} data-seen={seen || undefined} />
+      {!seen && now && (
+        <img
+          src={pictureOf(now.hold?.role ?? now.role, gifs)}
+          alt=""
+          data-off={off || undefined}
+          draggable={false}
+        />
+      )}
+      <canvas
+        ref={canvas}
+        width={240}
+        height={240}
+        data-seen={seen || undefined}
+        data-off={off || undefined}
+      />
     </>
   )
 }

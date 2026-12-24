@@ -20,9 +20,17 @@
   height: 100%;
   object-fit: cover;
 }
-.disc > canvas {
+.disc > canvas:not([data-seen]) {
   opacity: 0;
 }
-.disc > canvas[data-seen] {
-  opacity: 1;
+/* The panels are stopped, so the glass is dark; what was on it is a trace. */
+.disc > [data-off] {
+  opacity: 0.25;
+  filter: grayscale(1);
+  transition:
+    opacity var(--duration-considered) var(--ease-standard),
+    filter var(--duration-considered) var(--ease-standard);
+}
+.disc > canvas[data-off]:not([data-seen]) {
+  opacity: 0;
 }
