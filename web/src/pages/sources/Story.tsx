@@ -82,7 +82,7 @@ interface LinesProps {
 }
 function Lines({ running, on, screens }: LinesProps) {
   const reduced = useReducedMotion()
-  const phone = useMedia("(max-width: 820px)")
+  const phone = useMedia("(max-width: 640px)")
   const navigate = useNavigate()
   const faces = useFaces(on, screens)
   /** The widget that the pointer or the keyboard is on. */
