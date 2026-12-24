@@ -2,12 +2,11 @@
 // with it in words for people. By the rules of `validate` in config.rs, so the
 // Pi does not have to refuse it.
 
+import type { Checked } from "@/components/Field/Field"
 import type { FieldInfo } from "@/data/catalog"
 import { getAt } from "@/data/path"
 import type { SettingPath } from "@/data/settings"
 import type { Config, SecretPath, SourceId } from "@/data/types"
-
-export type Checked = { value: string | number; error?: undefined } | { error: string }
 
 const no = (error: string): Checked => ({ error })
 const yes = (value: string | number): Checked => ({ value })

@@ -3,11 +3,11 @@ import { LocateFixed } from "lucide-react"
 
 import { Button } from "@/components/arc/button/button"
 import { FormField } from "@/components/arc/form-field/form-field"
+import { Anchor, Outside } from "@/components/Field/Field"
 import { change, configNow, useValue } from "@/data/changes"
 import type { SettingPath } from "@/data/settings"
-import { Anchor, Outside } from "./Field"
 import { bothIn, locate, mapLink, readSpot, rounded, type Read, type Spot } from "./location"
-import field from "./Field.module.css"
+import field from "@/components/Field/Field.module.css"
 import styles from "./Settings.module.css"
 
 const AXES = [

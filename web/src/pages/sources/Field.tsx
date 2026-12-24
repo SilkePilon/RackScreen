@@ -1,22 +1,16 @@
-import { createContext, use, useEffect, useId, useRef, useState, type ReactNode } from "react"
-import { Check, ExternalLink, Plus, X } from "lucide-react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
+import { Check } from "lucide-react"
 
 import { Button } from "@/components/arc/button/button"
 import { FormField } from "@/components/arc/form-field/form-field"
 import { PasswordField } from "@/components/arc/password-field/password-field"
-import SegmentedControl from "@/components/arc/segmented-control/segmented-control"
-import { Switch } from "@/components/arc/switch/switch"
-import { ApiError, errorMessage } from "@/data/api"
+import { Anchor, Choice, ListField, Outside, refused, SwitchRow, TextField } from "@/components/Field/Field"
+import styles from "@/components/Field/Field.module.css"
 import { placeOf, type FieldInfo } from "@/data/catalog"
 import { change, useSecret, useValue } from "@/data/changes"
-import { useInfo } from "@/data/queries"
 import type { SettingPath } from "@/data/settings"
 import type { SecretPath } from "@/data/types"
-import { check, checkEntry, emptyText, secretName, type Checked } from "./check"
-import styles from "./Field.module.css"
-
-/** Whether a change can be saved at all. */
-export const useEditable = (): boolean => useInfo().data?.config_writable !== false
+import { check, checkEntry, emptyText, secretName } from "./check"
 
 /** Where the key or the code of a setting comes from. */
 const LINKS: Partial<Record<SettingPath, [label: string, href: string]>> = {
@@ -26,127 +20,6 @@ const LINKS: Partial<Record<SettingPath, [label: string, href: string]>> = {
   "gif_search.giphy_key": ["Get a key", "https://developers.giphy.com/dashboard/"],
   "gif_search.tenor_key": ["Get a key", "https://developers.google.com/tenor/guides/quickstart"],
   "electricity.zone": ["See the map", "https://app.electricitymaps.com/map"],
-}
-
-export function Outside({ href, children }: { href: string; children: ReactNode }) {
-  return (
-    <a className={styles.outside} href={href} target="_blank" rel="noreferrer">
-      {children}
-      <ExternalLink size={12} strokeWidth={2} aria-hidden="true" />
-    </a>
-  )
-}
-
-/**
- * Where a link to a setting ends, by `placeOf`. The same setting can be on the
- * page twice; the one where its problem is told has the anchor then.
- */
-const Unanchored = createContext<SettingPath[]>([])
-export function WithoutAnchor({ paths, children }: { paths: SettingPath[]; children: ReactNode }) {
-  return <Unanchored value={paths}>{children}</Unanchored>
-}
-export function Anchor({ path, children }: { path: SettingPath | SettingPath[]; children: ReactNode }) {
-  const without = use(Unanchored)
-  return [path].flat().reduceRight<ReactNode>(
-    (inner, p) => (
-      <div id={without.includes(p) ? undefined : placeOf(p)?.anchor} className={styles.anchor}>
-        {inner}
-      </div>
-    ),
-    children
-  )
-}
-
-const refused = (e: unknown) =>
-  e instanceof ApiError && !e.unreachable
-    ? `Not saved. ${errorMessage(e).replace(/([^.])$/, "$1.")}`
-    : "Not saved: RackScreen does not answer."
-
-interface TextProps {
-  label: string
-  value: string
-  /** The value to save, or what is wrong with the text. */
-  read: (text: string) => Checked
-  save: (value: string | number) => Promise<unknown>
-  hint?: ReactNode
-  /** Says what is needed here when it is still empty. */
-  missing?: string | null
-  placeholder?: string
-  unit?: string
-  numeric?: boolean
-  optional?: boolean
-  /** A paste that is more than this field; true when it is taken care of. */
-  onPaste?: (text: string) => boolean
-}
-
-/** Text that saves itself when it is left, or on Enter. What is wrong stays, with the reason below it. */
-export function TextField(props: TextProps) {
-  const { label, value, read, save, hint, missing, placeholder, unit, numeric, optional, onPaste } = props
-  const [draft, setDraft] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const changed = draft !== null && draft.trim() !== value
-  const commit = () => {
-    if (!changed) {
-      setDraft(null)
-      setError(null)
-      return
-    }
-    const result = read(draft)
-    if (result.error !== undefined) {
-      setError(result.error)
-      return
-    }
-    setError(null)
-    const sent = draft
-    save(result.value).then(
-      () => setDraft((now) => (now === sent ? null : now)),
-      (e: unknown) => setError(refused(e))
-    )
-  }
-  return (
-    <FormField
-      label={label}
-      hint={hint}
-      optional={optional}
-      error={(changed && error) || (draft === null && value === "" && missing) || undefined}
-    >
-      {(control) => (
-        <div className={styles.shell}>
-          <input
-            {...control}
-            value={draft ?? value}
-            placeholder={placeholder}
-            inputMode={numeric ? "decimal" : undefined}
-            autoComplete="off"
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-            data-1p-ignore=""
-            onChange={(e) => {
-              setDraft(e.target.value)
-              if (error) setError(read(e.target.value).error ?? null)
-            }}
-            onPaste={(e) => {
-              if (onPaste?.(e.clipboardData.getData("text"))) {
-                e.preventDefault()
-                setDraft(null)
-              }
-            }}
-            onBlur={commit}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") commit()
-              if (e.key === "Escape" && draft !== null) {
-                e.stopPropagation()
-                setDraft(null)
-                setError(null)
-              }
-            }}
-          />
-          {unit && <span aria-hidden="true">{unit}</span>}
-        </div>
-      )}
-    </FormField>
-  )
 }
 
 interface SecretProps {
@@ -302,122 +175,6 @@ export function SecretField({ path, label, hint, missing, again = false, onSaved
   )
 }
 
-interface ListProps {
-  path: SettingPath
-  label: string
-  hint?: ReactNode
-  placeholder?: string
-}
-/** Names that are added and taken out one by one. */
-function ListField({ path, label, hint, placeholder }: ListProps) {
-  const list = useValue<string[]>(path)
-  const [draft, setDraft] = useState("")
-  const [error, setError] = useState<string | null>(null)
-  const add = () => {
-    if (!draft.trim()) return setError(null)
-    const result = checkEntry(path, draft, list)
-    if (result.error !== undefined) return setError(result.error)
-    setError(null)
-    setDraft("")
-    void change({ text: `${result.value} added`, set: { [path]: [...list, result.value] } })
-  }
-  return (
-    <FormField label={label} hint={hint} error={error || undefined}>
-      {(control) => (
-        <div className={styles.list}>
-          {list.length > 0 && (
-            <ul>
-              {list.map((entry) => (
-                <li key={entry}>
-                  {entry}
-                  <button
-                    type="button"
-                    aria-label={`Remove ${entry}`}
-                    onClick={() =>
-                      void change({
-                        text: `${entry} removed`,
-                        set: { [path]: list.filter((e) => e !== entry) },
-                      })
-                    }
-                  >
-                    <X size={14} strokeWidth={2} aria-hidden="true" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <div className={styles.shell}>
-            <input
-              {...control}
-              value={draft}
-              placeholder={placeholder}
-              autoComplete="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              onChange={(e) => {
-                setDraft(e.target.value)
-                setError(null)
-              }}
-              onBlur={add}
-              onKeyDown={(e) => e.key === "Enter" && add()}
-            />
-            <button type="button" aria-label="Add" disabled={!draft.trim()} onClick={add}>
-              <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      )}
-    </FormField>
-  )
-}
-
-/** A name with its explanation, and the switch next to it. */
-export function SwitchRow(props: {
-  label: string
-  hint?: ReactNode
-  checked: boolean
-  onChange: (on: boolean) => void
-}) {
-  const id = useId()
-  return (
-    <div className={styles.switch}>
-      <div>
-        <label htmlFor={id}>{props.label}</label>
-        {props.hint && <p id={`${id}-hint`}>{props.hint}</p>}
-      </div>
-      <Switch
-        id={id}
-        checked={props.checked}
-        aria-label={props.label}
-        aria-describedby={props.hint ? `${id}-hint` : undefined}
-        onCheckedChange={props.onChange}
-      />
-    </div>
-  )
-}
-
-export function Choice(props: {
-  label: string
-  hint?: ReactNode
-  options: { value: string; label: string }[]
-  value: string
-  onChange: (value: string) => void
-}) {
-  return (
-    <div className={styles.choice}>
-      <span aria-hidden="true">{props.label}</span>
-      <SegmentedControl
-        label={props.label}
-        options={props.options}
-        value={props.value}
-        onValueChange={props.onChange}
-        fullWidth
-      />
-      {props.hint && <p>{props.hint}</p>}
-    </div>
-  )
-}
-
 interface FieldProps {
   field: FieldInfo
   /** The source is on and does not work without it. */
@@ -471,7 +228,15 @@ export function Field({ field, needed = false, asked = false, again, onSaved }: 
           />
         )
       case "list":
-        return <ListField {...{ path, label, hint }} placeholder={field.placeholder} />
+        return (
+          <ListField
+            {...{ label, hint }}
+            placeholder={field.placeholder}
+            list={value as string[]}
+            read={(text) => checkEntry(path, text, value as string[])}
+            save={(list, text) => void change({ text, set: { [path]: list } })}
+          />
+        )
       default:
         return (
           <TextField

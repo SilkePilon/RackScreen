@@ -5,11 +5,11 @@ import { Link } from "react-router"
 import { Button } from "@/components/arc/button/button"
 import { FormField } from "@/components/arc/form-field/form-field"
 import { Select } from "@/components/arc/select/select"
+import { TextField, type Checked } from "@/components/Field/Field"
 import { errorMessage } from "@/data/api"
 import { change, configNow, useConfig, useSecret } from "@/data/changes"
 import { useHaEntity } from "@/data/queries"
 import type { HaEntityCfg, HaValue } from "@/data/types"
-import type { Checked } from "./check"
 import { screenNames } from "./disconnect"
 import {
   added,
@@ -23,8 +23,7 @@ import {
   screensWith,
   titleOf,
 } from "./entities"
-import { TextField } from "./Field"
-import field from "./Field.module.css"
+import field from "@/components/Field/Field.module.css"
 import styles from "./Entities.module.css"
 
 const EXAMPLE = "sensor.living_room_temperature"

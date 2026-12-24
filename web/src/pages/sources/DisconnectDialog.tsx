@@ -2,6 +2,7 @@ import { useState } from "react"
 
 import { Button } from "@/components/arc/button/button"
 import { Dialog, DialogClose, DialogContent, DialogTrigger } from "@/components/arc/dialog/dialog"
+import { SwitchRow } from "@/components/Field/Field"
 import { Disc } from "@/components/Disc/Disc"
 import { api, errorMessage } from "@/data/api"
 import { useWidgetOf } from "@/data/catalog"
@@ -9,7 +10,6 @@ import { change, failure, useConfig } from "@/data/changes"
 import { keys, queryClient } from "@/data/query-client"
 import type { SourceId, SourceStatus } from "@/data/types"
 import { disconnected, ONLY_CLEARS, onScreens, screenNames } from "./disconnect"
-import { SwitchRow } from "./Field"
 import styles from "./Settings.module.css"
 
 /** What "clear" takes away, in the words of the page. */
