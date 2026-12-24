@@ -6,7 +6,6 @@ import type { Config, NightMode, PlayStatus, ScreenCfg, ScreenStatus, Showing } 
 import { SHOWS } from "./config"
 
 const STEP = 0.1
-const SHOW_SECS = 12
 
 interface Loop {
   roles: string[]
@@ -141,7 +140,7 @@ export class Rack {
 
   play(id: string) {
     this.loops.forEach((l) => (l.hold = null))
-    this.show = { id, until: this.now + SHOW_SECS }
+    this.show = { id, until: this.now + (SHOWS.find((s) => s.id === id)?.secs ?? 12) }
   }
   hold(role: string, screen: number | undefined, secs: number) {
     this.loops.forEach((l, i) => {

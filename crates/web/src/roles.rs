@@ -232,6 +232,8 @@ pub async fn roles(State(state): State<Arc<AppState>>) -> ApiResult<Vec<RoleInfo
 pub struct ShowInfo {
     pub id: &'static str,
     pub title: &'static str,
+    /// Its length, without the transitions around it.
+    pub secs: f64,
 }
 
 pub async fn shows() -> ApiResult<Vec<ShowInfo>> {
@@ -241,6 +243,7 @@ pub async fn shows() -> ApiResult<Vec<ShowInfo>> {
             .map(|s| ShowInfo {
                 id: s.id,
                 title: s.name,
+                secs: s.secs,
             })
             .collect(),
     ))

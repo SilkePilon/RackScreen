@@ -52,4 +52,6 @@ export function strip(id: string, x = 0, width = 378): string {
   return `data:image/svg+xml,${encodeURIComponent(svg)}`
 }
 
-setShowArt((id) => strip(id, 58, 120))
+/** Where each moment looks: the first one is in the middle. */
+const MOMENTS = [58, 0, 130, 210]
+setShowArt((id, frame) => strip(id, MOMENTS[frame], 120))

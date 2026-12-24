@@ -2,7 +2,7 @@ import { useState } from "react"
 import { Play, Square } from "lucide-react"
 
 import { Roll } from "@/components/Roll/Roll"
-import { ShowArt } from "@/components/ShowArt/ShowArt"
+import { Moments, usePointed } from "@/components/ShowArt/ShowArt"
 import { playShow, stop } from "@/data/play"
 import styles from "./ShowTile.module.css"
 
@@ -18,6 +18,7 @@ export interface ShowTileProps {
 /** A show that plays on the rack at a click, and stops at the next one. */
 export function ShowTile({ id, title, left, blocked = null }: ShowTileProps) {
   const [asked, setAsked] = useState(false)
+  const { pointed, handlers } = usePointed()
   const on = left !== null
   const off = !on && blocked !== null
   const press = () => {
@@ -35,9 +36,10 @@ export function ShowTile({ id, title, left, blocked = null }: ShowTileProps) {
       title={off ? blocked : undefined}
       aria-label={`${on ? "Stop" : "Play"} ${title}`}
       onClick={press}
+      {...handlers}
     >
       <span className={styles.art}>
-        <ShowArt id={id} />
+        <Moments id={id} on={pointed} />
         <span className={styles.badge} aria-hidden="true">
           {on ? (
             <Square size={16} fill="currentColor" strokeWidth={0} />

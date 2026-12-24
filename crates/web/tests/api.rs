@@ -237,6 +237,7 @@ async fn status_has_the_documented_shape() {
     assert_eq!(body.as_array().unwrap().len(), 34);
     let (_, _, body) = send(&f.app, get("/api/shows")).await;
     assert_eq!(body[0]["id"], "freight");
+    assert_eq!(body[0]["secs"], 12.0);
 }
 
 #[tokio::test]

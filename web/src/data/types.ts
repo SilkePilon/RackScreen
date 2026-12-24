@@ -470,6 +470,8 @@ export interface History {
 export interface ShowInfo {
   id: string
   title: string
+  /** Its length, without the transitions around it. */
+  secs: number
 }
 
 export type LogLevel = "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR"

@@ -2,3 +2,23 @@
   object-fit: cover;
   image-rendering: pixelated;
 }
+.moments {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+.moments img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.moments > span {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity var(--duration-standard) linear;
+}
+.moments > [data-on] {
+  opacity: 1;
+}

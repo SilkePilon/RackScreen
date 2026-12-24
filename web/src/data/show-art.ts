@@ -1,12 +1,17 @@
-// Where the pictures of the shows come from: the best moment of each, 120 by 60
-// pixels. The mock swaps the factory, since pictures never pass through its
-// `fetch`.
+// Where the pictures of the shows come from: stills of four moments of each,
+// 120 by 60 pixels. The mock swaps the factory, since pictures never pass
+// through its `fetch`.
 
-type Factory = (id: string) => string
+type Factory = (id: string, frame: number) => string
 
-let factory: Factory = (id) => `/api/shows/${encodeURIComponent(id)}/card.png`
+let factory: Factory = (id, frame) =>
+  `/api/shows/${encodeURIComponent(id)}/card.png${frame ? `?frame=${frame}` : ""}`
 
-export const showArt: Factory = (id) => factory(id)
+/** Moments per show. */
+export const MOMENTS = 4
+
+/** The best moment of a show, or another one by its number. */
+export const showArt = (id: string, moment = 0): string => factory(id, moment)
 
 export function setShowArt(f: Factory) {
   factory = f
