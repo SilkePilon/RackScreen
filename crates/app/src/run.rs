@@ -223,7 +223,17 @@ impl Monitor {
         let roles = cfg.pickable_roles();
         self.held.retain_mut(|(role, _)| {
             let name = old.role_name(*role);
-            let now = roles.iter().find(|r| cfg.role_name(**r) == name);
+            let now = match *role {
+                // the panels know a GIF by its link, so it may be renamed
+                Role::Gif(i) => {
+                    let url = old.gifs.get(i as usize).map(|g| &g.url);
+                    roles.iter().find(|r| match r {
+                        Role::Gif(i) => cfg.gifs.get(*i as usize).map(|g| &g.url) == url,
+                        _ => false,
+                    })
+                }
+                _ => roles.iter().find(|r| cfg.role_name(**r) == name),
+            };
             now.inspect(|r| *role = **r).is_some()
         });
         self.change(Some(live), None).map(|_| ())

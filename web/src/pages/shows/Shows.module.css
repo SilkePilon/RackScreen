@@ -378,7 +378,9 @@
 /* ------------------------------------------------------ the arrangement */
 
 .panels {
-  --disc: 96px;
+  --size: 96px;
+  /* many screens on a phone: smaller, so that they stay on the page */
+  --disc: min(var(--size), calc(100% / var(--count) - 4px));
   display: flex;
   width: 100%;
   column-gap: min(
@@ -517,7 +519,7 @@
     width: 120px;
   }
   .panels {
-    --disc: 64px;
+    --size: 64px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

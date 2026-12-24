@@ -6,11 +6,9 @@ import type { RackState } from "@/data/rack"
 import type { ShowsCfg, Status } from "@/data/types"
 import { duration, numberIn } from "@/data/words"
 
-/** The shows of the rotation, in the order of the list of all. An empty list means every show. */
+/** The shows of the rotation, in the order of the list of all. Without a list it is every show; an empty one is none. */
 export function rotationOf(all: string[], list: string[] | undefined): string[] {
-  const wanted = new Set(list)
-  const some = all.filter((id) => wanted.has(id))
-  return some.length ? some : all
+  return list ? all.filter((id) => list.includes(id)) : all
 }
 
 /** The rotation with this show in or out; null when it would leave none. */
@@ -49,12 +47,13 @@ export function whyNot({ state, lost, screens }: Rack): string | null {
 
 /** When the next show comes by itself. */
 export function nextShow(
-  { enabled, every_mins }: Pick<ShowsCfg, "enabled" | "every_mins">,
+  { enabled, every_mins, list }: Pick<ShowsCfg, "enabled" | "every_mins" | "list">,
   rack: Rack,
   next: Status["next_show_secs"] | undefined
 ): string {
   if (!enabled) return "Off. A show only plays when you start one."
   if (rack.screens < 2) return "A show needs at least two screens."
+  if (list?.length === 0) return "No show is in the rotation, so none comes."
   if (rack.lost) return "RackScreen does not answer."
   switch (rack.state) {
     case "loading":

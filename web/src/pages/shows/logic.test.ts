@@ -19,12 +19,12 @@ describe("the rotation", () => {
   const all = ["a", "b", "c"]
   it("has every show when the list is empty or names none that exists", () => {
     expect(rotationOf(all, undefined)).toEqual(all)
-    expect(rotationOf(all, [])).toEqual(all)
-    expect(rotationOf(all, ["gone"])).toEqual(all)
+    expect(rotationOf(all, [])).toEqual([])
     expect(rotationOf(all, ["c", "gone", "a"])).toEqual(["a", "c"])
   })
   it("takes a show in and out, but never the last one", () => {
-    expect(toggled(all, [], "b")).toEqual(["a", "c"])
+    expect(toggled(all, undefined, "b")).toEqual(["a", "c"])
+    expect(toggled(all, [], "b")).toEqual(["b"])
     expect(toggled(all, ["c"], "a")).toEqual(["a", "c"])
     expect(toggled(all, ["b"], "b")).toBeNull()
   })
@@ -47,6 +47,7 @@ describe("when a show plays", () => {
     expect(nextShow(cfg, { ...rack, state: "asleep" }, null)).toMatch(/15 min after the screens wake up/)
     expect(nextShow({ ...cfg, enabled: false }, rack, null)).toMatch(/^Off/)
     expect(nextShow(cfg, { ...rack, state: "show" }, null)).toBe("One plays now.")
+    expect(nextShow({ ...cfg, list: [] }, rack, null)).toMatch(/^No show is in the rotation/)
   })
   it("reads the minutes and the millimetres", () => {
     expect(readMinutes(" 20 ")).toEqual({ value: 20 })
@@ -72,6 +73,7 @@ describe("a link to a GIF", () => {
     expect(linkIn(" giphy.com/gifs/dance-abc ")).toBe("https://giphy.com/gifs/dance-abc")
     expect(linkIn("http://giphy.com/gifs/abc")).toBe("https://giphy.com/gifs/abc")
     expect(linkIn("HTTPS://example.com/a.gif")).toBe("https://example.com/a.gif")
+    expect(linkIn("https://example.com/my cat.gif")).toBe("https://example.com/my%20cat.gif")
     for (const words of ["", "cat", "mr. bean", "tom & jerry", "24/7", "c++", "yes/no", "u.s.a."])
       expect(linkIn(words)).toBeNull()
   })

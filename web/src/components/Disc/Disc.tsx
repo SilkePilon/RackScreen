@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 
+import { GifImage } from "@/components/GifImage"
 import { ShowArt } from "@/components/ShowArt/ShowArt"
 import { useConfig, useValue } from "@/data/changes"
 import { pictureOf } from "@/data/catalog"
@@ -65,7 +66,12 @@ export function Disc({ size = "100%", label, className, ...what }: DiscProps) {
 
 function Picture({ widget }: { widget: string }) {
   const gifs = useValue<GifCfg[]>("gifs")
-  return <img src={pictureOf(widget, gifs)} alt="" width={480} height={480} draggable={false} />
+  const src = pictureOf(widget, gifs)
+  return widget.startsWith("gif:") ? (
+    <GifImage src={src} size={240} />
+  ) : (
+    <img src={src} alt="" width={480} height={480} draggable={false} />
+  )
 }
 
 let layers = 0

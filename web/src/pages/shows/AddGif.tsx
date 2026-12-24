@@ -16,6 +16,7 @@ import { Button } from "@/components/arc/button/button"
 import { ChipGroup } from "@/components/arc/chip-group/chip-group"
 import { SearchField } from "@/components/arc/search-field/search-field"
 import { Select } from "@/components/arc/select/select"
+import { GifImage } from "@/components/GifImage"
 import { step } from "@/components/Library/shelf"
 import { ApiError, errorMessage } from "@/data/api"
 import { placeOf } from "@/data/catalog"
@@ -385,7 +386,7 @@ function Hit({ hit, saved, tabStop, onFocus, onPick }: HitProps) {
         onFocus={onFocus}
         onClick={() => saved === null && onPick()}
       >
-        <Loop src={hit.preview} />
+        <GifImage src={hit.preview} size={104} stillClass={styles.still} lazy />
         <span className={`${shell.name} ${styles.title}`}>{title}</span>
         {saved !== null && (
           <span className={shell.from}>
@@ -394,42 +395,6 @@ function Hit({ hit, saved, tabStop, onFocus, onPick }: HitProps) {
         )}
       </button>
     </li>
-  )
-}
-
-/** A GIF that moves; only its first frame for people who do not want that. */
-function Loop({ src }: { src: string }) {
-  const still = useMedia("(prefers-reduced-motion: reduce)")
-  const canvas = useRef<HTMLCanvasElement>(null)
-  useEffect(() => {
-    if (!still) return
-    let there = true
-    const img = new Image()
-    img.referrerPolicy = "no-referrer"
-    img.onload = () => {
-      const ctx = there ? canvas.current?.getContext("2d") : null
-      if (!ctx) return
-      const side = Math.min(img.naturalWidth, img.naturalHeight)
-      const [x, y] = [(img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2]
-      ctx.drawImage(img, x, y, side, side, 0, 0, 208, 208)
-    }
-    img.src = src
-    return () => {
-      there = false
-    }
-  }, [still, src])
-  return still ? (
-    <canvas ref={canvas} className={styles.still} width={208} height={208} />
-  ) : (
-    <img
-      src={src}
-      alt=""
-      width={104}
-      height={104}
-      loading="lazy"
-      referrerPolicy="no-referrer"
-      draggable={false}
-    />
   )
 }
 

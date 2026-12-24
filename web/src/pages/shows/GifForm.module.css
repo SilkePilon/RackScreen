@@ -14,7 +14,7 @@
   justify-items: center;
   gap: var(--space-3);
 }
-.picture img {
+.picture :is(img, canvas) {
   width: 160px;
   height: 160px;
   border-radius: 50%;

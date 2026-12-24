@@ -19,7 +19,7 @@ const STEP_MS = 6000
 const PATIENCE_MS = 4000
 
 const WORDS = ["no", "one", "two", "three", "four", "five", "six"]
-const across = (screens: number) => `${WORDS[screens] ?? screens} screens`
+const across = (screens: number) => `${WORDS[screens] ?? screens} ${screens === 1 ? "screen" : "screens"}`
 
 interface HeroProps {
   show: ShowInfo

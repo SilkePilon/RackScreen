@@ -36,7 +36,7 @@ export default function Shows() {
     if (on !== null) setChosen(on)
   }
   const [first] = useState(
-    () => recentShows().find((id) => all.includes(id)) ?? rotationOf(all, list)[0] ?? null
+    () => recentShows().find((id) => all.includes(id)) ?? rotationOf(all, list)[0] ?? all[0] ?? null
   )
   const staged = shows.find((s) => s.id === chosen) ?? shows.find((s) => s.id === first) ?? shows[0]
 

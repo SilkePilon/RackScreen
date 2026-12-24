@@ -12,8 +12,9 @@ export const roleOf = (name: string) => `gif:${name}`
 /** What someone pasted as a link, whole and with https; null when it is words to search for. */
 export function linkIn(text: string): string | null {
   const t = text.trim()
-  if (!t || /\s/.test(t)) return null
-  if (/^https?:\/\//i.test(t)) return t.replace(/^https?/i, "https")
+  // an address from a file name can have spaces in it
+  if (/^https?:\/\//i.test(t)) return t.replace(/^https?/i, "https").replace(/\s+/g, "%20")
+  if (/\s/.test(t)) return null
   return /^([a-z0-9-]+\.)+[a-z]{2,}\/./i.test(t) ? `https://${t}` : null
 }
 

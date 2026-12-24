@@ -3,6 +3,7 @@ import { useRef, useState } from "react"
 import { Button } from "@/components/arc/button/button"
 import { Dialog, DialogContent } from "@/components/arc/dialog/dialog"
 import { FormField } from "@/components/arc/form-field/form-field"
+import { GifImage } from "@/components/GifImage"
 import { change, configNow } from "@/data/changes"
 import { gifNameError, gifPicture } from "@/data/gif"
 import type { GifCfg } from "@/data/types"
@@ -16,15 +17,7 @@ export function GifPicture({ url, src = gifPicture(url) }: { url: string; src?: 
   const works = src !== null && bad !== src
   return (
     <div className={styles.picture}>
-      <img
-        src={works ? src : "/gif.svg"}
-        alt=""
-        width={160}
-        height={160}
-        referrerPolicy="no-referrer"
-        draggable={false}
-        onError={() => setBad(src)}
-      />
+      <GifImage src={works ? src : "/gif.svg"} size={160} onError={() => setBad(src)} />
       {!works && (
         <p role="status">
           {src === null
