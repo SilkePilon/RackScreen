@@ -3,7 +3,7 @@
 //
 // `?mock=` starts it in a state, several with commas:
 //   offline    the Pi does not answer
-//   stopped    the service runs, the panels do not
+//   stopped    the service runs, the panels do not, until they are started
 //   readonly   the config file cannot be written
 //   empty      just installed: only the cluster and the UPS, no history, no GIFs
 //   attention  the printer, on Screen 2, does not answer
@@ -45,7 +45,7 @@ import { tailscaleRoute } from "./tailscale"
 
 const params = new URLSearchParams(location.search)
 const empty = mockHas("empty")
-const stopped = mockHas("stopped")
+let stopped = mockHas("stopped")
 const readonly = mockHas("readonly")
 const attention = mockHas("attention")
 const FIX_HINT = "Run `sudo rackscreen install` once to let the web UI save the config"
@@ -625,7 +625,7 @@ async function handle(method: string, path: string, body: unknown, headers: Head
   const pwr = powerRoute(method, p, b, state.config.power.mode)
   if (pwr) return json(...pwr)
 
-  if (stopped && method === "POST" && p.startsWith("/control/"))
+  if (stopped && method === "POST" && p.startsWith("/control/") && p !== "/control/restart")
     return json(503, { error: "the monitor is not running" })
 
   const now = Date.now()
@@ -744,6 +744,7 @@ async function handle(method: string, path: string, body: unknown, headers: Head
       rack().night = b.mode as NightMode
       return json(200, { ok: true, applied: true })
     case "POST /control/restart":
+      stopped = false
       state.restartingUntil = now + 1500
       state.monitorSince = Math.floor(now / 1000) + 1
       pushLog("INFO", "monitor: restart requested from the web UI")
@@ -912,7 +913,6 @@ class MockLive implements LiveSocket {
         return
       }
       this.onopen?.(new Event("open"))
-      if (stopped) return
       this.timer = setInterval(() => void this.tick(), 1000 / 8)
     }, 300)
   }
@@ -921,7 +921,7 @@ class MockLive implements LiveSocket {
     clearInterval(this.timer)
   }
   private async tick() {
-    if (this.busy) return
+    if (this.busy || (stopped && !state.offline)) return
     if (state.offline) {
       this.close()
       this.onclose?.(new CloseEvent("close"))

@@ -57,7 +57,10 @@ export function onUnauthorized(fn: Listener) {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** A Pi that lost its power does not refuse a report, it just never answers. */
+const STATUS_MS = 4000
+
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" }
   if (method !== "GET") headers["X-RackScreen"] = "1"
   if (body !== undefined) headers["Content-Type"] = "application/json"
@@ -67,6 +70,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       method,
       headers,
       credentials: "same-origin",
+      signal,
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch {
@@ -94,7 +98,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return data as T
 }
 
-const get = <T>(path: string) => request<T>("GET", path)
+const get = <T>(path: string, signal?: AbortSignal) => request<T>("GET", path, undefined, signal)
 const post = <T>(path: string, body?: unknown) => request<T>("POST", path, body ?? {})
 const put = <T>(path: string, body: unknown) => request<T>("PUT", path, body)
 const patch = <T>(path: string, body: unknown) => request<T>("PATCH", path, body)
@@ -105,7 +109,7 @@ export const api = {
   logout: () => post<{ ok: true }>("/auth/logout"),
 
   info: () => get<Info>("/info"),
-  status: () => get<Status>("/status"),
+  status: () => get<Status>("/status", AbortSignal.timeout(STATUS_MS)),
   roles: () => get<RoleInfo[]>("/roles"),
   shows: () => get<ShowInfo[]>("/shows"),
   sources: () => get<{ sources: SourceStatus[] }>("/sources").then((r) => r.sources),

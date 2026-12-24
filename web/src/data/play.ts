@@ -48,6 +48,9 @@ export const playGif = (name: string): Promise<void> =>
 /** End the running show and every held widget. */
 export const stop = (): Promise<void> => ask(api.stop)
 
+/** Get stopped panels going again. */
+export const startPanels = (): Promise<void> => ask(api.restart, "The panels are starting")
+
 /** What is on now, with the seconds it had left at the report. */
 export function playing(status: Status): (PlayStatus & { screen: number | null }) | null {
   if (status.play) return { ...status.play, screen: null }
