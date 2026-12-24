@@ -1,8 +1,76 @@
-.rack {
+.heads {
+  --disc: clamp(96px, 11.4vw, 164px);
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-4);
-  margin: var(--space-8) 0 0;
+  grid-template-columns: repeat(var(--screens), minmax(0, 1fr));
+  gap: var(--space-8);
+  margin: 32px 0 28px;
   padding: 0;
   list-style: none;
+}
+.heads li {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-6);
+}
+.now {
+  min-width: 0;
+}
+.now h2 {
+  overflow: hidden;
+  font-size: var(--text-lg);
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+}
+.now p {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+.now p + p {
+  color: var(--text-muted);
+}
+
+.tabs {
+  --disc-shadow: var(--disc-shadow-sm);
+  display: grid;
+  grid-template-columns: repeat(var(--screens), minmax(0, 1fr));
+  margin: var(--space-5) -6px var(--space-5);
+}
+.tabs button {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  padding: 8px 6px 10px;
+  border: 0;
+  border-radius: 18px;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: var(--text-sm);
+  touch-action: manipulation;
+}
+.tabs button[aria-selected="true"] {
+  color: var(--foreground);
+  font-weight: 500;
+}
+.tabs i {
+  position: absolute;
+  inset: 0;
+  background: var(--surface-muted);
+}
+.tabs button > span:last-child {
+  position: relative;
+}
+
+@media (max-width: 1100px) {
+  .heads li {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-4);
+  }
+  .now {
+    max-width: 100%;
+  }
 }

@@ -1,0 +1,666 @@
+.hint {
+  display: flex;
+  min-height: 28px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-5);
+  margin-bottom: var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.hint span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* ---------------------------------------------------------------- all screens */
+
+.wide {
+  display: grid;
+  grid-template-columns: 108px minmax(0, 1fr) 60px;
+  border-top: 1px solid var(--border);
+}
+.names,
+.adds {
+  display: grid;
+  align-content: start;
+  grid-auto-rows: var(--lane);
+  padding-top: var(--ruler);
+}
+.names > div {
+  display: grid;
+  align-content: center;
+  justify-items: start;
+}
+.adds {
+  place-items: center end;
+}
+.screen {
+  display: grid;
+  gap: 1px;
+  margin-left: -10px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+.screen b {
+  font-weight: 500;
+  line-height: 1.35;
+}
+.screen > span {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.screen svg {
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+}
+.screen:focus-visible svg,
+.screen[data-state="open"] svg {
+  opacity: 1;
+}
+.screen[data-state="open"],
+.names [data-target] .screen {
+  background: var(--surface-muted);
+}
+.time {
+  width: 288px;
+}
+.time p {
+  margin-top: var(--space-3);
+  color: var(--text-secondary);
+}
+
+/* A held block may go over the edge a little, but the page does not get wider for it. */
+.scroller {
+  min-width: 0;
+  margin-inline: -8px;
+  padding-inline: 8px;
+  overflow-x: clip;
+}
+.scroller[data-long] {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  padding-bottom: var(--space-3);
+  scrollbar-color: var(--border-strong) transparent;
+  scrollbar-width: thin;
+}
+.area {
+  position: relative;
+}
+.wide .area {
+  height: calc(var(--ruler) + var(--lane) * var(--lanes));
+}
+.area[data-busy="move"] {
+  cursor: grabbing;
+}
+.area[data-busy="size"] {
+  cursor: ew-resize;
+}
+.area[data-busy] .block {
+  cursor: inherit;
+}
+.lines i {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: var(--border-subtle);
+}
+.lines i:last-child {
+  display: none;
+}
+.ruler {
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--ruler);
+  user-select: none;
+}
+.ruler i {
+  position: absolute;
+  bottom: 6px;
+  width: 1px;
+  height: 5px;
+  background: var(--border-strong);
+}
+.ruler i[data-major] {
+  height: 9px;
+  background: var(--text-muted);
+}
+.ruler span {
+  position: absolute;
+  bottom: 13px;
+  left: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  transform: translateX(-50%);
+}
+.ruler i:first-child span {
+  transform: none;
+}
+
+/* ---------------------------------------------------------------- a block */
+
+.block {
+  --fill: color-mix(in oklab, var(--c) var(--tint), var(--background));
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 0;
+  border: 0;
+  border-radius: 36px;
+  background: var(--fill);
+  color: var(--foreground);
+  container-type: inline-size;
+  cursor: grab;
+  text-align: left;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-touch-callout: none;
+  transition:
+    background-color var(--duration-considered) var(--ease-standard),
+    box-shadow var(--duration-standard) var(--ease-standard);
+}
+.block[data-fixed] {
+  cursor: pointer;
+}
+.block[data-now] {
+  --fill: color-mix(in oklab, var(--c) var(--tint-on), var(--background));
+}
+.block[data-lack="passed"] {
+  --fill: var(--surface-muted);
+  background: repeating-linear-gradient(
+    135deg,
+    var(--fill) 0 7px,
+    color-mix(in oklab, var(--foreground) 9%, var(--fill)) 7px 8px
+  );
+}
+.block[data-open] {
+  z-index: 3;
+  box-shadow: 0 0 0 2px var(--foreground);
+}
+.block[data-sizing] {
+  z-index: 4;
+}
+.block[data-landing] {
+  z-index: 5;
+}
+.block[data-lifted] {
+  --fill: color-mix(in oklab, var(--c) var(--tint-on), var(--surface-raised));
+  z-index: 6;
+  box-shadow: var(--shadow-floating);
+}
+.face {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  flex: none;
+  margin-left: 8px;
+  border-radius: 50%;
+  background: oklch(0% 0 0);
+  object-fit: cover;
+  pointer-events: none;
+}
+.block[data-lack="passed"] .face {
+  filter: grayscale(1);
+  opacity: 0.4;
+}
+.words {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 1px;
+  padding-right: 22px;
+  pointer-events: none;
+}
+.words b {
+  overflow: hidden;
+  font-weight: 500;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.secs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.3;
+}
+/* the marker goes behind the letters, not through them */
+.block[data-now] .words {
+  text-shadow:
+    0 0 2px var(--fill),
+    0 0 2px var(--fill),
+    0 0 3px var(--fill),
+    0 0 4px var(--fill),
+    0 0 4px var(--fill);
+}
+.block[data-lack="passed"] .words b {
+  color: var(--text-secondary);
+}
+.edge {
+  position: absolute;
+  inset: 0 -2px 0 auto;
+  display: grid;
+  width: 20px;
+  place-items: center;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.edge::after {
+  width: 4px;
+  height: 24px;
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--c) 55%, var(--foreground));
+  content: "";
+  opacity: 0.35;
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    height var(--duration-spring) var(--ease-spring);
+}
+.block[data-sizing] .edge::after {
+  height: 36px;
+  opacity: 1;
+}
+.grip {
+  display: grid;
+  width: 48px;
+  flex: none;
+  align-self: stretch;
+  place-items: center;
+  color: var(--text-muted);
+  touch-action: none;
+}
+.tip {
+  position: absolute;
+  z-index: 1;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  padding: 0 10px;
+  border-radius: 13px;
+  background: var(--foreground);
+  color: var(--background);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 26px;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 4px);
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    transform var(--duration-spring) var(--ease-spring);
+  visibility: hidden;
+  white-space: nowrap;
+}
+.tip[data-always] {
+  opacity: 1;
+  transform: translate(-50%, 0);
+  visibility: visible;
+}
+.marker {
+  position: absolute;
+  top: -8px;
+  bottom: -8px;
+  left: -1px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--foreground);
+  pointer-events: none;
+  transition: opacity var(--duration-standard) var(--ease-standard);
+}
+.marker::before {
+  position: absolute;
+  top: -1px;
+  left: -4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--foreground);
+  content: "";
+}
+.marker[data-paused] {
+  opacity: 0.35;
+}
+
+/* What a short time leaves room for. */
+@container (max-width: 150px) {
+  .wide .face,
+  .wide .again img {
+    width: 44px;
+    height: 44px;
+  }
+  .words {
+    margin-left: -4px;
+    padding-right: 14px;
+  }
+  .words b {
+    font-size: var(--text-sm);
+  }
+}
+@container (max-width: 116px) {
+  .wide .face {
+    position: absolute;
+    top: 7px;
+    left: 50%;
+    width: 40px;
+    height: 40px;
+    margin: 0;
+    translate: -50% 0;
+  }
+  .wide .words {
+    position: absolute;
+    inset: auto 8px 6px;
+    display: block;
+    margin: 0;
+    padding: 0;
+    text-align: center;
+  }
+  .wide .words b {
+    display: block;
+    font-size: 11px;
+  }
+  .wide .secs {
+    display: none;
+  }
+}
+
+/* ---------------------------------------------------------------- around the blocks */
+
+.slot,
+.again,
+.blank {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 36px;
+  transition:
+    transform var(--duration-spring) var(--ease-spring),
+    width var(--duration-spring) var(--ease-spring),
+    height var(--duration-spring) var(--ease-spring);
+}
+.slot {
+  border: 1.5px dashed var(--text-muted);
+}
+.slot[data-keys] {
+  opacity: 0;
+}
+.area[data-tight] :is(.again, .blank) {
+  transition: none;
+}
+.again,
+.blank {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  overflow: hidden;
+  border: 1.5px dashed var(--border-strong);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+.again {
+  container-type: inline-size;
+}
+.again img {
+  flex: none;
+  margin-left: 6.5px;
+  border-radius: 50%;
+  opacity: 0.3;
+}
+.blank {
+  justify-content: center;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-weight: 500;
+  touch-action: manipulation;
+}
+.blank:active {
+  background: var(--surface-muted);
+}
+
+/* ---------------------------------------------------------------- one screen */
+
+.tallHead {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+}
+.tallHead .screen {
+  min-height: 44px;
+  flex: none;
+  align-content: center;
+  margin: 0 -10px 0 0;
+}
+.tallHead .screen svg {
+  opacity: 1;
+}
+.tall {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+}
+.clocks {
+  position: relative;
+  user-select: none;
+}
+.clocks i {
+  position: absolute;
+  top: 0;
+  left: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.tall .scroller {
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+}
+.tall .block {
+  border-radius: 28px;
+  touch-action: pan-y;
+}
+.tall .face {
+  width: 44px;
+  height: 44px;
+  margin-left: 6px;
+}
+.tall .words {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 0;
+}
+.tall .block[data-fixed] .words {
+  padding-right: var(--space-5);
+}
+.tall .secs {
+  flex: none;
+  align-self: center;
+}
+.tall .edge {
+  inset: auto 48px -4px;
+  width: auto;
+  height: 20px;
+  cursor: ns-resize;
+}
+.tall .edge::after {
+  width: 28px;
+  height: 4px;
+}
+.tall .marker {
+  inset: -1px -6px auto;
+  width: auto;
+  height: 2px;
+  /* level with the letters, it would strike them through */
+  background: color-mix(in oklab, var(--foreground) 30%, transparent);
+}
+.tall .marker::before {
+  top: -4px;
+  left: -5px;
+}
+.tall :is(.slot, .again, .blank) {
+  border-radius: 28px;
+}
+.tall .again img {
+  width: 44px;
+  height: 44px;
+  margin-left: 4.5px;
+}
+.more {
+  grid-column: 2;
+  padding-top: var(--space-4);
+}
+.more > * {
+  width: 100%;
+}
+.scrim {
+  position: fixed;
+  z-index: 70;
+  inset: 0;
+  background: var(--scrim);
+}
+.sheet {
+  position: fixed;
+  z-index: 71;
+  inset: auto 0 0;
+  max-width: 560px;
+  max-height: calc(100dvh - 40px);
+  margin-inline: auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-6) var(--space-5) calc(var(--space-6) + env(safe-area-inset-bottom));
+  border: solid var(--border);
+  border-width: 1px 0 0;
+  border-radius: var(--radius-surface) var(--radius-surface) 0 0;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-floating);
+}
+.scrim[data-state="open"] {
+  animation: fade var(--duration-standard) var(--ease-standard);
+}
+.sheet[data-state="open"] {
+  animation: sheet 360ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+.scrim[data-state="closed"] {
+  animation: fade 220ms var(--ease-exit) reverse forwards;
+}
+.sheet[data-state="closed"] {
+  pointer-events: none;
+  animation: sheet 220ms var(--ease-in-out) reverse forwards;
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes sheet {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@container (max-width: 58px) {
+  .wide .face {
+    top: 50%;
+    width: min(40px, calc(100cqw - 4px));
+    height: auto;
+    aspect-ratio: 1;
+    translate: -50% -50%;
+  }
+  .wide .words {
+    display: none;
+  }
+}
+@container (max-width: 164px) {
+  .again span {
+    display: none;
+  }
+}
+@container (max-width: 116px) {
+  .block:focus-visible .tip {
+    opacity: 1;
+    transform: translate(-50%, 0);
+    visibility: visible;
+  }
+  .wide .edge {
+    width: min(14px, 45cqw);
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  .screen:hover,
+  .blank:hover {
+    background: var(--surface-muted);
+  }
+  .blank:hover {
+    color: var(--foreground);
+  }
+  .screen:hover svg {
+    opacity: 1;
+  }
+  .area:not([data-busy]) .block:not([data-lack="passed"]):hover {
+    --fill: color-mix(in oklab, var(--c) calc(var(--tint) + 7%), var(--background));
+  }
+  .area:not([data-busy]) .block[data-now]:hover {
+    --fill: color-mix(in oklab, var(--c) calc(var(--tint-on) + 5%), var(--background));
+  }
+  .area:not([data-busy]) .block:hover .edge::after {
+    opacity: 0.6;
+  }
+  .area:not([data-busy]) .edge:hover::after {
+    height: 36px;
+    opacity: 1;
+  }
+  .tall .area:not([data-busy]) .edge:hover::after {
+    height: 4px;
+  }
+  @container (max-width: 116px) {
+    .area:not([data-busy]) .block:hover .tip {
+      opacity: 1;
+      transform: translate(-50%, 0);
+      visibility: visible;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .slot,
+  .again,
+  .blank,
+  .edge::after,
+  .tip {
+    transition: none;
+  }
+  .scrim,
+  .sheet {
+    animation: none !important;
+  }
+}

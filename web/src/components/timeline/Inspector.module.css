@@ -1,0 +1,97 @@
+.inspector {
+  display: grid;
+  gap: var(--space-5);
+  font-size: var(--text-sm);
+}
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.head > div {
+  min-width: 0;
+}
+.head h2 {
+  font-size: var(--text-xl);
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+.head p {
+  margin-top: 2px;
+  color: var(--text-secondary);
+}
+.head a {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: -6px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.lack {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4) var(--space-3) var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--warning-soft, var(--surface-muted));
+}
+.lack[data-passed] {
+  background: var(--surface-muted);
+}
+.lack svg {
+  flex: none;
+  margin-top: 2px;
+}
+.lack a {
+  font-weight: 500;
+  text-underline-offset: 3px;
+}
+.fields {
+  display: grid;
+  gap: var(--space-4);
+}
+.field {
+  display: grid;
+  gap: var(--space-2);
+}
+.field > span {
+  font-weight: 500;
+}
+.follow {
+  display: block;
+  margin-top: var(--space-2);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  text-align: left;
+}
+button.follow {
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+  touch-action: manipulation;
+}
+.note {
+  color: var(--text-secondary);
+}
+.actions {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.actions:empty {
+  display: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .head a:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  button.follow:hover {
+    color: var(--foreground);
+    text-decoration-color: currentColor;
+  }
+}
