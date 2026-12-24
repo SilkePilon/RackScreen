@@ -59,11 +59,24 @@ never contain it.
 - `src/components/`: what more than one page uses. `Page` is the container of
   every page, `States` has loading, empty, offline, stopped and read-only, and
   the large live `Disc` of a screen travels from page to page by itself.
+- `src/components/Library/`: the widget library, a dialog that is a sheet on a
+  phone. It says which widget was picked; what happens with it is up to the
+  page. `purpose="now"` dims what cannot show at this moment, `"loop"` only
+  what is not set up yet. A dimmed widget leads to its source.
+- `src/components/LoopLine/`, `ShowTile/`, `Roll/`: the loop of a screen as a
+  line, a show that plays at a click, and a number whose digits roll.
+- `src/pages/home/`: Home. The logic is apart from the drawing: `tape.ts` (what
+  comes on each screen), `health.ts` (the line at the top) and `day.ts` (the
+  charts).
 - `src/data/api.ts`, `types.ts`, `queries.ts`: the typed client and a hook per
   endpoint. Every request that is not a GET sends `X-RackScreen: 1`.
 - `src/data/changes.ts`: the only way to change the config. A change shows at
   once, is sent in order and can be undone (`edit-queue.ts` has the logic).
 - `src/data/clock.ts`: where each screen is in its loop between two reports.
+- `src/data/rack.ts`: the screens with their loops and the last report, and what
+  the rack as a whole does (`useRack`). `useRackTick` in `src/app/lost.ts` is
+  the clock for it, which stands still while the Pi does not answer.
+- `src/data/recent-shows.ts`: the shows that played last, for Quick play.
 - `src/data/catalog.ts`: names, sources and pictures of widgets, the fields of
   each source, and the page of every setting for search.
 - `src/data/settings.ts`: title, help text and default of each setting.

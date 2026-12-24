@@ -1,5 +1,7 @@
 import { expect, test as base, type Page } from "@playwright/test"
 
+export type { Page }
+
 /** Every test fails when the page logs an error, unless it says that it expects one. */
 export const test = base.extend<{ errors: string[] }>({
   errors: [
