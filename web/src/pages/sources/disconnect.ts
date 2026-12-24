@@ -30,7 +30,7 @@ const OWN: Partial<Record<SourceId, SettingPath[]>> = {
   homeassistant: ["homeassistant.url", "homeassistant.token"],
   github: ["github.token"],
   "ai-models": ["ai_models.api_key"],
-  "gif-search": ["gif_search.giphy_key", "gif_search.tenor_key"],
+  "gif-search": ["gif_search.giphy_key"],
 }
 
 export function disconnected(id: SourceId, clear: boolean): Set {

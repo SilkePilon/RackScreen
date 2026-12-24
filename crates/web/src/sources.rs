@@ -345,9 +345,8 @@ fn setup(id: &str, cfg: &Config, status: &StatusSnapshot) -> Setup {
             "ai_models.api_key",
         )]),
         "portwatch" => Setup::Ready,
-        "gif-search" if filled(&cfg.gif_search.giphy_key) || filled(&cfg.gif_search.tenor_key) => {
-            Setup::Ready
-        }
+        // the search of Tenor closed in June 2026, so its key gives nothing
+        "gif-search" if filled(&cfg.gif_search.giphy_key) => Setup::Ready,
         _ => Setup::Off,
     }
 }

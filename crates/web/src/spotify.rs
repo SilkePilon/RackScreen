@@ -70,8 +70,11 @@ pub async fn login(State(state): State<Arc<AppState>>) -> ApiResult<Value> {
             created: Instant::now(),
         });
     }
-    let url = pending.as_ref().expect("just set").login.url.clone();
-    Ok(Json(json!({ "url": url })))
+    let p = pending.as_ref().expect("just set");
+    let left = SPOTIFY_LOGIN_TTL.saturating_sub(p.created.elapsed());
+    Ok(Json(
+        json!({ "url": p.login.url, "expires_in": left.as_secs() }),
+    ))
 }
 
 #[derive(Deserialize)]

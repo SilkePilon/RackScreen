@@ -1,4 +1,4 @@
-import { expect, offline, PHONE, search, option, storedLoop, test, type Page } from "./app.ts"
+import { dock, expect, offline, PHONE, search, option, storedLoop, test, type Page } from "./app.ts"
 
 const row = (page: Page, id: string) => page.locator(`#source-${id}`)
 const panel = (page: Page) => page.getByRole("region", { name: "Needs attention" })
@@ -62,7 +62,7 @@ test.describe("a problem", () => {
     await expect(ha).toContainText("Home Assistant has no entity light.old_lamp.")
     await expect(ha).toContainText("Old lamp on Screen 4 gets no data.")
     await ha.getByRole("button", { name: "Remove the entity" }).click()
-    await expect(ha).toContainText("Screen 4 shows it. It goes there too.")
+    await expect(ha).toContainText("Screen 4 shows it. It leaves that loop too.")
     await ha.getByRole("button", { name: "Remove", exact: true }).click()
     await expect.poll(() => storedLoop(page, 3)).not.toContain("ha:old-lamp")
     await undo(page).click()
@@ -160,12 +160,44 @@ test.describe("settings", () => {
 
   test("a location is pasted as it comes from a map", async ({ page }) => {
     await open(page, "/sources/weather?mock=empty")
-    await row(page, "weather").getByLabel("Latitude").fill("51.9244, 4.4777")
+    const latitude = row(page, "weather").getByLabel("Latitude")
+    // typed: nothing is saved before the end
+    await latitude.pressSequentially("51.9244, 4.4")
+    expect(await stored(page, "location")).toEqual({ lat: null, lon: null })
+    await latitude.pressSequentially("777")
+    await latitude.press("Enter")
     await expect.poll(() => stored(page, "location")).toEqual({ lat: 51.9244, lon: 4.4777 })
     await expect(connected(page).getByRole("button", { name: /^Weather and sky/ })).toHaveAttribute(
       "aria-expanded",
       "true"
     )
+  })
+
+  test("a paste of both numbers is saved at once", async ({ page }) => {
+    await open(page, "/sources/weather")
+    await row(page, "weather")
+      .getByLabel("Longitude")
+      .evaluate((el) => {
+        const clipboardData = new DataTransfer()
+        clipboardData.setData("text", "51.9244, 4.4777")
+        el.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }))
+      })
+    await expect.poll(() => stored(page, "location")).toEqual({ lat: 51.9244, lon: 4.4777 })
+  })
+
+  test("half a key is not saved when another window is opened", async ({ page }) => {
+    await open(page, "/sources/github")
+    await row(page, "github")
+      .getByRole("button", { name: /^Replace the/ })
+      .click()
+    const input = page.locator("#github-token input")
+    await input.fill("half")
+    // as a browser does it: the field stays the active one
+    await input.evaluate((el) => el.dispatchEvent(new FocusEvent("focusout", { bubbles: true })))
+    await expect(input).toHaveValue("half")
+    expect(await secret(page, "github.token")).toBe("mock")
+    await input.blur()
+    await expect.poll(() => secret(page, "github.token")).toBe("half")
   })
 
   test("the browser gives the location where it can", async ({ page, context }) => {
@@ -253,6 +285,32 @@ test.describe("Spotify", () => {
     await expect(spotify).toContainText("This code is older than 10 minutes")
     await spotify.getByRole("button", { name: "New code" }).click()
     await expect(spotify.getByRole("button", { name: "Open Spotify" })).toBeVisible()
+  })
+
+  test("knows how old a code is that was made before", async ({ page }) => {
+    await page.clock.install()
+    await toLogin(page)
+    await page.clock.fastForward("09:00")
+    const spotify = row(page, "spotify")
+    await dock(page).getByRole("link", { name: "Home" }).click()
+    await expect(spotify).toHaveCount(0)
+    await page.goBack()
+    await expect(page.getByAltText("QR code of the Spotify login")).toBeVisible()
+    // the page asks the Pi for the login again
+    await page.clock.runFor(3000)
+    await page.clock.fastForward("01:05")
+    await expect(spotify).toContainText("This code is older than 10 minutes")
+  })
+
+  test("makes a new link for another client ID", async ({ page }) => {
+    await open(page, "/sources?mock=trouble")
+    const spotify = panel(page).getByRole("article", { name: "Spotify" })
+    await expect(spotify.getByAltText("QR code of the Spotify login")).toBeVisible()
+    await spotify.getByRole("button", { name: "All settings" }).click()
+    const before = await spotify.getByAltText("QR code of the Spotify login").getAttribute("src")
+    await spotify.getByLabel("Client ID").fill("00000000000000000000000000000000")
+    await page.keyboard.press("Enter")
+    await expect(spotify.getByAltText("QR code of the Spotify login")).not.toHaveAttribute("src", before!)
   })
 
   test("asks a phone to open the page, not to scan itself", async ({ page }) => {
@@ -368,6 +426,41 @@ test.describe("Home Assistant", () => {
     await page.keyboard.press("Enter")
     await expect.poll(() => storedLoop(page, 3)).toContain("ha:hall")
     expect(await storedLoop(page, 3)).not.toContain("ha:old-lamp")
+    // the row is still the same one, with the keyboard in it
+    await expect(ha.getByLabel("Name in the config")).toBeFocused()
+  })
+
+  test("the keyboard stays near what it did", async ({ page }) => {
+    await open(page, "/sources/homeassistant?mock=trouble")
+    const ha = panel(page).getByRole("article", { name: "Home Assistant" })
+    const all = ha.getByRole("button", { name: "All settings" })
+    if (await all.isVisible()) await all.click()
+    const add = ha.getByRole("button", { name: "Add an entity" })
+    await add.click()
+    await expect(ha.getByLabel("Entity ID").last()).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(add).toBeFocused()
+    const remove = ha.getByRole("button", { name: "Remove Old lamp" })
+    await remove.click()
+    await page.keyboard.press("Escape")
+    await expect(remove).toBeFocused()
+  })
+
+  test("a ring that is wrong is not left out in silence", async ({ page }) => {
+    await open(page, "/sources/homeassistant")
+    const ha = row(page, "homeassistant")
+    await ha.getByRole("button", { name: "Add an entity" }).click()
+    await ha.getByLabel("Entity ID").fill("sensor.washing_machine_power")
+    const form = ha.locator("form")
+    await form.getByRole("button", { name: "More" }).click()
+    await form.getByLabel("Ring from").fill("40")
+    await form.getByLabel("Ring to").fill("10")
+    await form.getByRole("button", { name: "Add", exact: true }).click()
+    await expect(form).toContainText("The end has to be more than the start.")
+    expect((await stored(page, "homeassistant")).entities).toHaveLength(1)
+    await form.getByLabel("Ring to").fill("90")
+    await form.getByRole("button", { name: "Add", exact: true }).click()
+    await expect.poll(async () => (await stored(page, "homeassistant")).entities).toHaveLength(2)
   })
 })
 

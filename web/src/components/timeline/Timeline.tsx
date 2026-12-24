@@ -118,6 +118,7 @@ function useBoard() {
 /** The loops of the screens on one scale, to move, pull, add and take out. */
 export function Timeline({ screens, state, only, heading }: Props) {
   const { cfg, loops, edit } = useBoard()
+  const { homeassistant } = useConfig()
   const widgetOf = useWidgetOf()
   const { data: status } = useStatus()
   const { data: sources } = useSources()
@@ -547,7 +548,7 @@ export function Timeline({ screens, state, only, heading }: Props) {
   const lacks = new Map(
     [...new Set(loops.flat().map((x) => entryRole(x.entry)))].map((role) => [
       role,
-      lackOf(widgetOf(role), sources, status),
+      lackOf(widgetOf(role), sources, status, homeassistant.entities ?? []),
     ])
   )
   const passed = (item: Item) => lacks.get(entryRole(item.entry))?.passed ?? false
@@ -864,7 +865,9 @@ function Details({ role, ...rest }: DetailsProps) {
   const widget = useWidgetOf()(role)
   const { data: sources } = useSources()
   const { data: status } = useStatus()
-  return <Inspector widget={widget} lack={lackOf(widget, sources, status)} {...rest} />
+  const { homeassistant } = useConfig()
+  const lack = lackOf(widget, sources, status, homeassistant.entities ?? [])
+  return <Inspector widget={widget} lack={lack} {...rest} />
 }
 
 /** What a hand or the keys can do here, for the one that is used. */

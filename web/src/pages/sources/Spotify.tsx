@@ -19,8 +19,6 @@ import field from "./Field.module.css"
 import styles from "./Login.module.css"
 
 const REDIRECT = "http://127.0.0.1:8888/callback"
-/** How long the Pi takes the answer to a login. */
-const LOGIN_MS = 10 * 60_000
 
 const askAgain = () =>
   Promise.all([keys.spotify, keys.sources].map((queryKey) => queryClient.invalidateQueries({ queryKey })))
@@ -142,7 +140,7 @@ export function SpotifyLogin({ first = 1, onDone }: { first?: number; onDone: ()
   const login = useQuery({
     queryKey: keys.spotifyLogin,
     queryFn: api.spotifyLogin,
-    staleTime: LOGIN_MS,
+    staleTime: Infinity,
     refetchOnMount: "always",
     retry: false,
   })
@@ -150,7 +148,9 @@ export function SpotifyLogin({ first = 1, onDone }: { first?: number; onDone: ()
   const { data, dataUpdatedAt } = login
   useEffect(() => {
     if (!data) return
-    const timer = setTimeout(() => setOld(dataUpdatedAt), LOGIN_MS - (Date.now() - dataUpdatedAt))
+    // the Pi gives the same link again while it works, so it can be older than this page
+    const left = data.expires_in * 1000 - (Date.now() - dataUpdatedAt)
+    const timer = setTimeout(() => setOld(dataUpdatedAt), left)
     return () => clearTimeout(timer)
   }, [data, dataUpdatedAt])
   const expired = old === dataUpdatedAt && !!data

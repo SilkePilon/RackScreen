@@ -63,10 +63,12 @@ describe("settings", () => {
   })
 
   it("that are secret are never plain fields", () => {
+    // one is on Settings, and the search of Tenor closed in June 2026
+    const elsewhere = ["web.password", "gif_search.tenor_key"]
     const secret = sources.flatMap((s) =>
       s.fields.filter((f) => f.kind === "secret").map((f) => f.path as string)
     )
-    expect(secret.sort()).toEqual(SECRET_PATHS.filter((p) => p !== "web.password").sort())
+    expect(secret.sort()).toEqual(SECRET_PATHS.filter((p) => !elsewhere.includes(p)).sort())
   })
 
   // the paths that `GET /api/sources` names in `field`

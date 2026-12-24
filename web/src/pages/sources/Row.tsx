@@ -143,7 +143,7 @@ function Open({ source, onTry }: { source: SourceStatus; onTry: () => void }) {
         )}
         {source.id === "gif-search" && (
           <p className={styles.quiet}>
-            Search GIPHY and Tenor on Shows, and play what you find on all the screens. One key is enough.
+            Search GIPHY on Shows, and play what you find on all the screens. A key is free.
           </p>
         )}
       </div>
