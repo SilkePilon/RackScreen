@@ -286,7 +286,7 @@ shows:
 
     rackscreen play storm      # a show id, or: rackscreen play random
 
-It drops the request in the service user's `~/.local/state/rackscreen/play` (run it as that user, or with `sudo` from their login); the service picks it up within a second. The **Shows** page of the web UI has the same settings, every show as a card and a **Play now** button.
+It drops the request in the service user's `~/.local/state/rackscreen/play` (run it as that user, or with `sudo` from their login); the service picks it up within a second. The **Shows** page of the web UI has the same settings, a picture of every show and a **Play** button for each.
 
 ## Install
 
@@ -299,7 +299,7 @@ It downloads the latest `aarch64` release and runs `sudo rackscreen install`: th
 > [!NOTE]
 > Enabling SPI edits the boot files, so reboot the Pi afterwards before the panels light up.
 
-To upgrade, press **Update** on the web UI's System page, re-run the one-liner, or run `sudo rackscreen update`. It downloads the latest release, verifies its minisign signature against the public key built into the binary (a release that is unsigned, signed with another key or signed for another version is not installed), swaps `/usr/local/bin/rackscreen` and restarts the service; `rackscreen update --check` only reports (exit 0 up to date, 1 update available, 2 unknown). Your config is left alone either way.
+To upgrade, press **Update** under Updates on the web UI's Settings page, re-run the one-liner, or run `sudo rackscreen update`. It downloads the latest release, verifies its minisign signature against the public key built into the binary (a release that is unsigned, signed with another key or signed for another version is not installed), swaps `/usr/local/bin/rackscreen` and restarts the service; `rackscreen update --check` only reports (exit 0 up to date, 1 update available, 2 unknown). Your config is left alone either way.
 
 Config is YAML at `/etc/rackscreen/config.yaml`, with the defaults in [`config.example.yaml`](config.example.yaml). The kubeconfig defaults to `~/k8s-monitor.yaml` of the service user. Upgrading from v0.1: `~/.config/rackscreen/config.toml` is no longer read, so re-enter your settings in the web UI.
 
@@ -307,15 +307,18 @@ Config is YAML at `/etc/rackscreen/config.yaml`, with the defaults in [`config.e
 
 The running service serves a website on port 8740 (`web:` in the config; `bind: 127.0.0.1` keeps it local, `password` asks for a login once per browser). Open **http://&lt;pi&gt;:8740** from any device on the LAN; `rackscreen` with no arguments prints the address. No CDN, no internet needed: the frontend is built into the binary.
 
-- **Overview** — the four panels mirrored live (what the glass shows, as PNG frames over a WebSocket), each with its current role, cycle progress and a quick role switch; identify (every panel shows its number), play a show, night auto/on/off, restart; summary tiles (cluster CPU, memory, pods, nodes, alerts, weather, now playing, ...), link health and an update banner.
-- **Screens** — per screen the role list (drag to reorder, add from a picker grouped by category with a hint when a role needs a setting), the cycle interval and presets.
-- **Calibrate** — rotate 0/90/180/270 and mirror per screen with the test pattern on the glass; the advanced section has the SPI bus, CS, DC, RST and clock.
-- **Integrations** — Cluster (kubeconfig, Prometheus, Argo CD, qBittorrent), Energy, Sky (location, weather, rain, ISS), Media & Jellyfin, Spotify (client ID and the login flow with a link, a QR code and the paste field), GitHub and GIFs (search GIPHY and Tenor, or paste a link).
-- **Tailscale** (under Connections) — install Tailscale, log in and manage it; see [Tailscale](#tailscale).
-- **Power** — the UPS safe shutdown: status and actions, the setup checklist, triggers with recommendations, history; see [UPS safe shutdown](#ups-safe-shutdown).
-- **Display**, **Shows**, **Logs** (live stream with level filter and search) and **System** (version and one-click update, web password, the raw YAML with validation, config backup and restore, restart).
+A dock at the bottom leads to six pages, and its search (or `/`) to every widget, show, source and setting:
 
-Saving validates the config, writes it atomically and changes the running panels over to it at once: they keep their picture, and only sources whose settings changed fetch again. A change to the number of screens, their wiring, rotation or SPI clock, or to `display.fps` or `display.spi_chunk` opens the displays again (about a second; the panels go dark briefly) while the website stays up. A change to the `web:` block restarts the whole process; systemd brings it back and the page reconnects. Secrets (tokens, API keys, passwords) are never sent to the browser; a field shows whether one is set and can be replaced or cleared.
+- **Home** — the four panels mirrored live (what the glass shows, as PNG frames over a WebSocket); click one to show another widget on it for 30 seconds. Below them what comes next on each screen, shows to play, and the last 24 hours of cluster CPU, memory, temperature and rack power. When something is wrong it says so at the top, with the button that fixes it.
+- **Screens** — each screen's loop on a line in time: drag a widget to move it, also to another screen, pull its edge to give it more or less time, or add one from the library.
+- **Shows** — every pixel show, which of them play by themselves and how often, how the screens hang, and your GIFs (search GIPHY, or paste a link).
+- **Sources** — where the widgets get their data: Kubernetes, the UPS, weather and sky, Spotify, Home Assistant and the others, with what each feeds, what it says now, and its settings and logins.
+- **Power** — the UPS safe shutdown as a line in time, with its triggers, machines, tests, setup and history; see [UPS safe shutdown](#ups-safe-shutdown).
+- **Settings** — brightness and night, transitions, the password, [Tailscale](#tailscale), the state of the Pi, updates and the theme. **Advanced** has calibration and wiring, rendering, thresholds, the web address, the config file and the logs.
+
+A change applies at once and can be undone from the notice that follows it. What restarts the panels or the service is saved apart, and says so first.
+
+Every change is validated, written atomically and taken over by the running panels at once: they keep their picture, and only sources whose settings changed fetch again. A change to the number of screens, their wiring, rotation or SPI clock, or to `display.fps` or `display.spi_chunk` opens the displays again (about a second; the panels go dark briefly) while the website stays up. A change to the `web:` block restarts the whole process; systemd brings it back and the page reconnects. Secrets (tokens, API keys, passwords) are never sent to the browser; a field shows whether one is set and can be replaced or cleared.
 
 Everything the UI does is a JSON API under `/api` (`/api/status`, `/api/config`, `/api/control/...`, `/api/live` for frames, `/api/logs/stream` for logs). `PATCH /api/config` changes a few settings by path, `POST /api/control/show` puts any widget on one screen or all of them for 3 to 300 seconds, and `POST /api/control/stop` ends that and a running show. Non-GET requests need the header `X-RackScreen: 1`; with a password set, a session cookie.
 
@@ -326,13 +329,13 @@ Everything the UI does is a JSON API under `/api` (`/api/status`, `/api/config`,
 
 ## Tailscale
 
-Reach the web UI (and SSH) from anywhere over your own [Tailscale](https://tailscale.com) network, set up from the **Tailscale** page under Connections. The page only acts once a web password is set (System → Web access), since Tailscale can give remote access to the Pi.
+Reach the web UI (and SSH) from anywhere over your own [Tailscale](https://tailscale.com) network, set up under **From anywhere** on the Settings page. It only acts once a web password is set (Settings → Access), since Tailscale can give remote access to the Pi.
 
 1. **Install Tailscale** runs `sudo rackscreen tailscale-setup` for you: Tailscale's official installer when it is missing, `systemctl enable --now tailscaled`, and `tailscale set --operator=<service user>` so the service can run `tailscale up/down/login/logout/set/serve` without root from then on. Installs from before this feature need `sudo rackscreen install` once more to allow the one-click button (it adds the command to the sudoers drop-in); until then the page shows `sudo rackscreen tailscale-setup` to run once over SSH.
 2. **Log in** with your browser (a new tab plus a QR code for your phone; the page notices when you approve the Pi) or with an auth key from the admin console (handed to `tailscale up` in a private temporary file, never on the command line). Optionally pick the device name and turn on Tailscale SSH (off by default; your tailnet's access rules decide who may log in, possibly as root).
 3. Once connected the page shows the Pi's MagicDNS name and Tailscale IPs, a connect switch, the other devices on your tailnet, **Share this page over Tailscale (HTTPS)** and **Tailscale SSH**.
 
-Sharing over HTTPS runs `tailscale serve --bg --https=443 http://127.0.0.1:<web port>`: the UI opens at `https://<pi>.<tailnet>.ts.net` with a real certificate, for your tailnet only. That also makes **Use my location** on the Sky page work, which browsers only allow over https. The first time, Tailscale may ask you to allow HTTPS certificates for the tailnet; the page links there. It needs `web.bind` to be `0.0.0.0` (the default) or `127.0.0.1`, and leaves https:443 alone when something else is served there.
+Sharing over HTTPS runs `tailscale serve --bg --https=443 http://127.0.0.1:<web port>`: the UI opens at `https://<pi>.<tailnet>.ts.net` with a real certificate, for your tailnet only. That also makes **Use my location** under Sources → Weather and sky work, which browsers only allow over https. The first time, Tailscale may ask you to allow HTTPS certificates for the tailnet; the page links there. It needs `web.bind` to be `0.0.0.0` (the default) or `127.0.0.1`, and leaves https:443 alone when something else is served there.
 
 Everything else is plain Tailscale: `tailscale status` over SSH shows the same state, and logging out on the page is `tailscale logout`.
 
@@ -377,15 +380,15 @@ Every screen shows one or more **roles** and cycles through them. Thirty-four ro
 | `sen` | Sen's ISS stream (YouTube) | the live picture of the Earth, full panel, nothing drawn over it; skipped at night, during camera switches and replays |
 | `portwatch` | portwatch-vi.xyz (no key) | the leading GTA VI PC-port effort's score on a route ring with a marker per milestone, pill its name (a check when verified, a lock for a private build), tiles its fps and GPU logos, footer the site's update age; skipped until the first data arrives |
 
-The **Screens** page of the web UI edits them: drag roles to reorder, add from the picker, set the cycle interval, or apply a preset: cluster (`cpu`, `mem`, `pods`, `health`), electricity (`power-mix` and `renewable` on the first two screens; the others keep their roles), mixed (`cpu`+`power-mix`, `mem`+`renewable`, `pods`, `health`) and sky (`weather`+`aqi`, `rain`+`wind`, `sun`+`moon`, `iss`+`gh-activity`). A screen with a single role never cycles.
+The **Screens** page of the web UI edits them; it calls a role a widget. A screen with a single role never cycles.
 
-Only one screen changes at a time by default, the next one picked at random from those whose interval has elapsed, because four displays transitioning together stall the shared SPI bus; **Display** in the web UI (or `display.one_at_a_time` in the config) turns that off.
+Only one screen changes at a time by default, the next one picked at random from those whose interval has elapsed, because four displays transitioning together stall the shared SPI bus; **Change one screen at a time** under Settings → Advanced → Rendering (or `display.one_at_a_time` in the config) turns that off.
 
 ### Transitions
 
-How one role gives way to the next is a style you pick under **Transitions** on the **Display** page (or `transitions:` in the config). Every card there plays a live preview. The styles: **fade** (via black, the default), **crossfade**, **cut**, **slide** (the next role pushes the old one out), **cover** (it slides in over the old one), **wipe** (a soft edge sweeps across), **iris** (a circle opens from the middle, or closes into it), **clock** (a sweep from twelve o'clock), **dissolve** (soft patches), **zoom** (the old one scales away as the next one scales in) and **blinds** (strips). Slide, cover and wipe take a direction (left, right, up, down), iris and zoom in or out, clock clockwise or not, blinds horizontal or vertical. The duration runs from 0.15 to 2 s; *Random style each time* picks a style and direction per transition (never a cut).
+How one role gives way to the next is a style you pick under **Transitions** on the **Settings** page (or `transitions:` in the config). Every style there plays a live preview. The styles: **fade** (via black, the default), **crossfade**, **cut**, **slide** (the next role pushes the old one out), **cover** (it slides in over the old one), **wipe** (a soft edge sweeps across), **iris** (a circle opens from the middle, or closes into it), **clock** (a sweep from twelve o'clock), **dissolve** (soft patches), **zoom** (the old one scales away as the next one scales in) and **blinds** (strips). Slide, cover and wipe take a direction (left, right, up, down), iris and zoom in or out, clock clockwise or not, blinds horizontal or vertical. The duration runs from 0.15 to 2 s; *Random* picks a style and direction per transition (never a cut).
 
-Shows go in and out through the same style, or their own under *Shows use*; a directional style sweeps across the four panels one after the other, from the left (from the right for a leftward one), so a wipe runs along the rack. *Try it on the panels* makes every cycling screen change role now, in the saved style (the button waits until the draft is saved, and is refused during a show, at night and under the test pattern). Styles that change every pixel every frame (crossfade, slide, cover, dissolve, zoom) push a full frame over SPI each time; they look smoothest at 30–60 fps. A config without a `transitions` block behaves exactly as before: the 0.4 s fade via black.
+Shows go in and out through the same style, or their own with *Its own style*; a directional style sweeps across the four panels one after the other, from the left (from the right for a leftward one), so a wipe runs along the rack. *Try it on the rack* makes every cycling screen change role now (not during a show, at night or under the test pattern). Styles that change every pixel every frame (crossfade, slide, cover, dissolve, zoom) push a full frame over SPI each time; they look smoothest at 30–60 fps. A config without a `transitions` block behaves exactly as before: the 0.4 s fade via black.
 
 Besides these, a screen can show a GIF: the role `gif:<name>` plays the GIF called `<name>` in the `gifs:` list; see [GIF role](#gif-role). GIFs appear in the role picker after the built-in roles.
 
@@ -441,8 +444,8 @@ Create a fine-grained personal access token at github.com with read access to co
 Jellyfin needs nothing extra: the `jellyfin` settings above also feed the music screen. Spotify needs a free app of your own:
 
 1. Create an app at [developer.spotify.com](https://developer.spotify.com/dashboard) (Web API), and add `http://127.0.0.1:8888/callback` as its redirect URI.
-2. On the web UI's **Spotify** page, turn it on, paste the app's client ID and save.
-3. Press **Log in**: open the address it shows (or scan the QR code with your phone) and log in. The browser then fails to load `127.0.0.1`, which is expected; copy the whole address from its address bar and paste it into the field.
+2. In the web UI, open **Spotify** under Sources and paste the app's client ID.
+3. Open the login address it shows (or scan the QR code with your phone) and log in. The browser then fails to load `127.0.0.1`, which is expected; copy the whole address from its address bar and paste it into the field.
 
 The login (Authorization Code with PKCE, no client secret) is written to `~/.local/state/rackscreen/spotify.json` of the service user, mode 0600; the config only holds the client ID. The access token is refreshed on its own. If Spotify ever refuses the login, the page says "Token expired, log in again". Spotify is polled every 3 s while playing and every 15 s otherwise.
 
@@ -450,15 +453,15 @@ The login (Authorization Code with PKCE, no client secret) is written to `~/.loc
 
 `printer` shows a Bambu Lab printer (X1, P1, A1 series) over its own MQTT broker on the LAN, or through Bambu Lab's cloud with an account login: the progress as the number and the ring, in the colour of the loaded filament (from the AMS or the external spool; very dark filament is lightened so it shows on black), time left in the pill, and the job, layer and nozzle/bed temperatures in the card. Paused dims it, a finished print turns the ring green with "Done · 12 m ago", a failed one red. While the printer is idle or switched off the card shows the last job seen.
 
-On the printer, turn on **LAN only mode** and then **Developer Mode** (Settings → WLAN on the screen; recent firmware only allows local access this way). Note the **access code** shown there and the **serial number** (Settings → Device), then fill in `bambu` on the **Home & printer** page or in the config with the printer's IP address. RackScreen connects to port 8883 as `bblp`, asks for a full report once, and merges the partial updates after it. A printer that is off is retried quietly (5 s up to every minute); a wrong access code says "Check access code" and is retried every 5 minutes. The printer's certificate is issued by Bambu for the serial, not the address, so it is trusted on first use: the certificate the printer presents on the first connection is pinned in `~/.local/state/rackscreen/bambu-printer-cert.json` (its SHA-256, by serial), and a later connection that presents another one is refused with an error in the log (the role shows the printer as offline). If you reset or replace the printer, remove its serial from that file (or the file) to trust the new certificate.
+On the printer, turn on **LAN only mode** and then **Developer Mode** (Settings → WLAN on the screen; recent firmware only allows local access this way). Note the **access code** shown there and the **serial number** (Settings → Device), then fill in **Bambu Lab** under Sources, or `bambu` in the config, with the printer's IP address. RackScreen connects to port 8883 as `bblp`, asks for a full report once, and merges the partial updates after it. A printer that is off is retried quietly (5 s up to every minute); a wrong access code says "Check access code" and is retried every 5 minutes. The printer's certificate is issued by Bambu for the serial, not the address, so it is trusted on first use: the certificate the printer presents on the first connection is pinned in `~/.local/state/rackscreen/bambu-printer-cert.json` (its SHA-256, by serial), and a later connection that presents another one is refused with an error in the log (the role shows the printer as offline). If you reset or replace the printer, remove its serial from that file (or the file) to trust the new certificate.
 
-**Bambu Cloud** instead needs no LAN only mode or Developer Mode (and the printer must not be in LAN only mode). Pick **Bambu Cloud** under Connection on the **Home & printer** page, log in with the Bambu Lab account's email and password, then enter the code Bambu Lab emails you (or the authenticator code, with two-factor login on), and pick the printer from the account's list. The password goes to Bambu Lab only; the Pi keeps the login's token in `~/.local/state/rackscreen/bambu.json` (mode 0600) and reads the printer from `us.mqtt.bambulab.com` (`cn.` for China accounts), with the certificate checked. A login lasts about three months; when it runs out or is refused the role says "Not logged in" until you log in again, which takes effect within seconds, without a restart. Accounts made with Google or Apple sign-in need a password set at bambulab.com first. This uses the same unofficial interface as Bambu Studio and Home Assistant's Bambu Lab integration, so Bambu Lab can change it.
+**Bambu Cloud** instead needs no LAN only mode or Developer Mode (and the printer must not be in LAN only mode). Pick **Bambu Cloud** at **Bambu Lab** under Sources, log in with the Bambu Lab account's email and password, then enter the code Bambu Lab emails you (or the authenticator code, with two-factor login on), and pick the printer from the account's list. The password goes to Bambu Lab only; the Pi keeps the login's token in `~/.local/state/rackscreen/bambu.json` (mode 0600) and reads the printer from `us.mqtt.bambulab.com` (`cn.` for China accounts), with the certificate checked. A login lasts about three months; when it runs out or is refused the role says "Not logged in" until you log in again, which takes effect within seconds, without a restart. Accounts made with Google or Apple sign-in need a password set at bambulab.com first. This uses the same unofficial interface as Bambu Studio and Home Assistant's Bambu Lab integration, so Bambu Lab can change it.
 
 ## Home Assistant role
 
 `ha:<name>` shows one Home Assistant entity; add as many as you like, each is a role of its own. A number shows big with its unit, the ring filled over the range you give (`min`/`max`), or 0–100 for percentages and −10–35 °C for temperatures, and the last 30 minutes as a sparkline (one sample a minute). Anything else reads as a word: `on`/`off`, `Open`/`Closed` for doors and windows, `Motion`/`Clear`, `Home`/`Away`, with when it last changed in the card. The icon and colour follow the device class (thermostat, humidity, power, battery, door, light, switch).
 
-Turn on `homeassistant` on the **Home & printer** page, set the address the Pi can reach (`http://homeassistant.local:8123`) and a **long-lived access token** (your profile → Security in Home Assistant), then add entities there or in the config:
+Open **Home Assistant** under Sources, set the address the Pi can reach (`http://homeassistant.local:8123`) and a **long-lived access token** (your profile → Security in Home Assistant), then add entities there or in the config:
 
 ```yaml
 homeassistant:
@@ -493,7 +496,7 @@ The simulator (`--source fake`) plays a recorded five seconds of the stream in a
 
 ## GIF role
 
-`gif:<name>` shows a GIF over the whole panel, with no ring or icon, for the screen's `cycle_secs` like any role, and crossfades in and out like the rest. Add GIFs on the **GIFs** page of the web UI (it checks the link and previews it), or in the config:
+`gif:<name>` shows a GIF over the whole panel, with no ring or icon, for the screen's `cycle_secs` like any role, and crossfades in and out like the rest. Add GIFs on the **Shows** page of the web UI (it checks the link and previews it), or in the config:
 
 ```yaml
 gifs:
@@ -503,7 +506,7 @@ screens:
   - { roles: [cpu, "gif:party", mem], cycle_secs: 10, ... }
 ```
 
-Paste the link from the browser; no API key is needed. To search GIPHY and Tenor right on the GIFs page instead, add a free key under `gif_search:` (GIPHY from developers.giphy.com, Tenor as a Google Cloud API key with the Tenor API enabled); the Pi makes the search calls, the keys never reach the browser, and results are cached for 10 minutes. With the box empty the page shows what is trending. A GIPHY page (`giphy.com/gifs/...`) or media link (`media*.giphy.com/media/<id>/...`) becomes `i.giphy.com/<id>.gif`; a Tenor page (`tenor.com/view/...`) is fetched once for its `.gif`; `media*.tenor.com` links and any other `https` link ending in `.gif` are used as is. Names are lowercase letters, digits and `-`.
+Paste the link from the browser; no API key is needed. To search GIPHY right on that page instead, add a free key from developers.giphy.com under Sources → GIF search (`gif_search.giphy_key`); the Pi makes the search calls, the key never reaches the browser, and results are cached for 10 minutes. With the box empty it shows what is trending. Tenor closed its search to others in June 2026; its links still work. A GIPHY page (`giphy.com/gifs/...`) or media link (`media*.giphy.com/media/<id>/...`) becomes `i.giphy.com/<id>.gif`; a Tenor page (`tenor.com/view/...`) is fetched once for its `.gif`; `media*.tenor.com` links and any other `https` link ending in `.gif` are used as is. Names are lowercase letters, digits and `-`.
 
 The Pi downloads each GIF a screen uses once (at most 20 MB) and keeps it in `~/.cache/rackscreen/gifs` of the service user (`$XDG_CACHE_HOME/rackscreen/gifs` when that is set), so a restart works offline. It is scaled to fill the round panel (centre crop) and plays at its own frame timing; frames of 0 or 10 ms play at 100 ms, as in browsers. GIFs longer than 150 frames keep every n-th frame, with the timing kept. **Memory:** a decoded GIF takes up to about 35 MB (150 frames × 230 KB), so mind the Pi 3B+'s 1 GB when adding many. Until a GIF is ready the screen says "Loading"; if it cannot be fetched or decoded it says "GIF failed" (the reason is in the log). A failed download is tried again after 1, 5 and 15 minutes, then hourly, so a Pi that boots before its network is up still gets its GIFs; a GIF that downloads but does not decode (a canvas over 4 megapixels, say) is left until the next restart. GIFs are fetched only over `https` from internet hosts, redirects included: a link to `localhost` or a private, loopback or link-local address is refused. Two GIFs may not share a link.
 
@@ -633,12 +636,10 @@ web:
 #   - { name: party, url: "https://giphy.com/gifs/some-slug-AbCdEf123" }
 #   - { name: nod,   url: "https://tenor.com/view/some-slug-12345678" }
 
-# GIF search on the web UI's GIFs page. Both keys are free and optional:
-# GIPHY at developers.giphy.com (create an app, pick API), Tenor as a Google
-# Cloud API key with the Tenor API enabled. Only the web server uses them.
+# GIF search on the web UI's Shows page. The key is free and optional: create an
+# app at developers.giphy.com and pick API. Only the web server uses it.
 gif_search:
   giphy_key: ""
-  tenor_key: ""
   rating: g                # the most a result may be rated: g, pg, pg-13 or r
 
 display:
@@ -744,7 +745,7 @@ BCM numbers, from the config:
 | PODS | 1 | 0 | 23 | 22 |
 | HEALTH | 1 | 1 | 4 | 27 |
 
-If a screen is rotated or mirrored, change `rotate` (0/90/180/270) and `hflip` for that screen in the config; the **Calibrate** page of the web UI writes those values for you while the test pattern is on the glass.
+If a screen is rotated or mirrored, change `rotate` (0/90/180/270) and `hflip` for that screen in the config; **Calibration** in the web UI (Settings → Advanced) does it for you while the test pattern is on the glass.
 
 RackScreen renders each screen on its own thread at up to 60 fps, skips frames that did not change and sends only the changed regions over SPI. At 50 MHz a full 240×240 frame takes about 18 ms, so a fully changing screen (a transition) runs at roughly 50 fps while its bus partner is idle.
 
