@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest"
 
-import { destination, openAt, reachOf, urlOf } from "./address"
+import { destination, isIp, openAt, reachOf, urlOf } from "./address"
 
 const web = (bind: string, port = 8740, enabled = true) => ({ enabled, bind, port, password: null })
 const at = (origin: string) => {
   const { protocol, hostname } = new URL(origin)
   return { protocol, hostname, origin }
 }
+
+it("knows an IP address from a name", () => {
+  expect(["10.0.0.1", "0.0.0.0", "::", "::1", "fd00::1"].every(isIp)).toBe(true)
+  expect(["10.0.0", "10.0.0.256", "fd00:::1", "nas", ""].some(isIp)).toBe(false)
+})
 
 describe("who can open the page", () => {
   const known = ["192.168.1.172", "100.101.102.103", "fd7a::1"]

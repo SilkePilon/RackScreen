@@ -7,7 +7,7 @@ import { courseOf, withCountdown } from "./course"
 import { lineOf, linesOf } from "./history"
 import { limitAt, planOf, rowsOf, ticksOf, withLimit, type Course, type Plan } from "./plan"
 import { CFG, MEASURED, statusOf, triggers, UPS } from "./power.fixture"
-import { isIp, readApp, readTime } from "./read"
+import { readApp, readTime } from "./read"
 import { cardsOf, liveText, machineOf, nowOf, planText, signalled } from "./say"
 
 const steps = (plan: Plan) => plan.steps.map((s) => [s.id, s.from, s.to, s.basis])
@@ -462,8 +462,6 @@ describe("what is typed", () => {
     ])
     expect(["media", "media/sonarr", "media/Job/x"].every((t) => readApp(t, [], false).error)).toBe(true)
     expect(readApp("media", ["media"], true).error).toContain("already")
-    expect(["10.0.0.1", "fd00::1"].every(isIp)).toBe(true)
-    expect(["10.0.0", "10.0.0.256", "nas", ""].some(isIp)).toBe(false)
   })
 })
 

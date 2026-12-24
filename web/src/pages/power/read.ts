@@ -1,6 +1,7 @@
 // What was typed, as the Pi wants it, or what is wrong with it.
 
 import type { Checked } from "@/components/Field/Field"
+import { isIp } from "@/data/address"
 
 const UNIT: Record<string, number> = { h: 3600, m: 60, s: 1 }
 
@@ -32,9 +33,6 @@ export function within(text: string, min: number, max: number): Checked {
   const n = Number(t)
   return n < min || n > max ? { error: `Between ${min} and ${max}.` } : { value: n }
 }
-
-const V4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/
-export const isIp = (t: string) => V4.test(t) || (/^[\da-f:]+$/i.test(t) && /:.*:/.test(t) && !/:::/.test(t))
 
 export function readIp(text: string, optional = false): Checked {
   const t = text.trim()
