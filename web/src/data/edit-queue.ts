@@ -363,11 +363,13 @@ export class EditQueue {
   }
 
   private sayLost(text: string) {
-    this.fail(text, this.lost.length ? () => this.retry() : undefined)
+    const jobs = [...this.lost]
+    this.fail(text, jobs.length ? () => this.retry(jobs) : undefined)
   }
 
-  private retry() {
-    for (const job of this.lost.splice(0)) {
+  private retry(jobs: Job[]) {
+    this.lost = []
+    for (const job of jobs) {
       if (job.undoes) {
         if (!this.steps.includes(job.undoes)) continue
         this.steps = this.steps.filter((s) => s !== job.undoes)

@@ -200,6 +200,16 @@ describe("a failed change", () => {
     expect(pi.config.display.brightness).toBe(0.5)
   })
 
+  it("can be tried again by a tray that is closed first", async () => {
+    void queue.change(every(20))
+    await pi.fail(down)
+    const { id, retry } = queue.tray!
+    queue.dismiss(id)
+    retry!()
+    await pi.answer()
+    expect(pi.config.shows.every_mins).toBe(20)
+  })
+
   it("has no retry when the Pi refuses it", async () => {
     void queue.change(every(20))
     await pi.fail(new ApiError(400, "too often"))
