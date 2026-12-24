@@ -1,6 +1,14 @@
+// A question before something is done, in one dialog for the whole page.
+
 import { useSyncExternalStore } from "react"
 
-import type { Question } from "./ask"
+export interface Question {
+  title: string
+  text: string
+  /** The button that goes on. */
+  go: string
+  danger?: boolean
+}
 
 interface Asked {
   question: Question

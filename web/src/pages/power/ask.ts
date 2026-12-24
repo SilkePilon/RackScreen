@@ -1,18 +1,11 @@
 // When a change is asked about first: while the power is out it does something
 // now, not the next time.
 
+import type { Question } from "@/components/Ask"
 import type { PowerCfg, PowerMode, PowerStatus } from "@/data/types"
 import { count } from "@/data/words"
 import { holds, isRun, planOf, type Course } from "./plan"
 import { about, whenText } from "./say"
-
-export interface Question {
-  title: string
-  text: string
-  /** The button that goes on. */
-  go: string
-  danger?: boolean
-}
 
 /** What setting the mode does to an outage or a run that is going on. */
 export function askMode(

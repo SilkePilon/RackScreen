@@ -1,7 +1,7 @@
+import { AskDialog } from "@/components/Ask"
 import { Page } from "@/components/Page/Page"
 import { useEditable } from "@/components/Field/Field"
 import { Act } from "./Act"
-import { AskDialog } from "./AskDialog"
 import { Hero } from "./Hero"
 import { LiveBar } from "./LiveBar"
 import { LiveProvider, useReport } from "./live"

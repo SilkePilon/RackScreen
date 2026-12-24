@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react"
 import { Button } from "@/components/arc/button/button"
 import { Dialog, DialogContent } from "@/components/arc/dialog/dialog"
 import { leave, useAsked } from "./asking"
-import styles from "./Power.module.css"
+import styles from "./AskDialog.module.css"
 
 /** The question of `ask()`. One for the whole page. */
 export function AskDialog() {

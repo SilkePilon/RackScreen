@@ -4,6 +4,7 @@
 import { createContext, use, useEffect, useMemo, useState } from "react"
 
 import { useLost, useRackTick } from "@/app/lost"
+import { ask, type Question } from "@/components/Ask"
 import { Kept } from "@/components/Field/Field"
 import { api, ApiError, errorMessage, piAt, piNow } from "@/data/api"
 import { change, configNow, failure, notice, useConfig, type Path } from "@/data/changes"
@@ -11,8 +12,7 @@ import { setAt } from "@/data/path"
 import { usePower, usePowerHistory } from "@/data/queries"
 import { keys, queryClient } from "@/data/query-client"
 import type { PowerAction, PowerCfg, PowerLogEntry, PowerStatus } from "@/data/types"
-import { ask } from "./asking"
-import { askChange, type Question } from "./ask"
+import { askChange } from "./ask"
 import { courseOf, stamp, withCountdown } from "./course"
 import { isRun, planOf, type Course, type Plan } from "./plan"
 
