@@ -661,7 +661,7 @@ export function Timeline({ screens, state, only, heading }: Props) {
     <div ref={scroller} className={styles.scroller} data-long={(!tall && length > view) || undefined}>
       <div
         ref={area}
-        id="screens-roles"
+        id={view > 0 ? "screens-roles" : undefined}
         className={styles.area}
         role="group"
         aria-label={tall ? `The loop of Screen ${lanes[0] + 1}` : "The loops of the screens"}
@@ -788,7 +788,9 @@ export function Timeline({ screens, state, only, heading }: Props) {
           <Sheet.Portal>
             <Sheet.Overlay className={styles.scrim} />
             <Sheet.Content className={styles.sheet} aria-describedby={undefined} onCloseAutoFocus={back}>
-              <Sheet.Title className="sr-only">{opened ? nameOf(opened.item) : "Widget"}</Sheet.Title>
+              <Sheet.Title asChild>
+                <span className="sr-only">{opened ? nameOf(opened.item) : "Widget"}</span>
+              </Sheet.Title>
               {details}
             </Sheet.Content>
           </Sheet.Portal>

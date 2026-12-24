@@ -52,9 +52,13 @@ interface Options {
   onCancel: () => void
 }
 
-/** How far to scroll in this frame, for a pointer at `at` between two edges. */
-function pull(at: number, start: number, end: number): number {
+/**
+ * How far to scroll in this frame, for a pointer at `at` between two edges. It
+ * has to go towards an edge first: what is picked up near one stays in view.
+ */
+function pull(at: number, from: number, start: number, end: number): number {
   const over = at < start + EDGE_PX ? at - start - EDGE_PX : at > end - EDGE_PX ? at - end + EDGE_PX : 0
+  if (over * (at - from) <= 0) return 0
   return Math.sign(over) * Math.min(1, Math.abs(over) / EDGE_PX) ** 2 * FASTEST
 }
 
@@ -97,12 +101,12 @@ export function usePointer(options: Options) {
     if (!p?.lifted || !box) return
     const covered = parseFloat(document.documentElement.style.getPropertyValue("--dock-height")) || 0
     const bottom = innerHeight - covered - 20
-    const dy = pull(p.last.y, 0, bottom)
+    const dy = pull(p.last.y, p.down.y, 0, bottom)
     const before = scrollY + (side?.scrollLeft ?? 0)
     if ((dy < 0 && box.top < EDGE_PX) || (dy > 0 && box.bottom > bottom - 24)) scrollBy(0, dy)
     if (side && side.scrollWidth > side.clientWidth) {
       const { left, right } = side.getBoundingClientRect()
-      side.scrollBy({ left: pull(p.last.x, left, right), behavior: "instant" })
+      side.scrollBy({ left: pull(p.last.x, p.down.x, left, right), behavior: "instant" })
     }
     if (scrollY + (side?.scrollLeft ?? 0) !== before) follow()
     frame.current = requestAnimationFrame(creep)

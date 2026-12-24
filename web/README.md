@@ -48,8 +48,8 @@ never contain it.
 
 - `src/app/`: providers, routes, the theme, and the shell around the pages: the
   dock with the tray, search and what plays now (`Dock`), the notice while the
-  Pi does not answer (`Connection`), and where a link to `#a-setting` ends
-  (`place.ts`).
+  Pi does not answer (`Connection`), where a link to `#a-setting` ends
+  (`place.ts`), and what a screen shows, in words (`caption.ts`).
 - `src/pages/`: one lazily loaded folder per page.
 - `src/components/arc/`: installed copies of Arc items. Do not edit them;
   colors and sizes come from `foundation.css` and `src/global.css`.
@@ -65,6 +65,12 @@ never contain it.
   what is not set up yet. A dimmed widget leads to its source.
 - `src/components/LoopLine/`, `ShowTile/`, `Roll/`: the loop of a screen as a
   line, a show that plays at a click, and a number whose digits roll.
+- `src/components/timeline/`: the loops of the screens, to move, pull, add and
+  take out: all of them from left to right, or one from top to bottom. `layout.ts`
+  has the geometry and `loops.ts` the edits, both without React; `usePointer.ts`
+  is the mouse and the finger. What is in hand stays in the timeline until it is
+  put down, and is then one `change()`.
+- `src/pages/screens/`: Screens, the page around the timeline.
 - `src/pages/home/`: Home. The logic is apart from the drawing: `tape.ts` (what
   comes on each screen), `health.ts` (the line at the top) and `day.ts` (the
   charts).
@@ -77,6 +83,7 @@ never contain it.
   the rack as a whole does (`useRack`). `useRackTick` in `src/app/lost.ts` is
   the clock for it, which stands still while the Pi does not answer.
 - `src/data/recent-shows.ts`: the shows that played last, for Quick play.
+- `src/data/trouble.ts`: why a widget has nothing to show, and where to fix it.
 - `src/data/catalog.ts`: names, sources and pictures of widgets, the fields of
   each source, and the page of every setting for search.
 - `src/data/settings.ts`: title, help text and default of each setting.
