@@ -79,7 +79,7 @@ const state = {
   spotifyLoggedIn: !empty,
   bambuAccount: null as string | null,
   bambuPending: null as { account: string; kind: "code" | "tfa" } | null,
-  started: Math.floor(Date.now() / 1000) - 3 * 86400 - 4 * 3600,
+  started: Math.floor(Date.now() / 1000) - (empty ? 120 : 3 * 86400 + 4 * 3600),
   monitorSince: Math.floor(Date.now() / 1000) - 3 * 86400,
   update: {
     current: "0.25.0",
@@ -202,9 +202,15 @@ const HOURS = {
 function history(): History {
   const day = (hours: number[], k: number) =>
     Array.from({ length: 288 }, (_, i) => {
-      if (empty) return null
+      // it was off for an hour
+      if (empty || (i > 100 && i < 113)) return null
       const [a, b] = [hours[Math.floor(i / 12)], hours[Math.min(23, Math.floor(i / 12) + 1)]]
-      return +(a + ((b - a) * (i % 12)) / 12 + Math.sin(i * 1.7 + k) * 0.8).toFixed(1)
+      return +(
+        a +
+        ((b - a) * (i % 12)) / 12 +
+        Math.sin(i * 0.31 + k) * 0.7 +
+        Math.sin(i * 1.13 + 2 * k) * 0.35
+      ).toFixed(1)
     })
   return {
     step_secs: 300,

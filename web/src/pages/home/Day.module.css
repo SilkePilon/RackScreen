@@ -1,0 +1,191 @@
+.when {
+  position: absolute;
+  top: var(--above);
+  right: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 34px;
+}
+.day {
+  position: relative;
+}
+.time:focus-visible + .charts {
+  border-radius: var(--radius-control);
+  outline: 2px solid var(--focus-outline);
+  outline-offset: 16px;
+}
+.charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 64px 72px;
+}
+.chart {
+  --mark: color-mix(in oklab, var(--c) var(--mark-mix), var(--foreground));
+  min-width: 0;
+}
+.head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+  padding-right: 40px;
+}
+.head h3 {
+  font-size: var(--text-lg);
+  letter-spacing: -0.01em;
+}
+.head p {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.value {
+  font: 500 var(--text-3xl) / 1.1 var(--font-display);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--tracking-display);
+  white-space: nowrap;
+}
+.value[data-none] {
+  color: var(--text-muted);
+  font: 400 var(--text-base) / 1.6 var(--font-body);
+  letter-spacing: 0;
+}
+.frame {
+  padding-right: 40px;
+}
+.plot {
+  position: relative;
+  height: 180px;
+  cursor: crosshair;
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.plot:has(.none) {
+  cursor: default;
+}
+.rule {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: var(--border);
+}
+.rule small {
+  position: absolute;
+  top: -9px;
+  left: calc(100% + 10px);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+}
+.plot svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.line {
+  fill: none;
+  stroke: var(--mark);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.area {
+  fill: color-mix(in oklab, var(--mark) 9%, transparent);
+}
+.cursor {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--text-muted);
+  pointer-events: none;
+}
+.dot {
+  position: absolute;
+  z-index: 1;
+  width: 12px;
+  height: 12px;
+  margin: -6px;
+  border: 2px solid var(--background);
+  border-radius: 50%;
+  background: var(--mark);
+  pointer-events: none;
+}
+.hours {
+  position: relative;
+  height: 28px;
+  overflow: hidden;
+}
+.hours span {
+  position: absolute;
+  top: 8px;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.hours .now {
+  padding: 0 7px;
+  border-radius: 10px;
+  background: var(--foreground);
+  color: var(--background);
+  font-weight: 500;
+}
+.plot:has(.none) .rule:not(:first-child) {
+  display: none;
+}
+.none {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+.empty {
+  min-height: 96px;
+  color: var(--text-secondary);
+}
+.empty a,
+.none a {
+  color: var(--foreground);
+  font-weight: 500;
+  text-underline-offset: 3px;
+}
+.failed {
+  display: flex;
+  min-height: 120px;
+  align-items: center;
+  gap: var(--space-4);
+  color: var(--text-secondary);
+}
+@media (max-width: 820px) {
+  .charts {
+    gap: 48px 32px;
+  }
+}
+@media (max-width: 640px) {
+  .charts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 40px;
+  }
+  .time:focus-visible + .charts {
+    outline-offset: 8px;
+  }
+  .plot {
+    height: 150px;
+  }
+}

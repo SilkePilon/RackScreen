@@ -59,7 +59,7 @@ img {
   --accent-strong: var(--foreground);
   --focus-outline: var(--text-secondary);
   /* How much of a widget's colour a data mark, a block and a chosen block take. */
-  --mark-mix: 78%;
+  --mark-mix: 72%;
   --tint: 15%;
   --tint-on: 30%;
   --disc-shadow: 0 32px 56px -20px oklch(0% 0 0 / 0.34), 0 8px 18px -8px oklch(0% 0 0 / 0.2);
