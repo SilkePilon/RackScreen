@@ -103,13 +103,16 @@ export function pictureOf(role: string, gifs: GifCfg[] = []): string {
   return `/roles/${role.startsWith("ha:") ? "ha" : role}.webp`
 }
 
+/** Their rings are white, which is no colour next to the others. */
+const COLORS: Record<string, string> = { iss: "#6ea8fe", moon: "#a9a6dc" }
+
 /** The API's roles as widgets. `gifs` gives the GIF widgets their own picture. */
 export function widgets(roles: RoleInfo[], gifs: GifCfg[] = []): Widget[] {
   return roles.map((r) => {
     const rest = {
       id: r.name,
       source: r.source,
-      color: r.color,
+      color: COLORS[r.name] ?? r.color,
       available: r.available,
       reason: r.reason,
       needs: r.needs,
@@ -131,6 +134,34 @@ export function useWidgets(): Widget[] {
   const { gifs } = useConfig()
   return useMemo(() => widgets(data ?? [], gifs), [data, gifs])
 }
+
+/** A widget by its role name. Until the Pi has answered it has its name and picture, and no colour. */
+export function useWidgetOf(): (role: string) => Widget {
+  const all = useWidgets()
+  const { gifs } = useConfig()
+  return useMemo(() => {
+    const known = new Map(all.map((w) => [w.id, w]))
+    return (role) => known.get(role) ?? unknown(role, gifs)
+  }, [all, gifs])
+}
+
+const unknown = (role: string, gifs?: GifCfg[]): Widget =>
+  widgets(
+    [
+      {
+        name: role,
+        title: role.replace(/^(gif|ha):/, ""),
+        group: "",
+        description: "",
+        needs: null,
+        source: "kubernetes",
+        color: "var(--text-muted)",
+        available: true,
+        reason: null,
+      },
+    ],
+    gifs
+  )[0]
 
 // ---------------------------------------------------------------- sources
 
