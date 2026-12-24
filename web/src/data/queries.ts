@@ -1,13 +1,14 @@
 // What the Pi says, one hook per endpoint. The config is in data/changes.ts,
 // what plays in data/play.ts.
 
-import { useQuery } from "@tanstack/react-query"
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 
 import { api } from "./api"
 import { checkRev } from "./changes"
 import { report } from "./clock"
 import { keys } from "./query-client"
 import { rememberShow } from "./recent-shows"
+import type { GifRating } from "./types"
 
 export const useAuth = () => useQuery({ queryKey: keys.auth, queryFn: api.auth, retry: false })
 export const useInfo = () => useQuery({ queryKey: keys.info, queryFn: api.info, staleTime: 60_000 })
@@ -68,6 +69,28 @@ export const useSources = () =>
 export const useHistory = () =>
   useQuery({ queryKey: keys.history, queryFn: api.history, refetchInterval: 60_000 })
 export const useGifProviders = () => useQuery({ queryKey: keys.gifProviders, queryFn: api.gifProviders })
+/** What GIPHY has for some words, or what is popular now without any, page by page. */
+export const useGifSearch = (words: string, rating: GifRating, enabled: boolean) =>
+  useInfiniteQuery({
+    // an answer belongs to its own words, so a late one never replaces a newer one
+    queryKey: [...keys.gifSearch, rating, words],
+    queryFn: ({ pageParam }) =>
+      words ? api.gifSearch("giphy", words, pageParam) : api.gifTrending("giphy", pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.next,
+    enabled,
+    retry: false,
+    staleTime: 5 * 60_000,
+  })
+/** Words that many people search for now. */
+export const useGifTerms = (enabled: boolean) =>
+  useQuery({
+    queryKey: keys.gifTerms,
+    queryFn: () => api.gifTrendingTerms("giphy"),
+    enabled,
+    retry: false,
+    staleTime: 60 * 60_000,
+  })
 export const useBambu = (enabled = true) => useQuery({ queryKey: keys.bambu, queryFn: api.bambu, enabled })
 export const useBambuPrinters = (enabled: boolean) =>
   useQuery({ queryKey: keys.bambuPrinters, queryFn: api.bambuPrinters, enabled, staleTime: 60_000 })

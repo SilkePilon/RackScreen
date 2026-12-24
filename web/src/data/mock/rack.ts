@@ -87,8 +87,7 @@ export class Rack {
       this.nextShow = t + this.config.shows.every_mins * 60
     }
     if (!this.show && this.scheduled && t >= this.nextShow) {
-      const list = this.config.shows.list ?? SHOWS.map((s) => s.id)
-      this.play(list[Math.floor(t) % list.length])
+      this.play(this.pick())
     }
     if (this.show) return
     for (const loop of this.loops) {
@@ -136,6 +135,13 @@ export class Rack {
       case "role":
         return null
     }
+  }
+
+  /** A show of the rotation, or of all when that is empty. */
+  pick(): string {
+    const { list } = this.config.shows
+    const ids = list?.length ? list : SHOWS.map((s) => s.id)
+    return ids[Math.floor(this.now) % ids.length]
   }
 
   play(id: string) {

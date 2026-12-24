@@ -16,7 +16,7 @@ import {
 } from "simple-icons"
 
 import { useConfig } from "./changes"
-import { classifyLink } from "./gif"
+import { gifPicture } from "./gif"
 import { useRoles } from "./queries"
 import { SETTINGS, settingOf, type SettingPath } from "./settings"
 import type { GifCfg, RoleInfo, SourceId } from "./types"
@@ -91,15 +91,10 @@ const NAMES: Record<string, [name: string, category: Category, about: string]> =
   portwatch: ["PortWatch", "Fun", "How close the GTA VI PC port is"],
 }
 
-/** The picture of a GIF widget, when its link says where the GIF is. */
-function gifPicture(name: string, gifs: GifCfg[]): string {
-  const link = classifyLink(gifs.find((g) => g.name === name)?.url ?? "")
-  return (link.ok && link.preview) || "/gif.svg"
-}
-
 /** The still picture of a widget by its role name. */
 export function pictureOf(role: string, gifs: GifCfg[] = []): string {
-  if (role.startsWith("gif:")) return gifPicture(role.slice(4), gifs)
+  if (role.startsWith("gif:"))
+    return gifPicture(gifs.find((g) => `gif:${g.name}` === role)?.url ?? "") ?? "/gif.svg"
   return `/roles/${role.startsWith("ha:") ? "ha" : role}.webp`
 }
 

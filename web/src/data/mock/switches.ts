@@ -19,6 +19,10 @@ export type Switch =
   | "noups"
   | "nosetup"
   | "nopassword"
+  // shows and GIFs
+  | "gifs"
+  | "full"
+  | "nokey"
   // the Pi itself and its version
   | "update"
   | "updatefails"
@@ -33,6 +37,7 @@ const on = new Set((new URLSearchParams(location.search).get("mock") ?? "").spli
 
 // these had their own name in the address before
 for (const name of ["update", "undervolt"]) if (new URLSearchParams(location.search).has(name)) on.add(name)
+if (new URLSearchParams(location.search).has("nogifkeys")) on.add("nokey")
 
 /** Whether `?mock=` names this state. */
 export const mockHas = (name: Switch): boolean => on.has(name)

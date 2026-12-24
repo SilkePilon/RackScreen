@@ -13,7 +13,7 @@ export function classifyLink(raw: string): GifLink {
   let host = (slash === -1 ? rest : rest.slice(0, slash)).toLowerCase()
   const fullPath = slash === -1 ? "" : rest.slice(slash + 1)
   if (!host || host.includes("@") || host === "localhost" || /^\d+\.\d+\.\d+\.\d+(:\d+)?$/.test(host))
-    return { ok: false, error: "GIFs must come from a public internet host" }
+    return { ok: false, error: "The link must lead to a public address on the internet" }
   host = host.replace(/^www\./, "")
   const path = fullPath.split(/[?#]/)[0]
   const segs = path.split("/").filter(Boolean)
@@ -39,7 +39,20 @@ export function classifyLink(raw: string): GifLink {
       : { ok: false, error: "A Tenor link must be a tenor.com/view/… page" }
   }
   if (path.toLowerCase().endsWith(".gif")) return { ok: true, preview: url }
-  return { ok: false, error: "Not a GIPHY or Tenor link, or an https link ending in .gif" }
+  return { ok: false, error: "Use a page on GIPHY or Tenor, or an address that ends in .gif" }
+}
+
+type Picture = (url: string) => string | null
+let picture: Picture = (url) => {
+  const link = classifyLink(url)
+  return link.ok ? link.preview : null
+}
+/** Where the browser finds the GIF of a saved link; null when only the Pi can (Tenor). */
+export const gifPicture: Picture = (url) => picture(url)
+
+/** The mock has its own: these pictures come from the internet, not from the API. */
+export function setGifPicture(f: Picture) {
+  picture = f
 }
 
 /** A GIF name from a search query or a result title: "Happy Cat GIF by X" → "happy-cat". */

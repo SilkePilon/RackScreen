@@ -31,7 +31,12 @@
 //   undervolt    the power supply is too weak
 //   nosystem     the Pi says nothing about itself
 //   wrongpins    the panels cannot start, the way they are wired
-// Others: ?nogifkeys, ?ts= (tailscale.ts).
+// and for the shows and the GIFs:
+//   gifs     five saved GIFs, some on a screen; one of them does not load
+//   full     more GIFs on the screens than the Pi has memory for
+//   nokey    no key for GIPHY, so no search (also as ?nogifkeys)
+// A search for "nothing" finds nothing, and one for "limit" is refused by GIPHY.
+// Others: ?ts= (tailscale.ts).
 // A restart of the service logs everyone out, and the page loads again after
 // it; what was set until then is kept for that one time.
 // From the console: __mock.offline(true), __mock.login(true), __mock.state,
@@ -42,6 +47,7 @@ import { parse, stringify } from "yaml"
 import { pictureOf, places } from "../catalog"
 import { setLiveFactory, setLogStreamFactory, type LiveSocket, type LogSource } from "../live"
 import { isIp } from "../address"
+import { classifyLink, setGifPicture } from "../gif"
 import { getAt, same, setAt } from "../path"
 import { entryRole, entrySecs } from "../roles"
 import { STYLES, type TransitionDirection } from "../transitions"
@@ -70,7 +76,6 @@ import { sourcesFor, STATES } from "./sources"
 import { mockHas } from "./switches"
 import { tailscaleIp, tailscaleRoute } from "./tailscale"
 
-const params = new URLSearchParams(location.search)
 const empty = mockHas("empty")
 let stopped = mockHas("stopped")
 const readonly = mockHas("readonly")
@@ -93,6 +98,16 @@ function startConfig(): Config {
     c.power.triggers.runtime_left.secs = 360
     c.power.triggers.on_battery.enabled = false
   }
+  if (mockHas("gifs") || mockHas("full")) {
+    c.gifs!.push(
+      { name: "cat-jam", url: "https://giphy.com/gifs/cat-jam-1a2b3c4d5e6f7g8h" },
+      { name: "dance", url: "https://media.giphy.com/media/9i8u7y6t5r4e3w2q/giphy.gif" },
+      { name: "the-longest-name-of-all", url: "https://example.com/gifs/loop.gif" }
+    )
+    c.screens[1].roles = [...c.screens[1].roles, "gif:party", "gif:nod"]
+    c.screens[3].roles = [...c.screens[3].roles, { role: "gif:cat-jam", secs: 10 }, "gif:party"]
+  }
+  if (mockHas("full")) c.screens[2].roles = [...c.screens[2].roles, "gif:dance"]
   if (mockHas("trouble")) {
     c.homeassistant.entities!.push({ name: "old-lamp", entity: "light.old_lamp", label: "Old lamp" })
     c.screens[3].roles = [...c.screens[3].roles, "ha:old-lamp"]
@@ -112,9 +127,7 @@ const state = {
         "homeassistant.token": "mock",
         "bambu.access_code": attention ? "mock" : "",
         "web.password": mockHas("nopassword") ? "" : "rackscreen",
-        ...(params.has("nogifkeys")
-          ? {}
-          : { "gif_search.giphy_key": "mock", "gif_search.tenor_key": "mock" }),
+        ...(mockHas("nokey") ? {} : { "gif_search.giphy_key": "mock", "gif_search.tenor_key": "mock" }),
       }) as Partial<Record<SecretPath, string>>,
   offline: mockHas("offline"),
   authenticated: !mockHas("login"),
@@ -536,6 +549,13 @@ function fakePreview(seed: number, w: number, h: number) {
 <rect x="${w / 2 - r * 1.6}" y="${h - r / 2 - 6}" width="${r * 3.2}" height="4" rx="2" fill="#000" opacity=".25"/></svg>`
   return `data:image/svg+xml,${encodeURIComponent(svg)}`
 }
+/** The pictures of the saved GIFs, which come from the internet with a real Pi. */
+setGifPicture((url) => {
+  const link = classifyLink(url)
+  if (!link.ok || link.preview === null) return null
+  return url.includes("broken") ? "/no-such.gif" : fakePreview(hash(link.preview), 200, 200)
+})
+
 function fakeGifs(provider: GifProvider, q: string, offset: number): GifPage {
   const total = 60
   const results: GifHit[] = []
@@ -633,7 +653,7 @@ function mockMemory() {
   const total = 906
   const rss = 46 + Math.sin(t / 30) * 2 + decoded
   const others = 248 + Math.sin(t / 47) * 6
-  const available = Math.round(total - others - rss)
+  const available = Math.round(mockHas("full") ? 160 - decoded : total - others - rss)
   return { gifs, decoded, total, rss: +rss.toFixed(1), available }
 }
 
@@ -928,7 +948,7 @@ async function handle(method: string, path: string, body: unknown, headers: Head
       rack().pattern = b.on ? seconds() + 600 : 0
       return json(200, { ok: true })
     case "POST /control/play": {
-      const id = b.show === "random" ? SHOWS[Math.floor(Math.random() * SHOWS.length)].id : String(b.show)
+      const id = b.show === "random" ? rack().pick() : String(b.show)
       if (!SHOWS.some((s) => s.id === id)) return json(400, { error: `unknown show '${id}'` })
       rack().play(id)
       pushLog("INFO", `shows: playing ${id}`)
@@ -1082,6 +1102,10 @@ async function handle(method: string, path: string, body: unknown, headers: Head
           error: `No ${provider === "giphy" ? "GIPHY" : "Tenor"} API key: add one under Sources`,
         })
       const q = (url.searchParams.get("q") ?? "").trim()
+      // a long search is slow, so its answer can come after that of the next one
+      if (q === "slow") await sleep(1500)
+      if (q === "limit") return json(502, { error: "GIPHY rate limit reached; try again in a minute" })
+      if (q === "nothing") return json(200, { results: [], next: null })
       if (p === "/gifs/search" && (q.length < 1 || q.length > 100))
         return json(400, { error: "q must be 1 to 100 characters" })
       return json(

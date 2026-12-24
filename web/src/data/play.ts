@@ -42,6 +42,8 @@ export function showWidget(role: string, screen?: number, secs = 30): Promise<vo
   return ask(() => api.show(role, screen, secs), `${roleTitle(role)} is on ${where} for ${secs} s`)
 }
 export const playShow = (id: string): Promise<void> => ask(() => api.play(id), `${showTitle(id)} starts`)
+/** One of the rotation, whichever the rack picks. */
+export const playRandom = (): Promise<void> => ask(() => api.play("random"), "A random show starts")
 /** A saved GIF on every screen. */
 export const playGif = (name: string): Promise<void> =>
   ask(() => api.show(`gif:${name}`, undefined, GIF_SECS))

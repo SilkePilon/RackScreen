@@ -34,6 +34,8 @@ export const keys = {
   system: ["system"] as const,
   gifMemory: ["gifs", "memory"] as const,
   gifProviders: ["gifs", "providers"] as const,
+  gifSearch: ["gifs", "search"] as const,
+  gifTerms: ["gifs", "terms"] as const,
   tailscale: ["tailscale"] as const,
   tailscaleSetup: ["tailscale", "setup"] as const,
   power: ["power"] as const,
