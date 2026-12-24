@@ -37,6 +37,20 @@ jobs:
           path: web/dist
           retention-days: 1
 
+  # The site in a browser, against its own fake API.
+  web-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci --no-audit --no-fund
+      - run: npm --prefix web exec -- playwright install --with-deps chromium
+      - run: npm --prefix web run test:ui
+
   # The tests do not need the frontend: without web/dist the binary embeds a
   # placeholder page (crates/web/build.rs).
   test:

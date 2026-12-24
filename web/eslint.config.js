@@ -7,7 +7,7 @@ import { defineConfig, globalIgnores } from "eslint/config"
 
 export default defineConfig([
   // Arc's items are installed copies, kept as they come
-  globalIgnores(["dist", "dist-mock", "src/components/arc"]),
+  globalIgnores(["dist", "dist-mock", "playwright-report", "test-results", "src/components/arc"]),
   {
     files: ["**/*.{ts,tsx}"],
     extends: [

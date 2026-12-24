@@ -14,9 +14,13 @@ npm run dev            # same, proxying /api (and the /api/live websocket) to lo
 npm run build          # type-check, then build to dist/ with .br and .gz siblings
 npm run lint           # eslint
 npm test               # vitest
+npm run test:ui        # playwright, against the mock build
 ```
 
 `npm run dev` expects `rackscreen run --sim` (or a real service) on port 8740.
+
+`test:ui` needs a browser: `npx playwright install chromium`, or a Chromium that
+is already there in `CHROMIUM_PATH`.
 
 ## The mock API
 
@@ -30,7 +34,7 @@ never contain it.
 | State       | What it shows                                                     |
 | ----------- | ----------------------------------------------------------------- |
 | `offline`   | The Pi does not answer                                            |
-| `stopped`   | The service runs, the panels do not                               |
+| `stopped`   | The service runs, the panels do not, until they are started       |
 | `readonly`  | The config file cannot be written                                 |
 | `empty`     | Just installed: only the cluster and the UPS, no history, no GIFs |
 | `attention` | The printer, on Screen 2, does not answer                         |
@@ -42,14 +46,19 @@ never contain it.
 
 ## Layout
 
-- `src/app/`: providers, routes, the shell around the pages, the theme.
+- `src/app/`: providers, routes, the theme, and the shell around the pages: the
+  dock with the tray, search and what plays now (`Dock`), the notice while the
+  Pi does not answer (`Connection`), and where a link to `#a-setting` ends
+  (`place.ts`).
 - `src/pages/`: one lazily loaded folder per page.
 - `src/components/arc/`: installed copies of Arc items. Do not edit them;
   colors and sizes come from `foundation.css` and `src/global.css`.
 - `src/components/hugeicons.tsx`: stands in for the Hugeicons packages that
   Arc items import, with Lucide icons (aliases in `vite.config.ts` and
   `tsconfig.app.json`). Add an icon there when a new Arc item needs one.
-- `src/components/`: what more than one page uses, such as `Disc`.
+- `src/components/`: what more than one page uses. `Page` is the container of
+  every page, `States` has loading, empty, offline, stopped and read-only, and
+  the large live `Disc` of a screen travels from page to page by itself.
 - `src/data/api.ts`, `types.ts`, `queries.ts`: the typed client and a hook per
   endpoint. Every request that is not a GET sends `X-RackScreen: 1`.
 - `src/data/changes.ts`: the only way to change the config. A change shows at
@@ -60,3 +69,6 @@ never contain it.
 - `src/data/settings.ts`: title, help text and default of each setting.
 - `src/data/play.ts`: show a widget, a pixel show or a GIF now.
 - `src/data/live.ts`: the shared `/api/live` socket and the log stream.
+
+The dock floats over the page. `--dock-height` on the root is what it and the
+messages above it cover, for anything that sticks to the bottom.
