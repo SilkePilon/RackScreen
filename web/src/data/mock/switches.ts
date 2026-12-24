@@ -1,5 +1,23 @@
 export type Switch =
-  "offline" | "stopped" | "readonly" | "empty" | "attention" | "trouble" | "battery" | "login"
+  | "offline"
+  | "stopped"
+  | "readonly"
+  | "empty"
+  | "attention"
+  | "trouble"
+  | "login"
+  // the UPS and the shutdown, in mock/power.ts
+  | "battery"
+  | "armed"
+  | "off"
+  | "shutdown"
+  | "signal"
+  | "back"
+  | "failed"
+  | "tight"
+  | "noups"
+  | "nosetup"
+  | "nopassword"
 
 const on = new Set((new URLSearchParams(location.search).get("mock") ?? "").split(","))
 

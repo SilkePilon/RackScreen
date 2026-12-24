@@ -62,9 +62,24 @@ export function onUnauthorized(fn: Listener) {
 const STATUS_MS = 4000
 /** One request that hangs must not hold up the changes after it. */
 const CONFIG_MS = 30_000
+/** Longer than the Pi itself waits for its power controller. */
+const ACTION_MS = 15_000
+
+function patience(method: string, path: string): number | null {
+  if (path === "/status" || (method === "GET" && path.startsWith("/power"))) return STATUS_MS
+  if (path.startsWith("/config")) return CONFIG_MS
+  return path === "/power/action" ? ACTION_MS : null
+}
+
+/** How far the clock of the Pi is ahead of the one here. */
+let ahead = 0
+/** Seconds since 1970 by the clock of the Pi, for what it wrote down with a time. */
+export const piNow = () => (Date.now() + ahead) / 1000
+/** The same for a moment on the clock of the page, in seconds. */
+export const piAt = (secs: number) => piNow() - (performance.now() / 1000 - secs)
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const limit = path === "/status" ? STATUS_MS : path.startsWith("/config") ? CONFIG_MS : null
+  const limit = patience(method, path)
   const headers: Record<string, string> = { Accept: "application/json" }
   if (method !== "GET") headers["X-RackScreen"] = "1"
   if (body !== undefined) headers["Content-Type"] = "application/json"
@@ -78,6 +93,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: limit === null ? undefined : AbortSignal.timeout(limit),
     })
+    const date = Date.parse(res.headers.get("Date") ?? "")
+    // it says whole seconds
+    if (!Number.isNaN(date)) ahead = date + 500 - Date.now()
     text = await res.text()
   } catch {
     throw new ApiError(0, "RackScreen does not answer. Check that the Pi is on and in the same network.")

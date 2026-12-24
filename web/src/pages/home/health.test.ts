@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest"
 import { widgets } from "@/data/catalog"
 import type { RackScreen } from "@/data/rack"
 import type { PowerStatus, RoleInfo, SourceStatus, Status } from "@/data/types"
-import { duration, healthOf, type Input } from "./health"
+import { duration } from "@/data/words"
+import { healthOf, type Input } from "./health"
 
 const role = (name: string, source: RoleInfo["source"], needs: string | null = null): RoleInfo => ({
   name,

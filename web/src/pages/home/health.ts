@@ -5,6 +5,7 @@ import { sourceInfo, type Widget } from "@/data/catalog"
 import type { RackScreen } from "@/data/rack"
 import { actionFor, gifProblem, hit, reasonOf, type Action } from "@/data/trouble"
 import type { PowerStatus, SourceStatus, Status, Tile } from "@/data/types"
+import { duration, list } from "@/data/words"
 
 export interface Trouble {
   id: string
@@ -28,19 +29,6 @@ export interface Input {
   widgetOf: (role: string) => Widget
   status: Status | undefined
   power: PowerStatus | undefined
-}
-
-export const list = (items: (string | number)[]): string =>
-  items.length > 1
-    ? `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`
-    : String(items[0] ?? "")
-
-/** `45 s`, `12 min`, `1 h 20 min`. */
-export function duration(secs: number): string {
-  if (secs < 90) return `${Math.max(0, Math.round(secs))} s`
-  const min = Math.round(secs / 60)
-  if (min < 60) return `${min} min`
-  return min % 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min / 60} h`
 }
 
 /** "CPU and Watts on Screen 1", "Rain on Screens 2 and 3", "5 widgets". */

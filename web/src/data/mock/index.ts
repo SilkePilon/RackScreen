@@ -8,10 +8,22 @@
 //   empty      just installed: only the cluster and the UPS, no history, no GIFs
 //   attention  the printer, on Screen 2, does not answer
 //   trouble    four sources fail, each in another way
-//   battery    the power is out, the UPS runs on battery
 //   login      a password is needed ("rackscreen")
+// and for the UPS and the shutdown (power.ts), which is set to dry run:
+//   battery    the power is out, the UPS runs on battery
+//   armed      set up, tested and armed; with battery: an outage that is real
+//   off        the shutdown is off
+//   shutdown   armed, and the apps are being stopped now
+//   signal     armed, and the machines are powering off now
+//   back       the power came back before that, the apps are being put back
+//   failed     the apps did not come back
+//   tight      a shutdown that takes longer than the battery lasts
+//   noups      NUT does not answer
+//   nosetup    nothing of the shutdown is set up
+//   nopassword no web password
 // Others: ?update (a newer release), ?undervolt, ?nogifkeys, ?ts= (tailscale.ts).
-// From the console: __mock.offline(true), __mock.login(true), __mock.state.
+// From the console: __mock.offline(true), __mock.login(true), __mock.state,
+// __mock.power.mains(false), __mock.power.skip(60).
 
 import { parse, stringify } from "yaml"
 
@@ -37,7 +49,7 @@ import {
 } from "../types"
 import { defaultConfig, freshConfig, makeLog, rolesFor, ROLES, SHOWS } from "./config"
 import { drawFrame } from "./frames"
-import { powerRoute } from "./power"
+import { MockPower } from "./power"
 import { Rack } from "./rack"
 import "./show-art"
 import { sourcesFor, STATES } from "./sources"
@@ -58,6 +70,12 @@ function startConfig(): Config {
     c.bambu = { ...c.bambu, enabled: true, host: "192.168.1.50", serial: "01P00A391800123" }
     c.screens[1].roles = [...c.screens[1].roles, "printer"]
   }
+  const real = (["armed", "shutdown", "signal", "back", "failed", "tight"] as const).some((s) => mockHas(s))
+  if (real || mockHas("off") || mockHas("nosetup")) c.power.mode = real ? "armed" : "off"
+  if (mockHas("tight")) {
+    c.power.triggers.runtime_left.secs = 360
+    c.power.triggers.on_battery.enabled = false
+  }
   if (mockHas("trouble")) {
     c.homeassistant.entities!.push({ name: "old-lamp", entity: "light.old_lamp", label: "Old lamp" })
     c.screens[3].roles = [...c.screens[3].roles, "ha:old-lamp"]
@@ -74,6 +92,7 @@ const state = {
         "github.token": "mock",
         "homeassistant.token": "mock",
         "bambu.access_code": attention ? "mock" : "",
+        "web.password": mockHas("nopassword") ? "" : "rackscreen",
         ...(params.has("nogifkeys")
           ? {}
           : { "gif_search.giphy_key": "mock", "gif_search.tenor_key": "mock" }),
@@ -110,6 +129,11 @@ const seconds = () => performance.now() / 1000
 const roles = () => rolesFor(state.config, secretSet)
 
 const rackNow = new Rack(state.config, seconds(), (role) => role === "sen")
+const power = new MockPower(
+  () => state.config.power,
+  () => secretSet("web.password")
+)
+const isOffline = () => state.offline || power.isDark()
 /** The rack at this moment. It stands still while the panels are stopped. */
 function rack(): Rack {
   if (!stopped) rackNow.advance(seconds())
@@ -136,7 +160,7 @@ function status(): Status {
   const now = Date.now()
   const r = rack()
   const wob = (k: number) => (Math.sin(now / 4000 + k) + 1) / 2
-  const onBattery = mockHas("battery")
+  const ups = power.ups()
   const starting = now < state.restartingUntil
   return {
     monitor: {
@@ -189,9 +213,9 @@ function status(): Status {
           {
             key: "ups",
             label: "UPS",
-            value: onBattery ? "87" : "100",
+            value: String(Math.round(ups.charge_pct!)),
             unit: "%",
-            tone: onBattery ? "warn" : "ok",
+            tone: ups.on_battery ? "warn" : "ok",
           },
           { key: "weather", label: "Weather", value: "17", unit: "°C", tone: "muted" },
         ],
@@ -647,7 +671,7 @@ async function handle(method: string, path: string, body: unknown, headers: Head
 
   const tsr = tailscaleRoute(method, p, b, state.loginRequired)
   if (tsr) return json(...tsr)
-  const pwr = powerRoute(method, p, b, state.config.power.mode)
+  const pwr = power.route(method, p, b)
   if (pwr) return json(...pwr)
 
   if (stopped && method === "POST" && p.startsWith("/control/") && p !== "/control/restart")
@@ -740,7 +764,7 @@ async function handle(method: string, path: string, body: unknown, headers: Head
       if (screen !== undefined && !state.config.screens[screen])
         return json(400, { error: "There is no such screen." })
       if (secs < 3 || secs > 300) return json(400, { error: "secs must be 3 to 300" })
-      if (mockHas("battery"))
+      if (power.ups().on_battery)
         return json(409, { error: "The panels show the power outage until it is over." })
       const why = rack().covered
       if (why) return json(409, { error: why })
@@ -946,7 +970,7 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = url.startsWith("http") ? new URL(url).pathname + new URL(url).search : url
   if (!path.startsWith("/api")) return realFetch(input, init)
   await sleep(path.startsWith("/api/status") ? 40 : 120 + Math.random() * 260)
-  if (state.offline) throw new TypeError("Failed to fetch")
+  if (isOffline()) throw new TypeError("Failed to fetch")
   const method = (init?.method ?? "GET").toUpperCase()
   const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined
   return handle(method, path, body, new Headers(init?.headers))
@@ -965,7 +989,7 @@ class MockLive implements LiveSocket {
 
   constructor() {
     setTimeout(() => {
-      if (state.offline) {
+      if (isOffline()) {
         this.onclose?.(new CloseEvent("close"))
         return
       }
@@ -978,8 +1002,8 @@ class MockLive implements LiveSocket {
     clearInterval(this.timer)
   }
   private async tick() {
-    if (this.busy || (stopped && !state.offline)) return
-    if (state.offline) {
+    if (this.busy || (stopped && !isOffline())) return
+    if (isOffline()) {
       this.close()
       this.onclose?.(new CloseEvent("close"))
       return
@@ -1019,7 +1043,7 @@ class MockLogSource implements LogSource {
   onopen: ((ev: Event) => void) | null = null
   private fns: ((ev: MessageEvent) => void)[] = []
   private sub = (l: LogLine) => {
-    if (state.offline) return
+    if (isOffline()) return
     this.fns.forEach((fn) => fn(new MessageEvent("log", { data: JSON.stringify(l) })))
   }
   constructor() {
@@ -1040,6 +1064,7 @@ Object.assign(window, {
     state,
     places: Object.values(places).map(({ page, anchor }) => ({ page, anchor })),
     offline: (v: boolean) => (state.offline = v),
+    power: { mains: (on: boolean) => power.power(on), skip: (secs: number) => power.skip(secs) },
     login: (v: boolean) => {
       state.loginRequired = v
       state.authenticated = false

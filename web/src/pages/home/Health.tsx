@@ -13,7 +13,8 @@ import { startPanels, stop, type Playing } from "@/data/play"
 import { usePower, useSources, useStatus } from "@/data/queries"
 import type { RackScreen, RackState } from "@/data/rack"
 import type { PowerStatus, Status, Tone } from "@/data/types"
-import { duration, healthOf, type Trouble } from "./health"
+import { duration } from "@/data/words"
+import { healthOf, type Trouble } from "./health"
 import styles from "./Health.module.css"
 
 interface Props {
