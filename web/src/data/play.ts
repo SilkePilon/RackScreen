@@ -51,6 +51,25 @@ export const stop = (): Promise<void> => ask(api.stop)
 /** Get stopped panels going again. */
 export const startPanels = (): Promise<void> => ask(api.restart, "The panels are starting")
 
+/** Why nothing can be put on the rack now, or null. The Pi refuses it too, some of it without a word. */
+export function inTheWay(status: Status | undefined, outage = false): string | null {
+  if (!status) return null
+  const { state } = status.monitor
+  if (state === "stopped" || state === "error") return "The panels are stopped."
+  if (state === "starting") return "The panels are starting."
+  if (outage) return "The screens show the power outage until it is over."
+  if (status.night.active) return "The panels are asleep."
+  switch (status.screens[0]?.showing) {
+    case "show":
+      return "A show is playing."
+    case "pattern":
+    case "identify":
+      return "The test pattern is on."
+    default:
+      return null
+  }
+}
+
 /** What is on now, with the seconds it had left at the report. */
 export function playing(status: Status): (PlayStatus & { screen: number | null }) | null {
   if (status.play) return { ...status.play, screen: null }

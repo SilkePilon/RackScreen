@@ -1,8 +1,9 @@
 // Whether the Pi still answers. One lost report is nothing; a few seconds of
 // silence is.
 
-import { useEffect, useSyncExternalStore } from "react"
+import { useState, useSyncExternalStore } from "react"
 
+import { useTick } from "@/data/clock"
 import { keys, queryClient } from "@/data/query-client"
 
 const SILENT_MS = 4500
@@ -42,11 +43,14 @@ function check(fn: () => void) {
   }
 }
 
-/** True while the Pi does not answer. Once it does again, everything is asked anew. */
-export function useLost(): boolean {
-  const now = useSyncExternalStore(check, lost)
-  useEffect(() => {
-    if (now) return () => void queryClient.invalidateQueries()
-  }, [now])
-  return now
+/** True while the Pi does not answer. */
+export const useLost = (): boolean => useSyncExternalStore(check, lost)
+
+/** `useTick` for what the rack does. It stands still while the Pi does not answer: from there on it is a guess. */
+export function useRackTick(): number {
+  const tick = useTick()
+  const lost = useLost()
+  const [still, setStill] = useState<number | null>(null)
+  if (lost !== (still !== null)) setStill(lost ? tick : null)
+  return still ?? tick
 }

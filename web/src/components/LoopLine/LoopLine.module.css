@@ -1,0 +1,28 @@
+.line {
+  display: flex;
+  width: 100%;
+  height: 4px;
+  gap: 3px;
+}
+.part {
+  position: relative;
+  min-width: 2px;
+  flex: 1 1 0;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+/* The rack passes it: only its place is there. */
+.part[data-skip] {
+  height: 2px;
+  align-self: center;
+}
+.part[data-skip] i {
+  display: none;
+}
+.part i {
+  position: absolute;
+  inset: 0;
+  background: var(--foreground);
+  transform-origin: left;
+}

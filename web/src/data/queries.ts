@@ -7,6 +7,7 @@ import { api } from "./api"
 import { checkRev } from "./changes"
 import { report } from "./clock"
 import { keys } from "./query-client"
+import { rememberShow } from "./recent-shows"
 
 export const useAuth = () => useQuery({ queryKey: keys.auth, queryFn: api.auth, retry: false })
 export const useInfo = () => useQuery({ queryKey: keys.info, queryFn: api.info, staleTime: 60_000 })
@@ -14,6 +15,7 @@ async function fetchStatus() {
   const status = await api.status()
   report(status, performance.now())
   checkRev(status)
+  if (status.play?.kind === "show") rememberShow(status.play.id)
   return status
 }
 /** The rack now, asked every second. Markers and seconds come from data/clock.ts. */

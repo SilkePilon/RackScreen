@@ -1,10 +1,11 @@
-import { Suspense, useRef, useState } from "react"
+import { Suspense, useEffect, useRef, useState } from "react"
 import { Outlet, ScrollRestoration, useLocation } from "react-router"
 
 import { Loading, Offline } from "@/components/States/States"
 import { ThemeSwitch } from "@/components/ThemeSwitch/ThemeSwitch"
 import { ApiError, errorMessage } from "@/data/api"
 import { useConfigQuery } from "@/data/changes"
+import { queryClient } from "@/data/query-client"
 import { Dock } from "./Dock"
 import { useLost } from "./lost"
 import { pageOf } from "./pages"
@@ -18,6 +19,10 @@ export function Shell() {
   const page = pageOf(useLocation().pathname)
   const main = useRef<HTMLElement>(null)
   useArrival(main)
+  // once the Pi answers again, everything is asked anew
+  useEffect(() => {
+    if (lost) return () => void queryClient.invalidateQueries()
+  }, [lost])
   const loading = <Loading shape={page === "home" || page === "screens" ? "rack" : "rows"} />
   return (
     <>
