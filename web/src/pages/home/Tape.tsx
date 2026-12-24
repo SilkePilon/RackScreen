@@ -173,7 +173,7 @@ const showStrip =
     still: false,
   })
 const ShowPiece = memo(function ShowPiece({ id }: { id: string }) {
-  return <ShowArt id={id} playing className={styles.art} />
+  return <ShowArt id={id} className={styles.art} />
 })
 
 /** A show from the schedule that comes while the tape is in view. */

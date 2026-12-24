@@ -47,7 +47,7 @@ function Pill({ kind, id, title, left, picture }: Playing) {
       }}
     >
       {kind === "show" ? (
-        <ShowArt id={id} playing className={styles.strip} />
+        <ShowArt id={id} className={styles.strip} />
       ) : (
         <img className={styles.round} src={picture} alt="" width={32} height={32} draggable={false} />
       )}

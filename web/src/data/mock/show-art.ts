@@ -37,19 +37,19 @@ const SCENES: Record<string, [sky: string, mid: string, glow: string, ground: st
   meadow: ["#62acec", "#92c46c", "#f8c020", "#4e983a"],
 }
 
-/** The wide scene, 378 by 60; `moving` slides its subject across, like the animated strip. */
-export function strip(id: string, moving: boolean): string {
+/** From one screen to the next: 60 of screen and 46 of rack. */
+export const STEP = 106
+
+/** The wide scene across the four screens, 378 by 60, or `width` pixels of it from `x`. */
+export function strip(id: string, x = 0, width = 378): string {
   const [sky, mid, glow, ground] = SCENES[id] ?? ["#111", "#333", "#ccc", "#222"]
-  const slide = moving
-    ? '<animateTransform attributeName="transform" type="translate" from="-220 0" to="260 0" dur="8s" repeatCount="indefinite"/>'
-    : ""
   const hills = "h14v-4h12v3h18v-6h16v5h20v-3h14v4h26v1"
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="378" height="60" viewBox="0 0 378 60" shape-rendering="crispEdges">
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="60" viewBox="${x} 0 ${width} 60" shape-rendering="crispEdges">
 <rect width="378" height="60" fill="${sky}"/><rect y="20" width="378" height="22" fill="${mid}"/>
 <path d="M0 44${hills.repeat(4)}V60H0z" fill="${ground}"/>
-<g fill="${glow}">${slide}<path d="M124 26h14v6h-14zM127 23h8v3h-8zM104 28h14v4h-14zM84 28h14v4H84zM230 27h14v5h-14z"/></g>
+<g fill="${glow}"><path d="M124 26h14v6h-14zM127 23h8v3h-8zM104 28h14v4h-14zM84 28h14v4H84zM230 27h14v5h-14z"/></g>
 </svg>`
   return `data:image/svg+xml,${encodeURIComponent(svg)}`
 }
 
-setShowArt(strip)
+setShowArt((id) => strip(id, 58, 120))

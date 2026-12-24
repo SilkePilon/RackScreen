@@ -110,7 +110,7 @@ export function usePlaying(): Playing | null {
   if (!on || left === 0) return null
   if (on.kind === "show") {
     const title = shows?.find((s) => s.id === on.id)?.title ?? on.title
-    return { kind: on.kind, id: on.id, title, left, picture: showArt(on.id, true) }
+    return { kind: on.kind, id: on.id, title, left, picture: showArt(on.id) }
   }
   const role = roles?.find((r) => r.name === on.id)
   const name = role ? widgets([role])[0].name : on.id.replace(/^(gif|ha):/, "")

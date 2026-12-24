@@ -500,7 +500,7 @@ fn good_detail(id: &str, status: &StatusSnapshot, age: Option<u64>) -> String {
     let tile = |key| status.tiles.iter().find(|t| t.key == key);
     let told = match id {
         "kubernetes" => tile("nodes").map(|t| format!("{} nodes ready", t.value)),
-        "ups" => tile("ups").map(|t| format!("Battery at {} {}", t.value, t.unit)),
+        "ups" => tile("ups").map(|t| format!("Battery at {}{}", t.value, t.unit)),
         "weather" => tile("weather").map(|t| format!("{} {} outside", t.value, t.unit)),
         _ => None,
     };

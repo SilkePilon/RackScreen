@@ -1,9 +1,8 @@
 // The live frames of the mock: the widget pictures and show scenes at 240 by
 // 240, with a dot that runs along the edge so it is clear that they move.
 
-import { STRIP } from "../show-art"
 import type { Showing } from "../types"
-import { strip } from "./show-art"
+import { STEP, strip } from "./show-art"
 
 const P = {
   text: "#EDEDEF",
@@ -96,9 +95,9 @@ export function drawFrame(ctx: OffscreenCanvasRenderingContext2D, f: FrameInput)
   }
 
   if (f.showing === "show") {
-    const scene = image(strip(f.show, false))
+    const scene = image(strip(f.show))
     ctx.imageSmoothingEnabled = false
-    if (scene) ctx.drawImage(scene, f.screen * STRIP.step, 0, STRIP.screen, STRIP.height, 0, 0, 240, 240)
+    if (scene) ctx.drawImage(scene, f.screen * STEP, 0, 60, 60, 0, 0, 240, 240)
     ctx.imageSmoothingEnabled = true
     return
   }

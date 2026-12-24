@@ -57,9 +57,11 @@ export function whenOf(unix: number, now: number): string {
   return day(unix) === day(now) ? clockAt(unix) : `Yesterday, ${clockAt(unix)}`
 }
 
-/** The steps at which a quarter of the day begins, by the clock on the wall. */
+/** The steps at which a quarter of the day begins, by the clock on the wall, where a time under the line has room. */
 export function hoursIn(h: Pick<History, "step_secs" | "end_unix">, count: number): number[] {
+  const edge = count / 20
   return Array.from({ length: count }, (_, i) => i).filter((i) => {
+    if (i < edge || i > count - edge) return false
     const d = new Date(timeAt(h, count, i) * 1000)
     return d.getHours() % 6 === 0 && d.getMinutes() * 60 < h.step_secs
   })

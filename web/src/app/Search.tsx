@@ -74,7 +74,7 @@ function useEntries(go: (to: string) => void, pick: (widget: Widget) => void): E
         group: "Play a show",
         label: s.title,
         keywords: ["show", "play", "pixel"],
-        icon: <Picture src={showArt(s.id, false)} />,
+        icon: <Picture src={showArt(s.id)} />,
         run: () => void playShow(s.id),
       })),
       ...(gifs ?? []).map((g) => ({

@@ -1,25 +1,15 @@
-import { useReducedMotion } from "motion/react"
-
-import { showArt, STRIP } from "@/data/show-art"
+import { CARD, showArt } from "@/data/show-art"
 import styles from "./ShowArt.module.css"
 
-export interface ShowArtProps {
-  id: string
-  /** Moving instead of still; never for people who asked for less motion. */
-  playing?: boolean
-  className?: string
-}
-
-/** The wide pixel picture of a show. It scales freely and its pixels stay sharp. */
-export function ShowArt({ id, playing = false, className }: ShowArtProps) {
-  const reduced = useReducedMotion()
+/** The pixel picture of a show. It scales freely and its pixels stay sharp. */
+export function ShowArt({ id, className }: { id: string; className?: string }) {
   return (
     <img
       className={className ? `${styles.art} ${className}` : styles.art}
-      src={showArt(id, playing && !reduced)}
+      src={showArt(id)}
       alt=""
-      width={STRIP.width}
-      height={STRIP.height}
+      width={CARD.width}
+      height={CARD.height}
       loading="lazy"
       draggable={false}
     />

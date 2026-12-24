@@ -136,7 +136,7 @@ export function healthOf(input: Input): Health {
       troubles.push({
         id: source.id,
         title: `${text} ${many ? "are" : "is"} not set up`,
-        text: `${name} has what ${many ? "they need" : "it needs"}.`,
+        text: `${many ? "They need" : "It needs"} ${name}, which is not set up yet.`,
         action: { label: `Set up ${name}`, to: `/sources/${source.id}` },
       })
     }
