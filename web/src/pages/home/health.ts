@@ -1,16 +1,17 @@
 // The status line of Home: what is wrong, in sentences for people, and where
 // it can be put right.
 
-import { placeOf, sourceInfo, type Widget } from "@/data/catalog"
+import { sourceInfo, type Widget } from "@/data/catalog"
 import type { RackScreen } from "@/data/rack"
-import type { LinkStatus, PowerStatus, SourceStatus, Status, Tile } from "@/data/types"
+import { actionFor, gifProblem, hit, reasonOf, type Action } from "@/data/trouble"
+import type { PowerStatus, SourceStatus, Status, Tile } from "@/data/types"
 
 export interface Trouble {
   id: string
   title: string
   text: string
   /** The place that fixes it. */
-  action: { label: string; to: string } | null
+  action: Action | null
 }
 export interface Health {
   /** What is wrong on the screens, the worst first. */
@@ -41,52 +42,6 @@ export function duration(secs: number): string {
   if (min < 60) return `${min} min`
   return min % 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min / 60} h`
 }
-
-/** The widgets that go without data when one link of a source with several is down. */
-const NEEDS_LINK: Record<string, string[]> = {
-  Prometheus: [
-    "cpu",
-    "mem",
-    "thermal",
-    "storage",
-    "net",
-    "traffic",
-    "restarts",
-    "uptime",
-    "fans",
-    "load",
-    "health",
-  ],
-  "Argo CD": ["deploys"],
-  Weather: ["weather", "wind", "aqi"],
-  Rain: ["rain"],
-}
-const LINKS_OF: Partial<Record<SourceStatus["id"], string[]>> = {
-  kubernetes: ["Kubernetes", "Prometheus", "Argo CD"],
-  weather: ["Weather", "Rain"],
-}
-
-/** Which of its widgets a source in trouble leaves without data. */
-function hit(source: SourceStatus, links: LinkStatus[]): (role: string) => boolean {
-  const own = LINKS_OF[source.id]
-  if (!own || source.detail === "Not complete") return () => true
-  const down = links.filter((l) => l.state === "down" && own.includes(l.name))
-  if (down.length === 0) return source.id === "weather" ? (role) => role === "iss" : () => true
-  return (role) => down.some((l) => NEEDS_LINK[l.name]?.includes(role) ?? true)
-}
-
-function actionFor(source: SourceStatus): Trouble["action"] {
-  const place = source.field ? placeOf(source.field) : null
-  const to = place
-    ? `${place.page}#${place.anchor}`
-    : source.id === "ups"
-      ? "/power"
-      : `/sources/${source.id}`
-  return { label: to.startsWith("/power") ? "Open Power" : `Fix ${source.name}`, to }
-}
-
-const reasonOf = (s: SourceStatus) =>
-  [s.problem ?? `${s.name} does not answer.`, s.fix].filter(Boolean).join(" ")
 
 /** "CPU and Watts on Screen 1", "Rain on Screens 2 and 3", "5 widgets". */
 function where(roles: string[], { screens, widgetOf }: Input): { text: string; many: boolean } {
@@ -202,8 +157,7 @@ export function healthOf(input: Input): Health {
     troubles.push({
       id: role,
       title: `${where([role], input).text} does not load`,
-      text: `${gif.error ?? "The link gives no picture"}. Remove the GIF, or save it again with another link.`,
-      action: { label: "Open Shows", to: "/shows#gifs" },
+      ...gifProblem(gif),
     })
   }
   return {
