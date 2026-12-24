@@ -44,6 +44,10 @@ pub fn status_json(state: &AppState) -> Value {
     );
     obj.insert("age_ms".into(), age_ms.into());
     obj.insert(
+        "utc_offset_secs".into(),
+        rackscreen_app::hub::utc_offset_secs().into(),
+    );
+    obj.insert(
         "config_rev".into(),
         crate::config_api::config_rev(&state.hub.config_path).into(),
     );

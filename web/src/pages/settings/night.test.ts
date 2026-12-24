@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest"
 
-import { clockSays, lengthOf, minutesOf, pieces, placeOn, readTime, timeAt, timeOf } from "./night"
+import { clockSays, lengthOf, minuteAt, minutesOf, pieces, placeOn, readTime, timeAt, timeOf } from "./night"
 
 const at = (time: string) => minutesOf(time)!
+
+it("reads the clock where the Pi is", () => {
+  const unix = Date.UTC(2026, 11, 24, 23, 30, 59) / 1000
+  expect(timeOf(minuteAt(unix, 0))).toBe("23:30")
+  expect(timeOf(minuteAt(unix, 3600))).toBe("00:30")
+  expect(timeOf(minuteAt(unix, -5 * 3600))).toBe("18:30")
+})
 
 it("reads times as people write them", () => {
   for (const [text, time] of [

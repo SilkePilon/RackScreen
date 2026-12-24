@@ -18,10 +18,14 @@ export const isSecret = (path: string) =>
 interface Leaf {
   path: string
   value: unknown
+  /** The value as the Pi reads it into a text: `0123` stays that, where YAML makes the number 123 of it. */
+  text: string
   /** Where the value is in the text. */
   from: number
   to: number
 }
+
+const asText = (v: unknown) => (v === null || v === undefined ? "" : String(v))
 
 /** Every single value of the document, with its path. */
 function leaves(doc: Document): Leaf[] {
@@ -34,10 +38,16 @@ function leaves(doc: Document): Leaf[] {
         walk(pair.value, path ? `${path}.${key}` : key)
       }
     else if (isSeq(node)) node.items.forEach((item, i) => walk(item, `${path}.${i}`))
-    else if (isScalar(node) && node.range)
-      out.push({ path, value: node.value, from: node.range[0], to: node.range[1] })
-    else if (isAlias(node) && node.range)
-      out.push({ path, value: node.resolve(doc)?.toJSON() ?? null, from: node.range[0], to: node.range[1] })
+    else if (isScalar(node) && node.range) {
+      const bare = typeof node.value !== "string" && node.value !== null && node.source !== undefined
+      const [from, to] = node.range
+      out.push({ path, value: node.value, text: bare ? node.source! : asText(node.value), from, to })
+    } else if (isAlias(node) && node.range) {
+      const aim = node.resolve(doc)
+      const value = aim?.toJSON() ?? null
+      const text = isScalar(aim) && value !== null && aim.source !== undefined ? aim.source : asText(value)
+      out.push({ path, value, text, from: node.range[0], to: node.range[1] })
+    }
   }
   walk(doc.contents, "")
   return out
@@ -72,15 +82,14 @@ export interface Hidden {
   scrub: (message: string, edited?: string) => string
 }
 
-const asText = (v: unknown) => (v === null || v === undefined ? "" : String(v))
-const secretsIn = (doc: Document) => leaves(doc).filter((l) => isSecret(l.path) && asText(l.value) !== "")
+const secretsIn = (doc: Document) => leaves(doc).filter((l) => isSecret(l.path) && l.text !== "")
 
 /** Null when the file cannot be read as YAML: it is not clear then what in it is a secret. */
 export function hide(file: string): Hidden | null {
   const parsed = parse(file)
   if ("error" in parsed) return null
   const kept = new Map(secretsIn(parsed.doc).map((l) => [l.path, l]))
-  const secrets = [...kept.values()].map((l) => asText(l.value))
+  const secrets = [...kept.values()].map((l) => l.text)
 
   // a value over more lines has the end of the last one in it
   const end = ({ from, to }: Leaf) => from + file.slice(from, to).trimEnd().length
@@ -125,13 +134,13 @@ export function hide(file: string): Hidden | null {
           }
         if (!old)
           return { error: `The dots at ${l.path} do not stand for anything. Write the value there.`, line }
-        parts.push({ from: l.from, to: l.to, with: JSON.stringify(asText(old.value)) })
+        parts.push({ from: l.from, to: l.to, with: JSON.stringify(old.text) })
       }
       return { yaml: replaced(whole, parts) }
     },
     scrub(message, edited) {
       const typed = edited === undefined ? null : parse(edited)
-      const more = typed && "doc" in typed ? secretsIn(typed.doc).map((l) => asText(l.value)) : []
+      const more = typed && "doc" in typed ? secretsIn(typed.doc).map((l) => l.text) : []
       return without(message, [...secrets, ...more])
     },
   }
@@ -200,19 +209,30 @@ function roles(config: unknown): unknown {
   return { ...(config as object), screens: named }
 }
 
+const SCREEN: Record<string, unknown> = { cycle_secs: 15, rotate: 0, hflip: false, hz: 50_000_000 }
+
 /** What another file would change, for a look before it is saved. Null when one of them is not YAML. */
 export function changesBetween(before: string, after: string): Change[] | null {
   const [old, next] = [parse(before), parse(after)]
   if ("error" in old || "error" in next) return null
-  const [a, b] = [flat(roles(old.doc.toJS())), flat(roles(next.doc.toJS()))]
-  const known = (path: string) => {
+  const all = ({ doc }: { doc: Document }) => {
+    const values = flat(roles(doc.toJS()))
+    for (const l of leaves(doc)) if (isSecret(l.path)) values[l.path] = l.text
+    return values
+  }
+  const [a, b] = [all(old), all(next)]
+  /** What the Pi takes when the file leaves it out. A screen that is not there has nothing. */
+  const known = (path: string, file: Record<string, unknown>) => {
+    const [, screen, own] = /^(screens\.\d+\.)(.+)$/.exec(path) ?? []
+    if (screen) return Object.keys(file).some((p) => p.startsWith(screen)) ? SCREEN[own] : undefined
+    if (path === "web.enabled") return true
     const key = settingOf(path)
     return key ? SETTINGS[key].def : undefined
   }
   const out: Change[] = []
   for (const path of new Set([...Object.keys(a), ...Object.keys(b)])) {
     // what is left out has its default
-    const [from, to] = [a[path] ?? known(path), b[path] ?? known(path)]
+    const [from, to] = [a[path] ?? known(path, a), b[path] ?? known(path, b)]
     if (said(from) === said(to)) continue
     const secret = isSecret(path)
     out.push({

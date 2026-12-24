@@ -229,6 +229,7 @@ function status(): Status {
     age_ms: 0,
     config_rev: configRev(),
     night: { mode: r.night, active: r.night === "on" },
+    utc_offset_secs: -60 * new Date().getTimezoneOffset(),
     screens: r.screens,
     play: r.playing,
     next_show_secs: r.nextShowSecs,

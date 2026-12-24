@@ -389,6 +389,8 @@ export type MonitorState = "starting" | "running" | "stopped" | "error"
 export interface Status {
   monitor: { state: MonitorState; error: string | null; since_unix: number }
   night: { mode: NightMode; active: boolean }
+  /** How far the clock of the Pi is ahead of UTC. */
+  utc_offset_secs: number
   screens: ScreenStatus[]
   play: PlayStatus | null
   /** Seconds until the next scheduled show, when one will come. */

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react"
 import { api, errorMessage } from "@/data/api"
 import { openLogStream } from "@/data/live"
 import type { LogLine } from "@/data/types"
-import { Logbook, PAGE } from "./logbook"
+import { Logbook, MAX_LINES, PAGE } from "./logbook"
 
 /** Everything the Pi still has, asked page by page. */
 async function kept(): Promise<LogLine[]> {
@@ -32,6 +32,8 @@ export function useLogbook() {
     let gone = false
     let loading = false
     let frame = 0
+    /** The last time that the lines were asked, the Pi did not give them. */
+    let failed = false
     let early: LogLine[] = []
     // many lines in one moment are drawn once
     const soon = () => {
@@ -46,21 +48,28 @@ export function useLogbook() {
       try {
         const lines = await kept()
         if (gone) return
+        failed = false
         book.load(lines)
         setError(null)
         setLoaded(true)
       } catch (e) {
-        if (!gone) setError(errorMessage(e))
+        if (gone) return
+        failed = true
+        setError(errorMessage(e))
       }
       loading = false
+      // they wait for the next line, or for Retry: asking at once again would never stop
+      if (failed) return
       const waiting = early
       early = []
       waiting.forEach(take)
       soon()
     }
     const take = (l: LogLine) => {
-      if (loading) early.push(l)
-      else if (book.push(l)) soon()
+      if (loading || failed) {
+        early = [...early.slice(1 - MAX_LINES), l]
+        if (!loading) void load()
+      } else if (book.push(l)) soon()
       else {
         early.push(l)
         void load()

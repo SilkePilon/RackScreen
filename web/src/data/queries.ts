@@ -124,11 +124,12 @@ export const useTailscale = (every: number | false = false) =>
     refetchIntervalInBackground: false,
     staleTime: every === false ? 60_000 : 0,
   })
-export const useTailscaleSetup = (running: boolean) =>
+/** Asked again while it runs, also when it was started before this page was opened. */
+export const useTailscaleSetup = (started: boolean) =>
   useQuery({
     queryKey: keys.tailscaleSetup,
     queryFn: api.tailscaleSetupJob,
-    refetchInterval: running ? 1000 : false,
+    refetchInterval: (q) => (started || q.state.data?.state === "running" ? 1000 : false),
     staleTime: 0,
   })
 
