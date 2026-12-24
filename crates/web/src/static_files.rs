@@ -109,7 +109,14 @@ mod tests {
     #[test]
     fn index_and_spa_fallback_are_served_as_html() {
         let h = HeaderMap::new();
-        for p in ["/", "/index.html", "/screens", "/system/yaml"] {
+        for p in [
+            "/",
+            "/index.html",
+            "/screens",
+            "/sources/kubernetes",
+            "/settings/advanced/logs",
+            "/integrations/ai-models",
+        ] {
             let r = response_for(p, &h);
             assert_eq!(r.status(), StatusCode::OK, "{p}");
             assert!(r.headers()[CONTENT_TYPE]
