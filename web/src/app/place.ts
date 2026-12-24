@@ -5,6 +5,7 @@ import { pageOf } from "./pages"
 
 /** How long a page gets to draw the setting that the address names. */
 const WAIT_MS = 5000
+const SETTLE_MS = 120
 const CONTROL = "input, button, select, textarea, a[href], [tabindex='0']"
 
 function nameOf(hash: string): string {
@@ -19,7 +20,11 @@ function arrive(id: string): boolean {
   const el = document.getElementById(id)
   if (!el) return false
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches
-  el.scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" })
+  const scroll = () => el.scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" })
+  scroll()
+  // fields that are new on the page measure themselves in the first frames,
+  // and Motion puts the scroll position back after that
+  setTimeout(scroll, SETTLE_MS)
   const control = el.matches(CONTROL) ? el : el.querySelector<HTMLElement>(CONTROL)
   control?.focus({ preventScroll: true })
   el.dataset.found = ""
