@@ -215,7 +215,7 @@ export function defaultConfig(): Config {
       restore: { auto: true, timeout_secs: 900 },
       extra_hosts: [{ name: "truenas-scale", ip: "100.113.227.66" }],
       lan_address: "192.168.0.21",
-      tailnet_address: "100.125.40.71",
+      tailnet_address: "100.101.102.103",
     },
     github: { enabled: true, token: null, poll_secs: 60, ci_repos: ["SilkePilon/RackScreen"] },
     ai_models: { enabled: false, api_key: null, poll_secs: 21600, page_secs: 12 },

@@ -522,7 +522,7 @@ export class MockPower {
       password_set: open,
       ups: this.cfg().nut.ups,
       lan_address: this.cfg().lan_address || "192.168.0.21",
-      tailnet_address: this.cfg().tailnet_address || "100.125.40.71",
+      tailnet_address: this.cfg().tailnet_address || "100.101.102.103",
       user: "secondary",
       password: open ? "mock-secondary" : null,
       upsmon_conf: open
@@ -534,7 +534,7 @@ export class MockPower {
         ? {
             identifier: "apc",
             mode: "Secondary (Slave)",
-            remote_host: "100.125.40.71",
+            remote_host: "100.101.102.103",
             port: 3493,
             user: "secondary",
             password: "mock-secondary",
