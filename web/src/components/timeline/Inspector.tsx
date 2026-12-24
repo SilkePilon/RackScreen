@@ -76,7 +76,16 @@ export function Inspector(p: InspectorProps) {
             disabled={!p.editable}
           />
           {p.own && p.editable ? (
-            <button type="button" className={styles.follow} onClick={p.onFollow}>
+            <button
+              type="button"
+              className={styles.follow}
+              onClick={(e) => {
+                // the button goes; a finger must not get the keyboard of the phone
+                if (e.detail === 0)
+                  e.currentTarget.parentElement?.querySelector<HTMLElement>("[role=spinbutton]")?.focus()
+                p.onFollow()
+              }}
+            >
               Use the time of {name}, {p.screenSecs}&nbsp;s
             </button>
           ) : (

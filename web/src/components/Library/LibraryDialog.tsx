@@ -15,7 +15,7 @@ import type { LibraryProps } from "./Library"
 import { itemOf, shelf, step, type Item } from "./shelf"
 import styles from "./Library.module.css"
 
-export default function LibraryDialog({ open, onClose, ...rest }: LibraryProps) {
+export default function LibraryDialog({ open, onClose, next, ...rest }: LibraryProps) {
   const left = useRef(false)
   const opener = useRef<Element | null>(null)
   const search = useRef<HTMLInputElement>(null)
@@ -44,7 +44,9 @@ export default function LibraryDialog({ open, onClose, ...rest }: LibraryProps) 
           // a source that was opened has the focus from there on
           onCloseAutoFocus={(e) => {
             e.preventDefault()
-            if (!left.current && opener.current instanceof HTMLElement) opener.current.focus()
+            if (left.current) return
+            if (opener.current?.isConnected && opener.current instanceof HTMLElement) opener.current.focus()
+            else next?.()?.focus()
           }}
         >
           <Shelves {...rest} onClose={onClose} search={search} onLeave={() => (left.current = true)} />
@@ -56,7 +58,7 @@ export default function LibraryDialog({ open, onClose, ...rest }: LibraryProps) 
 
 const CHIPS = CATEGORIES.map((c) => ({ value: c, label: c }))
 
-interface ShelvesProps extends Omit<LibraryProps, "open"> {
+interface ShelvesProps extends Omit<LibraryProps, "open" | "next"> {
   search: RefObject<HTMLInputElement | null>
   onLeave: () => void
 }

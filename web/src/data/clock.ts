@@ -218,5 +218,9 @@ export function useNow(): MotionValue<number> {
   return now
 }
 
+/** A value that follows the page's clock; what uses it renders when the value changes. */
+export const useTicked = <T extends number | string | boolean | null>(read: (now: number) => T): T =>
+  useSyncExternalStore(runTicks, () => read(ticks))
+
 /** Seconds on the page's clock, five times a second: for text. */
 export const useTick = (): number => useSyncExternalStore(runTicks, lastTick)

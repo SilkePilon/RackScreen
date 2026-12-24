@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react"
 import { ChevronDown, Square, TriangleAlert } from "lucide-react"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import { Link, useNavigate } from "react-router"
@@ -44,6 +44,8 @@ export function Health({ screens, state, playing }: Props) {
   const line = around ?? first?.title ?? health?.line ?? ""
   const show = state === "show" && playing?.kind === "show" && !first ? playing : null
   const facts = factsOf(status, power)
+  const top = useRef<HTMLButtonElement>(null)
+  useFocusAfter(show !== null, top)
 
   return (
     <div className={styles.health}>
@@ -60,7 +62,13 @@ export function Health({ screens, state, playing }: Props) {
           </>
         ) : (
           <h2 className={styles.line} data-first={first ? "" : undefined}>
-            <button type="button" aria-expanded={open} disabled={!line} onClick={() => setOpen(!open)}>
+            <button
+              ref={top}
+              type="button"
+              aria-expanded={open}
+              disabled={!line}
+              onClick={() => setOpen(!open)}
+            >
               {first && (
                 <TriangleAlert className={styles.alert} size={20} strokeWidth={1.75} aria-hidden="true" />
               )}
@@ -80,7 +88,14 @@ export function Health({ screens, state, playing }: Props) {
           <div>
             {first === dark ? <StartButton /> : <Act trouble={first} />}
             {others.length > 0 && !open && (
-              <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setOpen(true)
+                  top.current?.focus()
+                }}
+              >
                 {others.length} more {others.length === 1 ? "problem" : "problems"}
               </Button>
             )}
@@ -156,6 +171,16 @@ function StartButton() {
       Start the panels
     </Button>
   )
+}
+
+/** Gives the focus to `next` when what had it, such as a stop button, goes away by itself. */
+export function useFocusAfter(there: boolean, next: RefObject<HTMLElement | null>) {
+  const was = useRef(there)
+  useEffect(() => {
+    if (was.current && !there && document.activeElement === document.body)
+      next.current?.focus({ preventScroll: true })
+    was.current = there
+  }, [there, next])
 }
 
 /** Ends what plays over the loops. */

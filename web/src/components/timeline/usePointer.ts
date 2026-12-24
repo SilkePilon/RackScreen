@@ -39,6 +39,8 @@ interface Press {
   waits: boolean
   timer?: ReturnType<typeof setTimeout>
   lifted: boolean
+  /** Ends what listens to the pointer. */
+  over: AbortController
 }
 
 interface Options {
@@ -83,6 +85,7 @@ export function usePointer(options: Options) {
     return () => {
       el?.removeEventListener("touchmove", stay)
       clearTimeout(press.current?.timer)
+      press.current?.over.abort()
       cancelAnimationFrame(frame.current)
       press.current = null
     }
@@ -123,11 +126,39 @@ export function usePointer(options: Options) {
     const p = press.current
     press.current = null
     clearTimeout(p?.timer)
+    p?.over.abort()
     cancelAnimationFrame(frame.current)
     return p?.lifted ?? false
   }
 
-  const mine = (e: PointerEvent) => press.current?.pointer === e.pointerId
+  // On the window: the block loses the pointer when an edit from elsewhere
+  // moves it in the page, and the hand may let go anywhere.
+  const listen = (p: Press) => {
+    const on = (
+      type: "pointermove" | "pointerup" | "pointercancel",
+      fn: (e: globalThis.PointerEvent) => void
+    ) =>
+      addEventListener(type, (e) => e.pointerId === p.pointer && press.current === p && fn(e), {
+        signal: p.over.signal,
+      })
+    const cancel = () => {
+      if (release()) latest.current.onCancel()
+    }
+    on("pointermove", (e) => {
+      // it was let go where nobody could tell, such as in a menu
+      if (e.pointerType === "mouse" && e.buttons === 0) return cancel()
+      p.last = { x: e.clientX, y: e.clientY }
+      if (p.lifted) return follow()
+      const far = Math.hypot(p.last.x - p.down.x, p.last.y - p.down.y)
+      if (p.waits) {
+        if (far > SCROLL_PX) release()
+      } else if (far >= CLICK_PX) lift(p)
+    })
+    on("pointerup", () => {
+      if (release()) latest.current.onDrop()
+    })
+    on("pointercancel", cancel)
+  }
   return {
     /** Lets go without a drop: Escape. */
     release,
@@ -163,28 +194,14 @@ export function usePointer(options: Options) {
           },
           waits: e.pointerType === "touch" && hand === undefined,
           lifted: false,
+          over: new AbortController(),
         }
         press.current = p
+        listen(p)
         if (p.waits)
           p.timer = setTimeout(() => {
             if (press.current === p) lift(p)
           }, HOLD_MS)
-      },
-      onPointerMove: (e: PointerEvent) => {
-        const p = press.current
-        if (!p || !mine(e)) return
-        p.last = { x: e.clientX, y: e.clientY }
-        if (p.lifted) return follow()
-        const far = Math.hypot(p.last.x - p.down.x, p.last.y - p.down.y)
-        if (p.waits) {
-          if (far > SCROLL_PX) release()
-        } else if (far >= CLICK_PX) lift(p)
-      },
-      onPointerUp: (e: PointerEvent) => {
-        if (mine(e) && release()) latest.current.onDrop()
-      },
-      onPointerCancel: (e: PointerEvent) => {
-        if (mine(e) && release()) latest.current.onCancel()
       },
       // a long press would open the menu of the browser
       onContextMenu: (e: MouseEvent) => {

@@ -112,6 +112,7 @@ const QUIET: Partial<Record<RackState, { title: string; text: string }>> = {
   stopped: { title: "Nothing comes next", text: "The loops go on when the panels are started." },
   starting: { title: "Nothing comes next yet", text: "The loops begin in a few seconds." },
   asleep: { title: "Nothing comes next", text: "The loops go on when night mode is switched off." },
+  test: { title: "The test pattern is on the screens", text: "The loops go on when it is switched off." },
   outage: { title: "The screens show the power outage", text: "The loops go on when the power is back." },
 }
 

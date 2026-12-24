@@ -20,6 +20,8 @@ export interface LibraryProps {
   purpose: Purpose
   /** The library closes by itself first. */
   onPick: (widget: Widget) => void
+  /** Where the focus goes when the pick took what opened the library away. */
+  next?: () => HTMLElement | null
   /** Why nothing can be picked at the moment. The pictures stay to look at. */
   blocked?: string | null
   /** At the bottom, such as a link to the screen. It gets the function that closes the library. */

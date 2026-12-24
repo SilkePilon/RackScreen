@@ -77,7 +77,9 @@ export function rangeOf(values: Values, unit: Unit): string | null {
   const known = values.filter((v) => v !== null)
   if (known.length < 2) return null
   const [low, high] = [Math.min(...known), Math.max(...known)].map((v) => say(v, unit))
-  return low === high ? `Steady at ${low}` : `${low.replace(/(%|\u00a0°C|\u00a0W)$/, "")} to ${high}`
+  if (low === high) return `Steady at ${low}`
+  const unitOf = (s: string) => s.replace(/^-?[\d.]+/, "")
+  return `${unitOf(low) === unitOf(high) ? low.replace(unitOf(low), "") : low} to ${high}`
 }
 
 /** The running step may have nothing yet; the ones just before it still say how things are. */

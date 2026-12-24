@@ -33,7 +33,8 @@ it("says a value the way people do", () => {
     "1.2\u00a0kW",
   ])
   expect(rangeOf([27.2, null, 58.4], "%")).toBe("27 to 58%")
-  expect(rangeOf([800, 1240], "W")).toBe("800 to 1.2\u00a0kW")
+  expect(rangeOf([800, 1240], "W")).toBe("800\u00a0W to 1.2\u00a0kW")
+  expect(rangeOf([1100, 1240], "W")).toBe("1.1 to 1.2\u00a0kW")
   expect(rangeOf([52, 52.2], "W")).toBe("Steady at 52\u00a0W")
   expect(rangeOf([null, 3], "%")).toBeNull()
 })

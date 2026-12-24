@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import { useNavigate } from "react-router"
 
@@ -11,7 +11,7 @@ import { LoopLine } from "@/components/LoopLine/LoopLine"
 import { Roll } from "@/components/Roll/Roll"
 import { showWidget, type Playing } from "@/data/play"
 import type { RackScreen, RackState } from "@/data/rack"
-import { StopButton } from "./Health"
+import { StopButton, useFocusAfter } from "./Health"
 import styles from "./Home.module.css"
 
 const HOLD_SECS = 30
@@ -30,9 +30,12 @@ export function Stage({ screen, state, playing, blocked }: Props) {
   const navigate = useNavigate()
   const { name, left, then, held, several } = useCaption(screen, state, playing)
   const reduced = useReducedMotion()
+  const disc = useRef<HTMLButtonElement>(null)
+  useFocusAfter(held, disc)
   return (
     <li className={styles.stage}>
       <button
+        ref={disc}
         type="button"
         className={styles.disc}
         aria-haspopup="dialog"

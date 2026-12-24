@@ -3,7 +3,7 @@
 import { api } from "./api"
 import { pictureOf, widgets } from "./catalog"
 import { failure, notice, useConfig } from "./changes"
-import { sinceOf, useTick } from "./clock"
+import { sinceOf, useTicked } from "./clock"
 import { keys, queryClient } from "./query-client"
 import { useRoles, useShows, useStatus } from "./queries"
 import { showArt } from "./show-art"
@@ -103,11 +103,11 @@ export function usePlaying(): Playing | null {
   const { data: roles } = useRoles()
   const { data: shows } = useShows()
   const { gifs } = useConfig()
-  const now = useTick()
-  const on = status && playing(status)
-  if (!on) return null
-  const left = Math.ceil(on.left_secs - sinceOf(on.screen ?? 0, now) / 1000)
-  if (left <= 0) return null
+  const on = status ? playing(status) : null
+  const left = useTicked((now) =>
+    on ? Math.max(0, Math.ceil(on.left_secs - sinceOf(on.screen ?? 0, now) / 1000)) : 0
+  )
+  if (!on || left === 0) return null
   if (on.kind === "show") {
     const title = shows?.find((s) => s.id === on.id)?.title ?? on.title
     return { kind: on.kind, id: on.id, title, left, picture: showArt(on.id, true) }
