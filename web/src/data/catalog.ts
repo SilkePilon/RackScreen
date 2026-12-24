@@ -515,7 +515,7 @@ export const places = {
   }),
   ...on("/settings/advanced/rendering", {
     "display.fps": ["Frames per second", "frame rate", "fps"],
-    "display.spi_chunk": ["SPI chunk", "bytes", "transfer"],
+    "display.spi_chunk": ["SPI block size", "chunk", "bytes", "transfer"],
     "display.one_at_a_time": ["Change one screen at a time", "turns"],
     "screens.*.hz": ["SPI clock", "mhz", "speed"],
   }),

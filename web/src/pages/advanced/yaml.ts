@@ -59,6 +59,7 @@ const replaced = (text: string, parts: { from: number; to: number; with: string 
     .sort((a, b) => b.from - a.from)
     .reduce((t, p) => t.slice(0, p.from) + p.with + t.slice(p.to), text)
 
+const HEADER = "# RackScreen configuration (written by rackscreen)"
 /** `password: hunter2` in a comment. */
 const NOTED = /^(\s*#.*?\b[\w-]*(?:pass|password|passwd|token|secret|key|access_code)["']?\s*[:=]\s*)(\S.*)$/i
 
@@ -91,7 +92,8 @@ export function hide(file: string): Hidden | null {
   const comments = new Map<string, string>()
   const lines = masked.split("\n").map((line) => {
     const hash = line.search(/(^|\s)#/)
-    if (hash < 0) return line
+    // dots in the line that every file begins with would say what the secret is
+    if (hash < 0 || line === HEADER) return line
     const said = without(line.slice(hash), secrets).replace(NOTED, `$1${DOTS}`)
     const shown = line.slice(0, hash) + said
     if (shown !== line) comments.set(said, line.slice(hash))

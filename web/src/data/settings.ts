@@ -302,8 +302,8 @@ const list = {
     def: 60,
   },
   "display.spi_chunk": {
-    title: "SPI chunk",
-    description: "Bytes per SPI transfer; 65536 once spidev.bufsiz=65536 is in cmdline.txt.",
+    title: "SPI block size",
+    description: "How much is sent at once. 64 KB is the fastest, and what the installer sets.",
     def: 4096,
   },
   "display.one_at_a_time": {

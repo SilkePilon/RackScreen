@@ -1,0 +1,115 @@
+.screens,
+.wires {
+  display: grid;
+  grid-template-columns: repeat(var(--screens), minmax(0, 1fr));
+  gap: var(--space-10);
+  margin: var(--space-8) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.screens > li {
+  min-width: 0;
+}
+.turn {
+  display: grid;
+  gap: var(--space-4);
+}
+.screens h2 {
+  font-size: var(--text-xl);
+  text-align: center;
+}
+.glass {
+  position: relative;
+  width: 100%;
+  max-width: 252px;
+  margin: var(--space-4) auto var(--space-5);
+  transition:
+    rotate 500ms var(--ease-standard),
+    scale 500ms var(--ease-standard);
+}
+/* The shadow is of the disc, and not of the picture on it. */
+.glass > :first-child {
+  box-shadow: 0 0 40px -8px oklch(0% 0 0 / 0.35);
+}
+.glass > i {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  border: 7px solid transparent;
+  border-top: 0;
+  border-bottom: 10px solid var(--foreground);
+  translate: -50% 0;
+}
+
+.wires > li {
+  min-width: 0;
+}
+.wires h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+  font-size: var(--text-base);
+}
+.wires h3 i {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+.wires [data-screen="0"] {
+  --tone: var(--tone-sky);
+}
+.wires [data-screen="1"] {
+  --tone: var(--tone-amber);
+}
+.wires [data-screen="2"] {
+  --tone: var(--tone-green);
+}
+.wires [data-screen="3"] {
+  --tone: var(--tone-orchid);
+}
+.fields {
+  display: grid;
+  gap: var(--space-4);
+}
+.pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+.wrong {
+  margin-top: var(--space-2);
+  color: var(--danger);
+  font-size: var(--text-sm);
+  text-wrap: pretty;
+}
+@media (max-width: 1080px) {
+  .screens,
+  .wires {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .screens,
+  .wires {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .screens > li {
+    display: grid;
+    grid-template-columns: 116px minmax(0, 1fr);
+    align-items: center;
+    gap: var(--space-6);
+  }
+  .screens h2 {
+    text-align: left;
+  }
+  .turn {
+    gap: var(--space-3);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .glass {
+    transition: none;
+  }
+}

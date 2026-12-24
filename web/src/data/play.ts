@@ -59,8 +59,15 @@ const NIGHT = {
 /** Asleep or awake now, whatever the schedule says. It is not in the config, so there is no undo. */
 export const setNight = (mode: NightMode): Promise<void> => ask(() => api.night(mode), NIGHT[mode])
 
+/** The number of each screen on it, for 5 s. */
+export const showNumbers = (): Promise<void> => ask(() => api.identify(), "Each screen shows its number")
+/** An arrow and a color bar on every screen, until it is stopped or 10 minutes are over. */
+export const testPattern = (on: boolean): Promise<void> => ask(() => api.pattern(on))
+
 /** Get stopped panels going again. */
 export const startPanels = (): Promise<void> => ask(api.restart, "The panels are starting")
+/** The same for panels that run: they are dark for a moment, and every source connects again. */
+export const restartPanels = (): Promise<void> => ask(api.restart, "The panels restart")
 
 /** Why nothing can be put on the rack now, or null. The Pi refuses it too, some of it without a word. */
 export function inTheWay(status: Status | undefined, outage = false): string | null {

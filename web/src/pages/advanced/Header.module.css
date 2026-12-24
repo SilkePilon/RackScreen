@@ -1,0 +1,89 @@
+.board {
+  --screen-0: var(--tone-sky);
+  --screen-1: var(--tone-amber);
+  --screen-2: var(--tone-green);
+  --screen-3: var(--tone-orchid);
+  margin: var(--space-6) 0 0;
+}
+.board > div {
+  display: grid;
+  gap: 2px;
+  padding: var(--space-3) var(--space-5);
+  overflow-x: auto;
+  border-radius: var(--radius-panel);
+  background: oklch(27% 0.045 155);
+  color: oklch(92% 0.01 155);
+}
+.board ol {
+  display: grid;
+  min-width: 860px;
+  grid-template-columns: repeat(20, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.board li {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 14px;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+}
+.board [data-side="even"] li span {
+  order: -1;
+}
+.board li span {
+  min-height: 14px;
+  color: oklch(78% 0.02 155);
+}
+.board i {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 50%;
+  background: oklch(18% 0.03 155);
+  box-shadow: inset 0 0 0 2px oklch(46% 0.04 155);
+  color: oklch(74% 0.02 155);
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+.board :is([data-screen], [data-shared]) i {
+  box-shadow: none;
+  background: var(--tone);
+  color: oklch(18% 0 0);
+  font-weight: 600;
+}
+.board :is([data-screen], [data-shared]) span {
+  color: oklch(97% 0 0);
+  font-weight: 500;
+}
+.board [data-shared] {
+  --tone: oklch(94% 0 0);
+}
+.board [data-screen="0"] {
+  --tone: color-mix(in oklab, var(--screen-0), white 25%);
+}
+.board [data-screen="1"] {
+  --tone: color-mix(in oklab, var(--screen-1), white 25%);
+}
+.board [data-screen="2"] {
+  --tone: color-mix(in oklab, var(--screen-2), white 25%);
+}
+.board [data-screen="3"] {
+  --tone: color-mix(in oklab, var(--screen-3), white 25%);
+}
+.board [data-wrong] i {
+  background: oklch(62% 0.22 25);
+  color: oklch(100% 0 0);
+  outline: 3px solid oklch(62% 0.22 25 / 0.45);
+}
+.board [data-dim] {
+  opacity: 0.35;
+}
+.board figcaption {
+  margin-top: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}

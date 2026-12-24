@@ -132,3 +132,8 @@ describe("what another file changes", () => {
     expect(changesBetween(FILE, "a: [")).toBeNull()
   })
 })
+
+it("leaves the first line alone, or it would tell a password that is one of its words", () => {
+  const shown = hide("# RackScreen configuration (written by rackscreen)\nweb:\n  password: rackscreen\n")!
+  expect(shown.text).toBe(`# RackScreen configuration (written by rackscreen)\nweb:\n  password: ${DOTS}\n`)
+})

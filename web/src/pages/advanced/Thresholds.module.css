@@ -1,0 +1,94 @@
+.limits {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-12) var(--space-24);
+  margin: var(--space-10) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.limits > li {
+  display: grid;
+  align-content: start;
+}
+.limits h2 {
+  margin-top: var(--space-8);
+  font-size: var(--text-xl);
+}
+.limits li > p {
+  min-height: 3em;
+  margin: var(--space-1) 0 var(--space-5);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  text-wrap: pretty;
+}
+.dial {
+  --tone: oklch(70% 0.14 255);
+  position: relative;
+  width: min(100%, 260px);
+  margin-inline: auto;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: oklch(0% 0 0);
+  box-shadow: var(--disc-shadow);
+  color: oklch(94% 0 0);
+}
+[data-tone="warn"] {
+  --tone: oklch(80% 0.15 78);
+}
+[data-tone="bad"] {
+  --tone: oklch(68% 0.2 25);
+}
+.dial svg {
+  display: block;
+  width: 100%;
+}
+.dial circle {
+  fill: none;
+  stroke: oklch(26% 0 0);
+  stroke-width: 6;
+}
+.dial .zone {
+  stroke: var(--tone);
+}
+.dial .value {
+  stroke: var(--tone);
+  stroke-linecap: round;
+  stroke-width: 12;
+}
+.dial p {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 6px;
+}
+.dial strong {
+  font: 500 60px / 1 var(--font-display);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.04em;
+}
+.dial small {
+  color: oklch(70% 0 0);
+  font-size: 24px;
+}
+.dial p > span {
+  font-size: var(--text-sm);
+  color: oklch(74% 0 0);
+}
+@media (max-width: 1080px) {
+  .limits {
+    gap: var(--space-10);
+  }
+}
+@media (max-width: 820px) {
+  .limits {
+    max-width: 480px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-16);
+    margin-inline: auto;
+  }
+  .limits li > p {
+    min-height: 0;
+  }
+}
