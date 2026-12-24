@@ -5,7 +5,7 @@ import { Loading, Offline } from "@/components/States/States"
 import { ThemeSwitch } from "@/components/ThemeSwitch/ThemeSwitch"
 import { ApiError, errorMessage } from "@/data/api"
 import { useConfigQuery } from "@/data/changes"
-import { queryClient } from "@/data/query-client"
+import { keys, queryClient } from "@/data/query-client"
 import { Dock } from "./Dock"
 import { useLost } from "./lost"
 import { pageOf } from "./pages"
@@ -21,7 +21,10 @@ export function Shell() {
   useArrival(main)
   // once the Pi answers again, everything is asked anew
   useEffect(() => {
-    if (lost) return () => void queryClient.invalidateQueries()
+    if (!lost) return
+    // but not the login: a new link ends the one that somebody is in the middle of
+    const predicate = ({ queryKey }: { queryKey: readonly unknown[] }) => queryKey[0] !== keys.spotifyLogin[0]
+    return () => void queryClient.invalidateQueries({ predicate })
   }, [lost])
   const loading = <Loading shape={page === "home" || page === "screens" ? "rack" : "rows"} />
   return (

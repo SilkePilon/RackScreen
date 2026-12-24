@@ -1,0 +1,183 @@
+/* A field without a hint: no empty line below it. */
+.bare:not([data-invalid]) {
+  margin-bottom: calc(var(--text-xs) * -1.4 - var(--space-2));
+}
+.anchor {
+  min-width: 0;
+}
+.outside {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--foreground);
+  font-weight: 500;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+
+/* An input with something behind it: a unit, or a button. */
+.shell {
+  display: flex;
+  min-width: 0;
+  min-height: var(--control-height-md);
+  align-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+.shell > input {
+  width: 100%;
+  min-width: 0;
+  min-height: calc(var(--control-height-md) - 2px);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: inherit;
+  outline: none;
+  background: none;
+  font-size: var(--text-field);
+}
+.shell > input::placeholder {
+  color: var(--text-muted);
+}
+.shell > span {
+  flex: none;
+  padding-right: var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.shell > button {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  place-items: center;
+  margin-right: 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  cursor: pointer;
+}
+.shell > button:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+.shell:focus-within {
+  border-color: var(--accent);
+}
+.shell:has(> [aria-invalid="true"]) {
+  border-color: var(--danger);
+}
+.shell:has(> input:disabled) {
+  background: var(--surface-muted);
+  opacity: 0.55;
+}
+@media (hover: hover) and (pointer: fine) {
+  .shell:hover:not(:focus-within, :has(> :disabled, > [aria-invalid="true"])) {
+    border-color: color-mix(in oklab, var(--text-muted) 70%, var(--border-strong));
+  }
+  .shell > button:hover:not(:disabled) {
+    background: var(--surface-muted);
+  }
+}
+
+/* A secret at rest has the height of its input, so nothing moves. */
+.set {
+  display: flex;
+  min-height: var(--control-height-md);
+  align-items: center;
+  gap: 2px;
+}
+.set > span {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+.set svg {
+  color: var(--success);
+}
+.set[data-ask] > span {
+  font-weight: 500;
+}
+
+.list ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+.list li {
+  display: inline-flex;
+  max-width: 100%;
+  min-height: 32px;
+  align-items: center;
+  gap: 2px;
+  padding-left: var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.list li button {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.list li button:hover:not(:disabled) {
+  color: var(--foreground);
+}
+
+.switch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-4);
+}
+.switch label {
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.switch p,
+.choice p {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.choice > span {
+  display: block;
+  margin-bottom: 6px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.choice p {
+  margin-top: var(--space-2);
+}
+@media (pointer: coarse) {
+  .shell,
+  .shell > input,
+  .set {
+    min-height: 44px;
+  }
+  .shell > button,
+  .list li button {
+    width: 44px;
+    height: 44px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shell {
+    transition: none;
+  }
+}

@@ -1,0 +1,217 @@
+.steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: var(--space-3);
+  padding-bottom: var(--space-6);
+}
+.step:last-child {
+  padding-bottom: 0;
+}
+/* the line from one step to the next */
+.step:not(:last-child)::before {
+  position: absolute;
+  top: 32px;
+  bottom: 6px;
+  left: 12.5px;
+  width: 1px;
+  background: var(--border-strong);
+  content: "";
+}
+.step > span {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.step[data-done] > span {
+  border-color: var(--control-on);
+  background: var(--control-on);
+  color: var(--control-glyph);
+}
+.step > div {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: var(--space-3);
+}
+.step h4 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 26px;
+}
+.step h4:last-child {
+  color: var(--text-muted);
+}
+.step p {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+.step h4 + p {
+  margin-top: calc(var(--space-3) * -1);
+}
+.copy {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 2px 2px 2px var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--surface-muted);
+}
+.copy code {
+  min-width: 0;
+  color: var(--foreground);
+  font-family: ui-monospace, monospace;
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+.scan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-5);
+}
+.scan > :last-child {
+  display: grid;
+  min-width: 0;
+  flex: 1 1 130px;
+  justify-items: start;
+  gap: var(--space-2);
+}
+/* white in the dark too, or phones do not read it */
+.qr {
+  position: relative;
+  display: grid;
+  width: 172px;
+  height: 172px;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: oklch(100% 0 0);
+}
+.qr[data-old] img {
+  opacity: 0.08;
+}
+.qr button {
+  position: absolute;
+}
+.failed {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+}
+.withButton {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+}
+.account {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.account p {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.account small,
+.actions small {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+.form {
+  display: grid;
+  gap: var(--space-4);
+}
+.note {
+  padding: var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--surface-muted);
+  font-size: var(--text-sm);
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.code {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.12em !important;
+}
+
+.printers {
+  display: grid;
+  gap: var(--space-3);
+}
+.printers > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.printers h4 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.printers > p {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+.printers ul {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.printers li button {
+  display: flex;
+  width: 100%;
+  min-height: 60px;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+}
+.printers li button[aria-pressed="true"] {
+  border-color: var(--foreground);
+  cursor: default;
+}
+.printers li button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.printers b {
+  display: block;
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.printers small {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+@media (hover: hover) and (pointer: fine) {
+  .printers li button:hover:not(:disabled) {
+    border-color: var(--text-muted);
+  }
+}
