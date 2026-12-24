@@ -398,3 +398,36 @@ describe("the config of the Pi", () => {
     expect(value("shows.every_mins")).toBe(20)
   })
 })
+
+describe("a whole config file", () => {
+  const file = (config: Config): SaveResponse => ({
+    config,
+    secrets: {},
+    rev: "file",
+    restart: "none",
+    apply: "live",
+  })
+  it("takes the place of everything, and an answer that was on its way is too old", () => {
+    const version = queue.version
+    queue.replace(file(setAt(defaultConfig(), "display.brightness", 0.3)))
+    expect(value("display.brightness")).toBe(0.3)
+    expect(shown.rev).toBe("file")
+    expect(queue.version).toBeGreaterThan(version)
+  })
+  it("tells what it was, so a restart can be followed", () => {
+    const saved = vi.fn()
+    const queue = new EditQueue({ send: pi.send, show: () => {}, saved })
+    queue.adopt(pi.state(), [])
+    const answer = file(setAt(defaultConfig(), "web.port", 9000))
+    queue.replace(answer)
+    expect(saved).toHaveBeenCalledExactlyOnceWith(answer, expect.objectContaining({ web: pi.config.web }))
+  })
+  it("does not undo over a value that the file changed", async () => {
+    void queue.change(every(20))
+    await pi.answer()
+    queue.replace(file(setAt(defaultConfig(), "shows.every_mins", 40)))
+    queue.undo()
+    expect(value("shows.every_mins")).toBe(40)
+    expect(queue.tray?.text).toContain("not undone")
+  })
+})

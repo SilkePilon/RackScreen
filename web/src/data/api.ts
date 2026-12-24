@@ -30,6 +30,7 @@ import type {
   TailscaleSetupJob,
   TailscaleState,
   UpdateState,
+  Validation,
 } from "./types"
 
 /** An answer from the API that is not 2xx; `status` 0 means unreachable. */
@@ -143,7 +144,7 @@ export const api = {
   config: () => get<ConfigResponse>("/config"),
   /** Only for data/changes.ts, which keeps the order and the cache right. */
   patchConfig: (body: PatchBody) => patch<SaveResponse>("/config", body),
-  validateYaml: (yaml: string) => post<{ ok: boolean; error?: string }>("/config/validate", { yaml }),
+  validateYaml: (yaml: string) => post<Validation>("/config/validate", { yaml }),
   yaml: () => get<{ yaml: string }>("/config/yaml"),
   saveYaml: (yaml: string) => put<SaveResponse>("/config/yaml", { yaml }),
 

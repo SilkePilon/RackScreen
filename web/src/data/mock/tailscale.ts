@@ -5,11 +5,16 @@
 //   login    needs login
 //   approve  waiting for an admin to approve the device
 //   running  logged in and connected (the default)
-// Add `&nohttps` to have "Share over HTTPS" ask to turn on HTTPS first.
-// Like the real API, every action needs a web password: add `&mock=login` (or
-// set one under Settings) to use them; without it the page shows how to set one.
+//   down     logged in, and disconnected
+//   starting logged in, and connecting
+//   unknown  installed, but it does not say how it is
+// Add `&nohttps` to have "Share over HTTPS" ask to turn on HTTPS first, `&taken`
+// when something else uses https:443, `&unwell` for a warning of Tailscale, and
+// `&alone` when there is no other device. As on the Pi, nothing can be changed
+// without a web password (`&mock=nopassword`).
 
-import type { TailscaleDevice, TailscaleSetupJob, TailscaleState } from "../types"
+import { isAll, isLoopback } from "../address"
+import type { TailscaleDevice, TailscaleSetupJob, TailscaleState, WebCfg } from "../types"
 
 const params = new URLSearchParams(location.search)
 const start = params.get("ts") ?? "running"
@@ -77,8 +82,9 @@ const ts = {
   installed: start !== "missing" && start !== "nosudo",
   operator: !["missing", "nosudo", "setup"].includes(start),
   canSetup: start !== "nosudo",
-  backend: (start === "running" ? "Running" : start === "approve" ? "NeedsMachineAuth" : "NeedsLogin") as
-    "Running" | "Stopped" | "NeedsLogin" | "NeedsMachineAuth",
+  backend: ({ running: "Running", approve: "NeedsMachineAuth", down: "Stopped", starting: "Starting" }[
+    start
+  ] ?? "NeedsLogin") as "Running" | "Stopped" | "Starting" | "NeedsLogin" | "NeedsMachineAuth",
   name: "rackscreen",
   ssh: false,
   serve: false,
@@ -87,10 +93,37 @@ const ts = {
   job: { state: "idle", log: [] } as TailscaleSetupJob,
 }
 
-const loggedIn = () => ts.backend === "Running" || ts.backend === "Stopped"
+const loggedIn = () => ["Running", "Stopped", "Starting"].includes(ts.backend)
+const IPV4 = "100.101.102.103"
+/** The address of the Pi on the tailnet, while it is on it. */
+export const tailscaleIp = () => (ts.installed && ts.operator && ts.backend === "Running" ? IPV4 : null)
+const NEEDS_PASSWORD =
+  "Set a web password first (System → Web access): Tailscale can give remote access to this Pi."
+const TAKEN = "a proxy to http://127.0.0.1:3000 at /"
 
 function view(passwordSet: boolean): TailscaleState {
   const dns = `${ts.name}.tail1234.ts.net`
+  if (start === "unknown") {
+    const why = "cannot run tailscale: Permission denied (os error 13)"
+    return {
+      installed: true,
+      version: null,
+      operator_ok: false,
+      can_setup: ts.canSetup,
+      password_set: passwordSet,
+      backend_state: null,
+      auth_url: null,
+      self: null,
+      tailnet: null,
+      user: null,
+      peers: [],
+      ssh: false,
+      serve: { on: false, url: null },
+      health: [why],
+      hostname: "raspberrypi",
+      error: why,
+    }
+  }
   return {
     installed: ts.installed,
     version: ts.installed ? "1.90.6" : null,
@@ -103,7 +136,7 @@ function view(passwordSet: boolean): TailscaleState {
       ? {
           hostname: ts.name,
           dns_name: dns,
-          ips: ["100.101.102.103", "fd7a:115c:a1e0::1a01:6667"],
+          ips: [IPV4, "fd7a:115c:a1e0::1a01:6667"],
           os: "linux",
           online: ts.backend === "Running",
           last_seen: null,
@@ -112,10 +145,12 @@ function view(passwordSet: boolean): TailscaleState {
       : null,
     tailnet: loggedIn() ? "silke@example.com" : null,
     user: loggedIn() ? { login: "silke@example.com", display_name: "Silke Pilon" } : null,
-    peers: loggedIn() ? PEERS : [],
+    peers: loggedIn() && !params.has("alone") ? PEERS : [],
     ssh: ts.ssh,
     serve: { on: ts.serve, url: ts.serve ? `https://${dns}` : null },
-    health: [],
+    health: params.has("unwell")
+      ? ["Tailscale cannot reach the configured DNS servers. Internet connectivity may be affected."]
+      : [],
     hostname: "raspberrypi",
     error: null,
   }
@@ -128,16 +163,10 @@ export function tailscaleRoute(
   method: string,
   p: string,
   b: Record<string, unknown>,
-  passwordSet: boolean
+  { password: passwordSet, web }: { password: boolean; web: WebCfg }
 ): [number, unknown] | null {
   if (!p.startsWith("/tailscale")) return null
-  if (method !== "GET" && !passwordSet)
-    return [
-      403,
-      {
-        error: "Set a web password first: Tailscale can give remote access to this Pi.",
-      },
-    ]
+  if (method !== "GET" && !passwordSet) return [403, { error: NEEDS_PASSWORD }]
   const needOperator = () =>
     !ts.installed
       ? "Tailscale is not installed on the Pi"
@@ -225,6 +254,22 @@ export function tailscaleRoute(
       ts.ssh = !!b.on
       return [200, { ok: true, ssh: ts.ssh }]
     case "POST /tailscale/serve":
+      if (params.has("taken"))
+        return [
+          409,
+          {
+            error: b.on
+              ? `Something else already uses https:443 on this Pi's Tailscale (${TAKEN}); RackScreen will not replace it. Remove it over SSH (\`tailscale serve --https=443 off\`) to share this page instead.`
+              : `Something else uses https:443 on this Pi's Tailscale (${TAKEN}), so RackScreen leaves it alone. Change it over SSH with \`tailscale serve\`.`,
+          },
+        ]
+      if (b.on && !isAll(web.bind) && !isLoopback(web.bind))
+        return [
+          400,
+          {
+            error: `web.bind is ${web.bind}; Tailscale can only share 127.0.0.1, so set web.bind to 0.0.0.0 first`,
+          },
+        ]
       if (b.on && !ts.httpsAllowed) {
         ts.httpsAllowed = true // allowed "in the admin console" for the next try
         return [

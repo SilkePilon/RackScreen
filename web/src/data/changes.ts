@@ -10,7 +10,7 @@ import { EditQueue, type Edit, type Tray } from "./edit-queue"
 import { getAt, type Path } from "./path"
 import { keys, queryClient } from "./query-client"
 import { followRestart, serviceBack } from "./restart"
-import type { Config, ConfigResponse, SecretPath, Status } from "./types"
+import type { Config, ConfigResponse, SaveResponse, SecretPath, Status } from "./types"
 
 export type { Edit, Path, Tray }
 
@@ -23,7 +23,7 @@ const queue = new EditQueue({
   saved: (answer, before) => {
     for (const queryKey of [keys.roles, keys.sources, keys.yaml])
       void queryClient.invalidateQueries({ queryKey })
-    if (answer.apply === "process") void followRestart(answer.config, before, () => queue.settled())
+    if (answer.apply === "process") void followRestart(answer, before, () => queue.settled())
   },
 })
 
@@ -71,6 +71,15 @@ export const notice = (text: string): void => queue.notice(text)
 export const failure = (text: string, retry?: () => void): void => queue.fail(text, retry)
 /** The tray's time is over. Does nothing when it says something else by now. */
 export const dismiss = (id: number): void => queue.dismiss(id)
+
+/** Puts a whole config file in the place of the stored one. Secrets that are not in it are gone. */
+export async function saveYaml(yaml: string): Promise<SaveResponse> {
+  await queue.settled()
+  await serviceBack()
+  const answer = await api.saveYaml(yaml)
+  queue.replace(answer)
+  return answer
+}
 
 const tray = () => queue.tray
 export const useTray = (): Tray | null => useSyncExternalStore(queue.subscribe, tray)

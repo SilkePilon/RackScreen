@@ -21,7 +21,18 @@
 //   noups      NUT does not answer
 //   nosetup    nothing of the shutdown is set up
 //   nopassword no web password
-// Others: ?update (a newer release), ?undervolt, ?nogifkeys, ?ts= (tailscale.ts).
+// and for the Pi and its version:
+//   update       there is a newer release
+//   updatefails  there is, and it cannot be installed
+//   updatesame   there is, and the service comes back with the old version
+//   norelease    GitHub does not answer, so the newest release is not known
+//   noself       RackScreen may not update itself
+//   undervolt    the power supply is too weak
+//   nosystem     the Pi says nothing about itself
+//   wrongpins    the panels cannot start, the way they are wired
+// Others: ?nogifkeys, ?ts= (tailscale.ts).
+// A restart of the service logs everyone out, and the page loads again after
+// it; what was set until then is kept for that one time.
 // From the console: __mock.offline(true), __mock.login(true), __mock.state,
 // __mock.power.mains(false), __mock.power.skip(60).
 
@@ -29,6 +40,7 @@ import { parse, stringify } from "yaml"
 
 import { pictureOf, places } from "../catalog"
 import { setLiveFactory, setLogStreamFactory, type LiveSocket, type LogSource } from "../live"
+import { isIp } from "../address"
 import { getAt, same, setAt } from "../path"
 import { entryRole, entrySecs } from "../roles"
 import { STYLES, type TransitionDirection } from "../transitions"
@@ -45,6 +57,7 @@ import {
   type PatchBody,
   type SecretPath,
   type Status,
+  type SystemInfo,
   type UpdateState,
 } from "../types"
 import { defaultConfig, freshConfig, makeLog, rolesFor, ROLES, SHOWS } from "./config"
@@ -54,7 +67,7 @@ import { Rack } from "./rack"
 import "./show-art"
 import { sourcesFor, STATES } from "./sources"
 import { mockHas } from "./switches"
-import { tailscaleRoute } from "./tailscale"
+import { tailscaleIp, tailscaleRoute } from "./tailscale"
 
 const params = new URLSearchParams(location.search)
 const empty = mockHas("empty")
@@ -70,6 +83,7 @@ function startConfig(): Config {
     c.bambu = { ...c.bambu, enabled: true, host: "192.168.1.50", serial: "01P00A391800123" }
     c.screens[1].roles = [...c.screens[1].roles, "printer"]
   }
+  if (mockHas("wrongpins")) c.screens[2].dc = c.screens[0].dc
   const real = (["armed", "shutdown", "signal", "back", "failed", "tight"] as const).some((s) => mockHas(s))
   if (real || mockHas("off") || mockHas("nosetup")) c.power.mode = real ? "armed" : "off"
   if (mockHas("tight")) {
@@ -82,6 +96,8 @@ function startConfig(): Config {
   }
   return c
 }
+
+const newer = (["update", "updatefails", "updatesame", "noself"] as const).some((s) => mockHas(s))
 
 const state = {
   config: startConfig(),
@@ -98,8 +114,7 @@ const state = {
           : { "gif_search.giphy_key": "mock", "gif_search.tenor_key": "mock" }),
       }) as Partial<Record<SecretPath, string>>,
   offline: mockHas("offline"),
-  loginRequired: mockHas("login"),
-  authenticated: false,
+  authenticated: !mockHas("login"),
   restartingUntil: 0,
   spotifyLoggedIn: !empty && !mockHas("trouble"),
   /** When the login link was made; it lasts 10 minutes. */
@@ -110,12 +125,27 @@ const state = {
   monitorSince: Math.floor(Date.now() / 1000) - 3 * 86400,
   update: {
     current: "0.25.0",
-    latest: params.has("update") ? "v0.26.0" : "v0.25.0",
-    newer: params.has("update"),
-    can_self_update: true,
+    latest: mockHas("norelease") ? null : newer ? "v0.26.0" : "v0.25.0",
+    newer,
+    can_self_update: !mockHas("noself"),
     job: { state: "idle", log: [] },
   } as UpdateState,
   logs: [] as LogLine[],
+}
+
+const KEPT = "rackscreen-mock"
+/** The page loads again after a restart of the service, and has to find what it left. */
+function keep() {
+  const { config, secretValues, started, update } = state
+  sessionStorage.setItem(
+    KEPT,
+    JSON.stringify({ config, secretValues, started, update, authenticated: false })
+  )
+}
+{
+  const kept = sessionStorage.getItem(KEPT)
+  sessionStorage.removeItem(KEPT)
+  if (kept) Object.assign(state, JSON.parse(kept))
 }
 
 // Seed some logs.
@@ -125,6 +155,7 @@ const state = {
 }
 
 const secretSet = (p: string) => !!state.secretValues[p as SecretPath]
+const loggedIn = () => state.authenticated || !secretSet("web.password")
 const seconds = () => performance.now() / 1000
 const roles = () => rolesFor(state.config, secretSet)
 
@@ -156,6 +187,20 @@ function fullConfig(): Config {
 const configRev = () => hash(JSON.stringify(fullConfig())).toString(16).padStart(8, "0")
 const configAnswer = () => ({ config: maskedConfig(), secrets: secretsMap(), rev: configRev() })
 
+/** Like the driver, which opens the panels one by one: a pin that is in use cannot be opened again. */
+function pinError(): string | null {
+  const used = new Set<number>()
+  for (const [i, s] of state.config.screens.entries()) {
+    if (s.spi > 1) return `screen ${i + 1}: unsupported spi bus ${s.spi}`
+    if (s.cs > 2) return `screen ${i + 1}: unsupported chip select ${s.cs}`
+    for (const pin of [s.dc, s.rst]) {
+      if (used.has(pin)) return `screen ${i + 1}: GPIO ${pin}: Pin ${pin} is already in use`
+      used.add(pin)
+    }
+  }
+  return null
+}
+
 function status(): Status {
   const now = Date.now()
   const r = rack()
@@ -164,8 +209,8 @@ function status(): Status {
   const starting = now < state.restartingUntil
   return {
     monitor: {
-      state: stopped ? "stopped" : starting ? "starting" : "running",
-      error: null,
+      state: pinError() ? "error" : stopped ? "stopped" : starting ? "starting" : "running",
+      error: pinError(),
       since_unix: state.monitorSince,
     },
     age_ms: 0,
@@ -331,7 +376,26 @@ function validate(c: Config): string | null {
     return `homeassistant.url must start with http:// or https:// (got ${ha})`
   if (!/^[A-Za-z0-9]*$/.test(c.spotify.client_id.trim()))
     return `spotify.client_id must be letters and digits only (got ${c.spotify.client_id})`
+  if (!isIp(c.web.bind.trim())) return `web.bind must be an IP address (got ${c.web.bind})`
+  if (!Number.isInteger(c.web.port) || c.web.port < 0 || c.web.port > 65535)
+    return `config: web.port: invalid value: integer \`${c.web.port}\`, expected u16`
+  if (c.web.port === 0) return "web.port must be 1..65535"
   return null
+}
+
+const ADDRESSES = ["0.0.0.0", "::", "127.0.0.1", "::1", "192.168.1.172", "192.168.1.173"]
+const PI_ADDRESSES = () => [...ADDRESSES, ...(tailscaleIp() ? [tailscaleIp()!] : [])]
+/** Like `check_bind`: only another port is tried; an address alone is taken on trust. */
+function checkBind(old: Config, next: Config): string | null {
+  const { bind, port } = next.web
+  if (port === old.web.port) return null
+  if (port === 3493) return `port ${port} is in use`
+  const why = !PI_ADDRESSES().includes(bind.trim())
+    ? "Cannot assign requested address (os error 99)"
+    : port < 1024
+      ? "Permission denied (os error 13)"
+      : null
+  return why && `cannot listen on ${bind}:${port}: ${why}`
 }
 
 /** What the displays were opened with; any other change applies at once. */
@@ -344,49 +408,78 @@ const hardware = (c: Config) =>
 
 const withoutPassword = (c: Config) => JSON.stringify({ ...c.web, password: null })
 
+const passwordOf = (incoming: Config, clearSecrets: boolean) => {
+  const next = getAt(incoming, "web.password")
+  return typeof next === "string" ? next : clearSecrets ? "" : (state.secretValues["web.password"] ?? "")
+}
+
+/** What keeps a config from being saved: status and words, as `check` in config_api.rs. */
+function refusal(incoming: Config, clearSecrets: boolean): [number, string] | null {
+  const err = validate(incoming)
+  if (err) return [400, err]
+  const { mode } = state.config.power
+  const open = passwordOf(incoming, clearSecrets) === ""
+  if (incoming.power.mode === "armed" && open && (mode !== "armed" || secretSet("web.password")))
+    return [403, "set a web password before arming the shutdown"]
+  const bind = checkBind(state.config, incoming)
+  return bind === null ? null : [400, bind]
+}
+
+/** What it takes for `next` to show. */
+function applyOf(next: Config, clearSecrets: boolean): ApplyKind {
+  const old = state.config
+  const secrets = SECRET_PATHS.some((p) => {
+    const v = getAt(next, p)
+    return (
+      (typeof v === "string" ? v : clearSecrets ? "" : null) !== null && v !== (state.secretValues[p] ?? "")
+    )
+  })
+  const password = passwordOf(next, clearSecrets) !== (state.secretValues["web.password"] ?? "")
+  if (withoutPassword(old) !== withoutPassword(next) || password) return "process"
+  if (hardware(old) !== hardware(next)) return "monitor"
+  let bare = structuredClone(next)
+  for (const p of SECRET_PATHS) bare = setAt(bare, p, null)
+  return same(bare, maskedConfig()) && !secrets ? "none" : "live"
+}
+const restartOf = (apply: ApplyKind) => (apply === "live" ? "none" : apply)
+
+/** The service stops and starts: it forgets who was logged in, and what was only set for now. */
+function restartService(ms = 4000) {
+  const lockedOut = !PI_ADDRESSES().includes(state.config.web.bind.trim())
+  state.started = Math.floor(Date.now() / 1000) + Math.round(ms / 1000)
+  setTimeout(() => {
+    state.offline = true
+    state.authenticated = false
+    rack().night = "auto"
+    keep()
+  }, 300)
+  if (!lockedOut) setTimeout(() => (state.offline = false), ms)
+}
+
 /** Check, store and apply. A secret of `null` is kept, or cleared when it came from YAML. */
 function save(incoming: Config, clearSecrets: boolean) {
-  const err = validate(incoming)
-  if (err) return json(400, { error: err })
+  const no = refusal(incoming, clearSecrets)
+  if (no) return json(no[0], { error: no[1] })
   if (readonly)
     return json(500, { error: `write /etc/rackscreen/config.yaml: Permission denied; ${FIX_HINT}` })
-  const before = fullConfig()
-  const old = state.config
-  const next = getAt(incoming, "web.password")
-  const open = !(typeof next === "string" ? next : !clearSecrets && before.web.password)
-  if (incoming.power.mode === "armed" && open && (old.power.mode !== "armed" || before.web.password))
-    return json(403, { error: "set a web password before arming the shutdown" })
+  const apply = applyOf(incoming, clearSecrets)
   for (const p of SECRET_PATHS) {
     const v = getAt(incoming, p)
     if (typeof v === "string") state.secretValues[p] = v
     else if (clearSecrets) state.secretValues[p] = ""
   }
-  const password = state.secretValues["web.password"] ?? ""
-  if (password !== (before.web.password ?? "")) {
-    state.loginRequired = password !== ""
-    state.authenticated = true
-  }
   let c = structuredClone(incoming)
   for (const p of SECRET_PATHS) c = setAt(c, p, null)
   state.config = c
 
-  let apply: ApplyKind = "live"
-  if (same(fullConfig(), before)) apply = "none"
-  else if (withoutPassword(old) !== withoutPassword(c) || password !== (before.web.password ?? ""))
-    apply = "process"
-  else if (hardware(old) !== hardware(c)) apply = "monitor"
-
   rack().apply(c)
-  if (apply === "process") {
-    state.started = Math.floor(Date.now() / 1000) + 4
-    setTimeout(() => (state.offline = true), 300)
-    setTimeout(() => (state.offline = false), 4000)
-  } else if (apply === "monitor") {
+  if (apply === "process") restartService()
+  else if (apply === "monitor") {
     state.restartingUntil = Date.now() + 1500
     state.monitorSince = Math.floor(Date.now() / 1000) + 1
   }
   if (apply !== "none") pushLog("INFO", `config saved (${apply})`)
-  return json(200, { ...configAnswer(), restart: apply === "live" ? "none" : apply, apply })
+  return json(200, { ...configAnswer(), restart: restartOf(apply), apply })
 }
 
 /** `PATCH /api/config`: the paths of `set`, all or none, when `expect` holds. */
@@ -564,7 +657,33 @@ function gifMemory() {
   }
 }
 
-function system() {
+function network() {
+  const ip = tailscaleIp()
+  return [
+    ...(ip ? [{ iface: "tailscale0", ipv4: ip }] : []),
+    { iface: "eth0", ipv4: "192.168.1.172" },
+    { iface: "wlan0", ipv4: "192.168.1.173" },
+  ].sort((a, b) => a.ipv4.localeCompare(b.ipv4))
+}
+
+/** On a Pi where nothing can be read, or on another machine. */
+const NOTHING: SystemInfo = {
+  model: null,
+  os: null,
+  kernel: null,
+  arch: "aarch64",
+  hostname: "rack",
+  uptime_secs: null,
+  cpu: { cores: null, usage_pct: null, temp_c: null, freq_mhz: null, load: null },
+  memory: null,
+  disk: null,
+  process: { rss_mb: null, cpu_pct: null, threads: null, uptime_secs: 420 },
+  throttled: null,
+  network: [],
+}
+
+function system(): SystemInfo {
+  if (mockHas("nosystem")) return NOTHING
   const t = (Date.now() - sysStart) / 1000
   const m = mockMemory()
   const wave = (p: number, k = 0) => (Math.sin(t / p + k) + 1) / 2
@@ -602,7 +721,7 @@ function system() {
       threads: 11,
       uptime_secs: Math.floor(Date.now() / 1000) - state.started,
     },
-    throttled: params.has("undervolt")
+    throttled: mockHas("undervolt")
       ? {
           now: true,
           since_boot: true,
@@ -610,10 +729,7 @@ function system() {
           raw: 0x50005,
         }
       : { now: false, since_boot: false, flags: [], raw: 0 },
-    network: [
-      { iface: "eth0", ipv4: "192.168.1.172" },
-      { iface: "wlan0", ipv4: "192.168.1.173" },
-    ],
+    network: network(),
   }
 }
 
@@ -643,6 +759,62 @@ function json(status: number, body: unknown) {
   })
 }
 
+/** What `rackscreen update` prints. The service restarts under it, and settles the job when it is back. */
+function runUpdate() {
+  const { current, latest } = state.update
+  const lines = [
+    ".. Check the latest release",
+    ...(state.update.newer
+      ? [
+          `ok   v${current} → ${latest}`,
+          ".. Check platform",
+          "ok   aarch64",
+          ".. Check the release signature",
+          "ok   signed",
+          ".. Download rackscreen-aarch64",
+          "   0 %",
+          "   30 %",
+          "   60 %",
+          "   100 %",
+          "ok   18.4 MB",
+          ".. Verify the signature",
+          ...(mockHas("updatefails")
+            ? ["FAIL the download does not match its signature", "update failed"]
+            : [
+                "ok   sha256 matches",
+                ".. Install to /usr/local/bin/rackscreen",
+                "ok   installed",
+                ".. Restart the service",
+              ]),
+        ]
+      : [`skip already up to date (v${current})`]),
+  ]
+  const { job } = state.update
+  job.state = "running"
+  job.log = ["$ sudo -n /usr/local/bin/rackscreen update"]
+  const every = 280
+  lines.forEach((line, i) => setTimeout(() => job.log.push(line), every * (i + 1)))
+  setTimeout(
+    () => {
+      if (mockHas("updatefails")) job.state = "failed"
+      else if (!state.update.newer) job.state = "done"
+      else {
+        const same = mockHas("updatesame")
+        const now = same ? current : latest!.replace(/^v/, "")
+        job.log.push(
+          same
+            ? `the service restarted and still runs ${now}; the update did not finish`
+            : `now running ${now}`
+        )
+        job.state = same ? "failed" : "done"
+        state.update = { ...state.update, current: now, newer: same, job }
+        restartService(3500)
+      }
+    },
+    every * (lines.length + 1)
+  )
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 async function handle(method: string, path: string, body: unknown, headers: Headers): Promise<Response> {
@@ -654,12 +826,11 @@ async function handle(method: string, path: string, body: unknown, headers: Head
 
   if (p === "/auth" && method === "GET")
     return json(200, {
-      required: state.loginRequired,
-      authenticated: !state.loginRequired || state.authenticated,
+      required: secretSet("web.password"),
+      authenticated: loggedIn(),
     })
   if (p === "/auth/login") {
-    const ok = b.password === (state.secretValues["web.password"] || "rackscreen")
-    if (!ok) return json(401, { error: "Wrong password" })
+    if (b.password !== state.secretValues["web.password"]) return json(401, { error: "wrong password" })
     state.authenticated = true
     return json(200, { ok: true })
   }
@@ -667,9 +838,9 @@ async function handle(method: string, path: string, body: unknown, headers: Head
     state.authenticated = false
     return json(200, { ok: true })
   }
-  if (state.loginRequired && !state.authenticated) return json(401, { error: "login required" })
+  if (!loggedIn()) return json(401, { error: "login required" })
 
-  const tsr = tailscaleRoute(method, p, b, state.loginRequired)
+  const tsr = tailscaleRoute(method, p, b, { password: secretSet("web.password"), web: state.config.web })
   if (tsr) return json(...tsr)
   const pwr = power.route(method, p, b)
   if (pwr) return json(...pwr)
@@ -688,7 +859,7 @@ async function handle(method: string, path: string, body: unknown, headers: Head
         config_path: "/etc/rackscreen/config.yaml",
         config_writable: !readonly,
         fix_hint: readonly ? FIX_HINT : null,
-        addresses: ["http://192.168.1.172:8740", "http://raspberrypi.local:8740"],
+        addresses: network().map(({ ipv4 }) => `http://${ipv4}:${state.config.web.port}`),
         screens: state.config.screens.length,
       })
     case "GET /status":
@@ -728,8 +899,11 @@ async function handle(method: string, path: string, body: unknown, headers: Head
           return json(200, { ok: false, error: `parse yaml: ${(e as Error).message}` })
         }
       }
-      const err = validate(cfg)
-      return json(200, err ? { ok: false, error: err } : { ok: true })
+      const yaml = typeof b.yaml === "string"
+      const no = refusal(cfg, yaml)
+      if (no) return json(200, { ok: false, error: no[1] })
+      const apply = applyOf(cfg, yaml)
+      return json(200, { ok: true, restart: restartOf(apply), apply })
     }
     case "GET /config/yaml":
       return json(200, {
@@ -929,37 +1103,10 @@ async function handle(method: string, path: string, body: unknown, headers: Head
       })
     case "GET /update":
       return json(200, state.update)
-    case "POST /update": {
-      const steps = [
-        "Checking https://github.com/SilkePilon/RackScreen/releases/latest",
-        `Downloading rackscreen ${state.update.latest} (aarch64)`,
-        "Verifying signature",
-        "Installing to /usr/local/bin/rackscreen",
-        "Restarting rackscreen@silke",
-      ]
-      state.update.job = { state: "running", log: [] }
-      steps.forEach((s, i) =>
-        setTimeout(
-          () => {
-            state.update.job.log.push(s)
-            if (i === steps.length - 1) {
-              state.offline = true
-              setTimeout(() => {
-                state.offline = false
-                state.update = {
-                  ...state.update,
-                  current: (state.update.latest ?? "v0.13.1").replace(/^v/, ""),
-                  newer: false,
-                  job: { state: "done", log: state.update.job.log },
-                }
-              }, 3500)
-            }
-          },
-          700 * (i + 1)
-        )
-      )
+    case "POST /update":
+      if (state.update.job.state === "running") return json(400, { error: "an update is already running" })
+      runUpdate()
       return json(200, { ok: true })
-    }
   }
   return json(404, { error: `no route ${method} ${p}` })
 }
@@ -1066,10 +1213,7 @@ Object.assign(window, {
     places: Object.values(places).map(({ page, anchor }) => ({ page, anchor })),
     offline: (v: boolean) => (state.offline = v),
     power: { mains: (on: boolean) => power.power(on), skip: (secs: number) => power.skip(secs) },
-    login: (v: boolean) => {
-      state.loginRequired = v
-      state.authenticated = false
-    },
+    login: (v: boolean) => (state.authenticated = !v),
   },
 })
 console.info("RackScreen mock API active")

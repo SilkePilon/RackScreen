@@ -1,17 +1,28 @@
 import { useSyncExternalStore } from "react"
 
+import { destination } from "./address"
 import { api, ApiError } from "./api"
 import { keys, queryClient } from "./query-client"
-import type { Config, Info } from "./types"
+import type { Config, Info, SaveResponse } from "./types"
 
 // A change of the password, port or address restarts the whole service. This
 // waits for it to come back and loads the page again, at the new address if it moved.
 
 export interface Restart {
-  /** `off`: the web page was switched off, so it does not come back. */
-  state: "waiting" | "back" | "lost" | "off"
+  state:
+    | "waiting"
+    | "back"
+    | "lost"
+    /** The web page was switched off, so it does not come back. */
+    | "off"
+    /** It answers only on the Pi itself from now on. */
+    | "pi"
+    /** The address of this page does not lead to the new one. */
+    | "leave"
   /** Where the page answers after the restart, when the address may have changed. */
   url: string | null
+  /** The Pi forgets who was logged in. */
+  login: boolean
 }
 
 let restart: Restart | null = null
@@ -42,13 +53,6 @@ export const serviceBack = () =>
     })
   })
 
-/** The URL the web UI answers on after `web` changed, or null if it is off. */
-export function webUrl(c: Config): string | null {
-  if (!c.web.enabled) return null
-  const host = location.hostname.includes(":") ? `[${location.hostname}]` : location.hostname
-  return `${location.protocol}//${host}:${c.web.port}`
-}
-
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /** True once `url` answers at all; cross-origin answers are opaque but still count. */
@@ -63,7 +67,11 @@ async function reachable(url: string, sameOrigin: boolean): Promise<{ ok: boolea
     }
   }
   try {
-    await fetch(`${url}/api/info`, { mode: "no-cors", cache: "no-store" })
+    await fetch(`${url}/api/info`, {
+      mode: "no-cors",
+      cache: "no-store",
+      signal: AbortSignal.timeout(4000),
+    })
     return { ok: true }
   } catch {
     return { ok: false }
@@ -89,17 +97,25 @@ async function waitFor(target: string, startedBefore: number | undefined): Promi
 }
 
 /** `saved` waits for the changes that were made meanwhile. */
-export async function followRestart(now: Config, before: Config, saved: () => Promise<void>) {
+export async function followRestart(
+  now: Pick<SaveResponse, "config" | "secrets">,
+  before: Config,
+  saved: () => Promise<void>
+) {
   if (restart?.state === "waiting") return
-  const url = webUrl(now)
-  if (!url) return set({ state: "off", url: null })
-  const moved = now.web.port !== before.web.port || now.web.bind !== before.web.bind
-  const target = now.web.port !== before.web.port ? url : location.origin
-  set({ state: "waiting", url: moved ? url : null })
-  if (!(await waitFor(target, queryClient.getQueryData<Info>(keys.info)?.started_unix)))
-    return set({ state: "lost", url: moved ? url : null })
-  set({ state: "back", url: moved ? url : null })
+  const { web } = now.config
+  const login = now.secrets["web.password"] === true
+  const moved = web.port !== before.web.port || web.bind !== before.web.bind || !web.enabled
+  const info = queryClient.getQueryData<Info>(keys.info)
+  const to = moved
+    ? destination(web, location, info?.addresses)
+    : { how: "go" as const, url: location.origin }
+  if (to.how !== "go") return set({ state: to.how, url: to.url, login })
+  const url = moved ? to.url : null
+  set({ state: "waiting", url, login })
+  if (!(await waitFor(to.url, info?.started_unix))) return set({ state: "lost", url, login })
+  set({ state: "back", url, login })
   await saved()
-  if (target === location.origin) location.reload()
-  else location.href = `${target}${location.pathname}${location.search}${location.hash}`
+  if (to.url === location.origin) location.reload()
+  else location.href = `${to.url}${location.pathname}${location.search}${location.hash}`
 }

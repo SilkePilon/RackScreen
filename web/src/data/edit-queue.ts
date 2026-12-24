@@ -144,6 +144,14 @@ export class EditQueue {
     return this.visible()
   }
 
+  /** The whole config was replaced at once, outside the queue. */
+  replace(answer: SaveResponse) {
+    const before = this.base!.config
+    this.version++
+    this.options.show(this.adopt(answer))
+    this.options.saved?.(answer, before)
+  }
+
   get tray(): Tray | null {
     return this.shownTray
   }
