@@ -46,7 +46,7 @@ const CHARTS: Chart[] = [
 const COLLECTS_SECS = 20 * 60
 
 /** The last day of the rack, four charts with one cursor: point, drag a finger, or use the arrow keys. */
-export function Day() {
+export const Day = memo(function Day() {
   const { data, isError, refetch } = useHistory()
   const { data: info } = useInfo()
   const [at, setAt] = useState<number | null>(null)
@@ -142,7 +142,7 @@ export function Day() {
       )}
     </>
   )
-}
+})
 
 interface OneProps {
   chart: Chart
@@ -167,6 +167,7 @@ function One({
   const ticks = useMemo(() => ticksFor(Math.max(0, ...values.map((v) => v ?? 0)), limit), [values, limit])
   const top = ticks[ticks.length - 1]
   const enough = known.length > 1
+  const collects = young || known.length === 1
   const shown = cursor ?? latest(values)
   const value = shown === null ? null : values[shown]
   const range = rangeOf(values, unit)
@@ -215,7 +216,7 @@ function One({
           )}
           {day && !enough && (
             <p className={styles.none}>
-              {young ? (
+              {collects ? (
                 "Collecting, the line starts in a few minutes"
               ) : (
                 <>

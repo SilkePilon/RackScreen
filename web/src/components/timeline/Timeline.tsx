@@ -263,7 +263,7 @@ export function Timeline({ screens, state, only, heading }: Props) {
           `${nameOf(was.item)} now shows for ${it.secs} s`,
           `secs:${it.id}`
         )
-    } else if (it.refused) refuse(was.screen)
+    } else if (it.refused || leaves(it.id, it.screen)) refuse(was.screen)
     else if (was.screen === it.screen && was.index === it.index) {
       if (it.by === "keys") setSaid(`${nameOf(was.item)} stays where it was`)
     } else relocate(it.id, it)
@@ -476,12 +476,13 @@ export function Timeline({ screens, state, only, heading }: Props) {
     setPicking(true)
   }
   const fresh = useRef<number | null>(null)
+  const added = useRef<number | null>(null)
   const pick = (role: string, name: string) => {
     if (!adding) return
     const { screen } = adding
     const after = loops[screen].findIndex((x) => x.id === adding.after)
     const item = itemOf(role)
-    fresh.current = item.id
+    fresh.current = added.current = item.id
     edit(
       insert(pending(), item, { screen, index: after < 0 ? loops[screen].length : after + 1 }),
       `${name} added to Screen ${screen + 1}`
@@ -819,6 +820,7 @@ export function Timeline({ screens, state, only, heading }: Props) {
           description={`It comes ${comesAfter(loops[adding.screen], adding.after, nameOf)} and shows for ${cfg[adding.screen].cycle_secs} seconds.`}
           purpose="loop"
           onPick={(w) => pick(w.id, w.name)}
+          next={() => (added.current === null ? null : (handles.current.get(added.current)?.el ?? null))}
         />
       )}
     </section>

@@ -127,6 +127,27 @@ test.describe("with a mouse", () => {
     expect(await storedLoop(page, 2)).toContain("watts")
   })
 
+  test("a drag ends wherever it is let go, also after the loop was put in another order", async ({
+    page,
+  }) => {
+    await open(page)
+    await pull(page, block(page, "CPU"), 40)
+    // the page takes the block out and puts it back, and with that it loses the pointer
+    await store(page, 0, ["power-mix", "cpu", "watts"])
+    await expect(block(page, "CPU")).toHaveAccessibleName(/Screen 1, 2 of 3/)
+    await page.mouse.move(700, 20, { steps: 4 })
+    await page.mouse.up()
+    await expect(page.locator("[data-busy]")).toHaveCount(0)
+
+    const dropped = ["power-mix", "watts", "cpu"]
+    await expect.poll(() => storedLoop(page, 0)).toEqual(dropped)
+    const [from, to] = [await middle(block(page, "Rain")), await middle(block(page, "Sun"))]
+    await pull(page, block(page, "Rain"), to.x - from.x + 60)
+    await page.mouse.up()
+    await expect.poll(() => storedLoop(page, 1)).toEqual(["weather", "renewable", "sun", "rain"])
+    expect(await storedLoop(page, 0)).toEqual(dropped)
+  })
+
   test("the page comes along near its edge", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 560 })
     await open(page)
@@ -192,6 +213,17 @@ test("a widget is added at the end of its screen", async ({ page }) => {
   await expect(block(page, "Moon")).toBeInViewport()
   await undo(page).click()
   await expect(block(page, "Moon")).toHaveCount(0)
+})
+
+test("a widget that takes the place of its button gets the focus", async ({ page }) => {
+  await open(page, "/screens?mock=empty")
+  await page.getByRole("button", { name: "Add a widget" }).first().focus()
+  await page.keyboard.press("Enter")
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /^Storage/ })
+    .click()
+  await expect(block(page, "Storage")).toBeFocused()
 })
 
 test("the time of a screen is for the widgets without their own", async ({ page }) => {
