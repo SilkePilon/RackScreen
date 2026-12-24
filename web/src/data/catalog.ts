@@ -475,7 +475,7 @@ export const places = {
     "transitions.secs": ["Transition length", "duration", "speed"],
     "transitions.random": ["Random transitions", "shuffle", "surprise"],
     "transitions.shows": ["Transition for shows", "pixel art"],
-    "web.password": ["Password", "login", "access", "security"],
+    "web.password": ["Web password", "login", "access", "security"],
   }),
   ...on("/power", {
     "power.mode": ["Shutdown mode", "armed", "dry run", "ups", "outage"],

@@ -225,6 +225,7 @@ export function SwitchRow(props: {
   label: string
   hint?: ReactNode
   checked: boolean
+  disabled?: boolean
   onChange: (on: boolean) => void
 }) {
   const id = useId()
@@ -237,6 +238,7 @@ export function SwitchRow(props: {
       <Switch
         id={id}
         checked={props.checked}
+        disabled={props.disabled}
         aria-label={props.label}
         aria-describedby={props.hint ? `${id}-hint` : undefined}
         onCheckedChange={props.onChange}

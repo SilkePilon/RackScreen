@@ -391,6 +391,8 @@ function Member({ t }: { t: TailscaleState }) {
   const me = t.self
   const peers = [...t.peers].sort((a, b) => Number(b.online) - Number(a.online))
   const online = peers.filter((p) => p.online).length
+  /** One thing at a time; the switch that does it keeps the focus. */
+  const other = (what: typeof busy) => busy !== null && busy !== what
 
   const act = async (
     what: NonNullable<typeof busy>,
@@ -543,6 +545,7 @@ function Member({ t }: { t: TailscaleState }) {
           label="Connected"
           hint="Off leaves the network for now. The Pi stays logged in."
           checked={up}
+          disabled={other("up")}
           onChange={(on) => busy === null && void connect(on)}
         />
         <div>
@@ -560,6 +563,7 @@ function Member({ t }: { t: TailscaleState }) {
               )
             }
             checked={busy === "serve" ? wanted : t.serve.on}
+            disabled={other("serve")}
             onChange={(on) => busy === null && void serve(on)}
           />
           {enable && (
@@ -589,6 +593,7 @@ function Member({ t }: { t: TailscaleState }) {
             </>
           }
           checked={busy === "ssh" ? wanted : t.ssh}
+          disabled={other("ssh")}
           onChange={(on) => {
             if (busy !== null) return
             void (async () => {

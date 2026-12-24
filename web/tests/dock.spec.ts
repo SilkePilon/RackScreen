@@ -55,18 +55,9 @@ test("search leads to a setting and lights it up", async ({ page }) => {
   await page.keyboard.press("Enter")
   await expect(page).toHaveURL("/settings#display-brightness")
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible()
-  // the page draws it a little later
-  await page.evaluate(() => {
-    document
-      .querySelector("main h1")!
-      .insertAdjacentHTML(
-        "afterend",
-        '<div style="height:2000px"></div><div id="display-brightness"><button>Set it</button></div>'
-      )
-  })
   await expect(page.locator("#display-brightness")).toHaveAttribute("data-found", "")
-  await expect(page.getByRole("button", { name: "Set it" })).toBeFocused()
-  await expect(page.getByRole("button", { name: "Set it" })).toBeInViewport()
+  await expect(page.getByRole("slider", { name: "Brightness" })).toBeFocused()
+  await expect(page.getByRole("slider", { name: "Brightness" })).toBeInViewport()
 })
 
 test("search opens pages and sources, and says what still needs a source", async ({ page }) => {

@@ -171,7 +171,7 @@ export function WebAddress() {
                 <span>{outcome.text}</span>
               </p>
               <div className={page.actions}>
-                <Button loading={busy} disabled={!editable} onClick={() => void save()}>
+                <Button loading={busy} disabled={!editable || !info} onClick={() => void save()}>
                   Save and restart
                 </Button>
                 <Button
