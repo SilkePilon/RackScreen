@@ -58,13 +58,6 @@ export function onScreens(roles: string[], config: Config): { role: string; scre
   })
 }
 
-/** "Screen 2", "Screens 1 and 3" */
-export function screenNames(screens: number[]): string {
-  const n = screens.map((i) => i + 1)
-  if (n.length < 2) return `Screen ${n[0]}`
-  return `Screens ${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`
-}
-
 /** Matters of taste with a default, that can go back to it together. */
 const TASTE: SettingPath[] = [
   "prometheus.ignore_alerts",

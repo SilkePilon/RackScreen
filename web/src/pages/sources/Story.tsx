@@ -14,7 +14,8 @@ import { change, useConfig } from "@/data/changes"
 import { useStatus } from "@/data/queries"
 import { entryRole } from "@/data/roles"
 import type { SourceId } from "@/data/types"
-import { onScreens, screenNames } from "./disconnect"
+import { screenNames } from "@/data/words"
+import { onScreens } from "./disconnect"
 import styles from "./Story.module.css"
 
 /** The widgets of a source, and the ones that a screen shows with the screens they are on. */

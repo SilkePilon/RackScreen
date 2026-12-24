@@ -1,9 +1,9 @@
 // The Home Assistant entities, and the loops that name them: a new name or a
 // removal changes both in one change.
 
-import { entryRole, withSecs } from "@/data/roles"
-import type { Config, HaEntityCfg, RoleEntry } from "@/data/types"
-import { numberIn } from "./check"
+import { renamedIn, takenOut } from "@/data/roles"
+import type { Config, HaEntityCfg } from "@/data/types"
+import { numberIn } from "@/data/words"
 
 type Set = Record<string, unknown>
 export type EntityList = HaEntityCfg[]
@@ -54,14 +54,6 @@ export function rangeIn(min: string, max: string): Range {
   return b > a ? { min: a, max: b } : bad("The end has to be more than the start.")
 }
 
-/** The screens (0-based) with this entity in their loop. */
-export const screensWith = (config: Config, e: HaEntityCfg): number[] =>
-  config.screens.flatMap((s, i) => (s.roles.some((r) => entryRole(r) === roleOf(e)) ? [i] : []))
-
-/** The screens with nothing else: a screen needs at least one widget. */
-export const onlyOn = (config: Config, e: HaEntityCfg): number[] =>
-  config.screens.flatMap((s, i) => (s.roles.every((r) => entryRole(r) === roleOf(e)) ? [i] : []))
-
 export function added(config: Config, e: HaEntityCfg, screen: number | null): Set {
   return {
     "homeassistant.entities": [...(config.homeassistant.entities ?? []), e],
@@ -70,25 +62,15 @@ export function added(config: Config, e: HaEntityCfg, screen: number | null): Se
 }
 
 export function edited(config: Config, name: string, next: HaEntityCfg): Set {
-  const entities = (config.homeassistant.entities ?? []).map((e) => (e.name === name ? next : e))
-  const loops: Set = {}
-  if (next.name !== name)
-    for (const i of screensWith(config, { name } as HaEntityCfg))
-      loops[`screens.${i}.roles`] = config.screens[i].roles.map((r): RoleEntry => {
-        if (entryRole(r) !== `ha:${name}`) return r
-        return typeof r === "string" ? roleOf(next) : withSecs(roleOf(next), r.secs ?? null)
-      })
-  return { "homeassistant.entities": entities, ...loops }
+  return {
+    "homeassistant.entities": (config.homeassistant.entities ?? []).map((e) => (e.name === name ? next : e)),
+    ...(next.name !== name && renamedIn(config, `ha:${name}`, roleOf(next))),
+  }
 }
 
 export function removed(config: Config, e: HaEntityCfg): Set {
   return {
     "homeassistant.entities": (config.homeassistant.entities ?? []).filter((x) => x.name !== e.name),
-    ...Object.fromEntries(
-      screensWith(config, e).map((i) => [
-        `screens.${i}.roles`,
-        config.screens[i].roles.filter((r) => entryRole(r) !== roleOf(e)),
-      ])
-    ),
+    ...takenOut(config, roleOf(e)),
   }
 }

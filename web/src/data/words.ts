@@ -1,9 +1,19 @@
-// Lists and times in words, the same on every page.
+// Lists, times and numbers in words, the same on every page.
 
 export const list = (items: (string | number)[]): string =>
   items.length > 1
     ? `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`
     : String(items[0] ?? "")
+
+/** "Screen 2", "Screens 1 and 3", of 0-based numbers. */
+export const screenNames = (screens: number[]): string =>
+  `${screens.length > 1 ? "Screens" : "Screen"} ${list(screens.map((i) => i + 1))}`
+
+/** What someone typed as a number: with a comma or a point, null when it is none. */
+export function numberIn(text: string): number | null {
+  const plain = text.trim().replace("−", "-").replace(",", ".")
+  return /^-?\d+(\.\d+)?$/.test(plain) ? Number(plain) : null
+}
 
 /** `45 s`, `12 min`, `1 h 20 min`: rounded, for what is not exact anyway. */
 export function duration(secs: number): string {

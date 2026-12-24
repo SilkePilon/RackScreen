@@ -2,12 +2,13 @@ import { describe, expect, it } from "vitest"
 
 import { sources as catalog } from "@/data/catalog"
 import { defaultConfig } from "@/data/mock/config"
+import { onlyOn } from "@/data/roles"
 import type { SettingPath } from "@/data/settings"
 import { lostEntities } from "@/data/trouble"
 import type { Config, SourceId, SourceStatus } from "@/data/types"
 import { check, checkEntry, missing, neededBy } from "./check"
-import { canDisconnect, disconnected, onScreens, screenNames, toDefaults } from "./disconnect"
-import { added, edited, freeName, nameProblem, onlyOn, rangeIn, removed } from "./entities"
+import { canDisconnect, disconnected, onScreens, toDefaults } from "./disconnect"
+import { added, edited, freeName, nameProblem, rangeIn, removed } from "./entities"
 import { bothIn, hasRain, locate, mapLink, readSpot, rounded } from "./location"
 import { bambuRefusal, codeIn, daysLeft, pastedProblem, spotifyRefusal } from "./login"
 import { DONE_MS, phaseOf, remember, stillTrying, type Memories } from "./phases"
@@ -179,7 +180,7 @@ describe("entities", () => {
   })
 
   it("leave the loops when they go, but not an empty screen", () => {
-    expect(onlyOn(config(), entity)).toEqual([2])
+    expect(onlyOn(config(), `ha:${entity.name}`)).toEqual([2])
     expect(removed(config(), entity)).toMatchObject({
       "homeassistant.entities": [],
       "screens.0.roles": ["cpu"],
@@ -258,8 +259,6 @@ describe("disconnect", () => {
       { role: "pods", screens: [1, 2] },
       { role: "cpu", screens: [0] },
     ])
-    expect(screenNames([1])).toBe("Screen 2")
-    expect(screenNames([0, 1, 3])).toBe("Screens 1, 2 and 4")
   })
 
   it("puts only what differs back to its default", () => {

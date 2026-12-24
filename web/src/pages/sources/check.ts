@@ -7,6 +7,7 @@ import type { FieldInfo } from "@/data/catalog"
 import { getAt } from "@/data/path"
 import type { SettingPath } from "@/data/settings"
 import type { Config, SecretPath, SourceId } from "@/data/types"
+import { numberIn } from "@/data/words"
 
 const no = (error: string): Checked => ({ error })
 const yes = (value: string | number): Checked => ({ value })
@@ -78,12 +79,6 @@ function kubeName(text: string): Checked {
   return /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(text)
     ? yes(text)
     : no("A name in Kubernetes has only small letters, digits and dashes.")
-}
-
-/** Number text with a dot or a comma. */
-export function numberIn(text: string): number | null {
-  const plain = text.trim().replace("−", "-").replace(",", ".")
-  return /^-?\d+(\.\d+)?$/.test(plain) ? Number(plain) : null
 }
 
 export function checkNumber(text: string, { min, max, unit, path }: Omit<FieldInfo, "kind">): Checked {

@@ -9,18 +9,18 @@ import { TextField, type Checked } from "@/components/Field/Field"
 import { errorMessage } from "@/data/api"
 import { change, configNow, useConfig, useSecret } from "@/data/changes"
 import { useHaEntity } from "@/data/queries"
+import { onlyOn, screensWith } from "@/data/roles"
 import type { HaEntityCfg, HaValue } from "@/data/types"
-import { screenNames } from "./disconnect"
+import { screenNames } from "@/data/words"
 import {
   added,
   edited,
   entityProblem,
   freeName,
   nameProblem,
-  onlyOn,
   rangeIn,
   removed,
-  screensWith,
+  roleOf,
   titleOf,
 } from "./entities"
 import field from "@/components/Field/Field.module.css"
@@ -296,8 +296,8 @@ export function RemoveEntity({ entity, compact = false, onRemoved }: RemoveProps
     setAsking(false)
   }
   const title = titleOf(entity)
-  const screens = screensWith(config, entity)
-  const alone = onlyOn(config, entity)
+  const screens = screensWith(config, roleOf(entity))
+  const alone = onlyOn(config, roleOf(entity))
   const remove = () => {
     void change({ text: `${title} removed`, set: removed(configNow().config, entity) })
     onRemoved?.()

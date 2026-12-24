@@ -1,7 +1,7 @@
 // The place of the rack: read from two fields or from one that got both.
 
 import type { Config } from "@/data/types"
-import { numberIn } from "./check"
+import { numberIn } from "@/data/words"
 
 export interface Spot {
   lat: number

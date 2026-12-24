@@ -9,7 +9,8 @@ import { useWidgetOf } from "@/data/catalog"
 import { change, failure, useConfig } from "@/data/changes"
 import { keys, queryClient } from "@/data/query-client"
 import type { SourceId, SourceStatus } from "@/data/types"
-import { disconnected, ONLY_CLEARS, onScreens, screenNames } from "./disconnect"
+import { screenNames } from "@/data/words"
+import { disconnected, ONLY_CLEARS, onScreens } from "./disconnect"
 import styles from "./Settings.module.css"
 
 /** What "clear" takes away, in the words of the page. */
