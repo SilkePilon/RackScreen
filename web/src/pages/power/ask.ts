@@ -194,12 +194,14 @@ export function askFile(
   if (next.mode !== cfg.mode) {
     // the mode as it was, with every other setting as it will be
     const asked = askMode(next.mode, { ...next, mode: cfg.mode }, status, course)
-    if (asked) return asked
     const missing = arms ? lacking(status) : []
+    if (asked && !missing.length) return asked
+    const bare = `Still to set up: ${list(missing)}. Until then a machine could lose its power without shutting down.`
+    if (asked) return { ...asked, text: `${asked.text} ${bare}`, danger: true }
     if (missing.length)
       return {
         title: "The shutdown is not ready to be armed",
-        text: `Still to set up: ${list(missing)}. Until then a machine could lose its power without shutting down.`,
+        text: bare,
         go: "Arm it anyway",
         danger: true,
       }

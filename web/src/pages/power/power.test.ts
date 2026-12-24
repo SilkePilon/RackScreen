@@ -327,6 +327,9 @@ describe("an outage", () => {
       title: "The shutdown is not ready to be armed",
       danger: true,
     })
+    const both = askFile(CFG, dry, { ...bare, ups: waiting.ups }, battery)!
+    expect(both).toMatchObject({ title: "Arm the shutdown now?", danger: true })
+    expect(both.text).toMatch(/^The power is out\. .* Still to set up: /)
     expect(askFile(CFG, dry, null, calm)).toMatchObject({ danger: true })
     expect(askFile({ ...CFG, final_wait_secs: 99 }, CFG, null, calm)).toMatchObject({ danger: true })
     expect(askFile({ ...dry, final_wait_secs: 99 }, dry, null, calm)).toBeNull()
