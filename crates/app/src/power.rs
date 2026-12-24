@@ -197,7 +197,7 @@ fn host_statuses(
 /// Charge lost per minute over an outage, when it says anything.
 fn discharge(start_pct: f32, end_pct: f32, secs: f64, avg_load_w: f32) -> Option<Discharge> {
     let drop = start_pct - end_pct;
-    (secs >= 120.0 && drop > 0.0).then(|| Discharge {
+    (secs >= 120.0 && drop > 0.0).then_some(Discharge {
         load_w: avg_load_w,
         pct_per_min: drop / (secs / 60.0) as f32,
     })

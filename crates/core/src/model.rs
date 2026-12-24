@@ -1662,7 +1662,7 @@ impl Model {
             Event::WattsHistory { hourly } => {
                 let now_h = self.unix_hour();
                 let (h, sum, n) = self.watts_hour;
-                let own = (h == now_h && n > 0).then(|| (sum / n as f32, n));
+                let own = (h == now_h && n > 0).then_some((sum / n as f32, n));
                 self.watts_hist.replace(&hourly);
                 let has_now = hourly.iter().any(|(hh, _)| *hh == now_h);
                 if h != now_h {
