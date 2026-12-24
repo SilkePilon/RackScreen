@@ -2225,3 +2225,73 @@ async fn history_survives_a_restart() {
     assert_eq!(known("power"), [63.0]);
     assert!(known("temp").is_empty());
 }
+
+#[tokio::test]
+async fn a_home_assistant_entity_can_be_looked_up_before_it_is_added() {
+    use axum::extract::Path;
+    use axum::http::HeaderMap;
+
+    let f = fixture("");
+    let ask = "/api/homeassistant/entity?entity=sensor.hall";
+    let (st, _, body) = send(&f.app, get(ask)).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "no address yet");
+    assert!(body["error"].as_str().unwrap().contains("address"));
+
+    let ha = Router::new().route(
+        "/api/states/{id}",
+        axum::routing::get(|Path(id): Path<String>, headers: HeaderMap| async move {
+            if headers[header::AUTHORIZATION] != "Bearer ha-secret" {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+            if id != "sensor.hall" {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            Ok(axum::Json(json!({
+                "entity_id": id,
+                "state": "21.4",
+                "attributes": {
+                    "friendly_name": "Hall",
+                    "unit_of_measurement": "°C",
+                    "battery": 87
+                }
+            })))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, ha).await.unwrap() });
+    let save = |token: &str| {
+        let mut cfg = Config::default();
+        cfg.homeassistant.url = format!("http://{addr}/");
+        cfg.homeassistant.token = token.into();
+        cfg.save(&f.hub.config_path).unwrap();
+    };
+
+    save("ha-secret");
+    let (st, _, body) = send(&f.app, get(ask)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({"state": "21.4", "name": "Hall", "unit": "°C"}),
+        "only what the screen would show"
+    );
+    let (_, _, body) = send(&f.app, get(&format!("{ask}&attribute=battery&unit=%25"))).await;
+    assert_eq!(body["state"], "87");
+    assert_eq!(body["unit"], "%");
+
+    let (st, _, body) = send(&f.app, get("/api/homeassistant/entity?entity=sensor.attic")).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "Home Assistant has no entity sensor.attic.");
+    let (st, _, _) = send(
+        &f.app,
+        get("/api/homeassistant/entity?entity=../config%3Fx=1"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "only an entity ID goes out");
+
+    save("old-secret");
+    let (st, _, body) = send(&f.app, get(ask)).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    assert_eq!(body["error"], "Home Assistant refuses the access token.");
+    assert!(!body.to_string().contains("secret"));
+}

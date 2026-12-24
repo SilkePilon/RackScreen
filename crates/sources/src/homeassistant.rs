@@ -118,6 +118,25 @@ async fn poll(cfg: &HaConfig, q: &HaQuery) -> (HaStatus, Option<HaEntity>) {
     }
 }
 
+/// One entity as it is now, or what stops the answer.
+pub async fn look(url: &str, token: &str, q: HaQuery) -> Result<HaEntity, Reason> {
+    let cfg = HaConfig {
+        url: url.into(),
+        token: token.into(),
+        poll_secs: 0,
+        entities: vec![],
+    };
+    let (status, entity) = poll(&cfg, &q).await;
+    entity.ok_or_else(|| {
+        trouble_with(status, url, &q.entity).unwrap_or_else(|| {
+            Reason::new(
+                Fault::Other,
+                "Home Assistant gave an answer RackScreen does not understand",
+            )
+        })
+    })
+}
+
 pub async fn run_homeassistant(cfg: HaConfig, ctx: SourceCtx) {
     let mut last: Vec<Option<HaStatus>> = vec![None; cfg.entities.len()];
     let mut link = LinkPoll::new(LinkTarget::HomeAssistant, "Home Assistant");

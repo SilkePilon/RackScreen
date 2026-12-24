@@ -10,6 +10,7 @@ pub mod control;
 pub mod gif_memory;
 pub mod gif_search;
 pub mod history;
+pub mod homeassistant;
 pub mod host;
 pub mod live;
 pub mod logs;
@@ -123,6 +124,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/bambu/resend", post(bambu::resend))
         .route("/bambu/printers", get(bambu::printers))
         .route("/bambu/logout", post(bambu::logout))
+        .route("/homeassistant/entity", get(homeassistant::entity))
         .route("/spotify", get(spotify::get_spotify))
         .route("/spotify/login", post(spotify::login))
         .route("/spotify/callback", post(spotify::callback))
