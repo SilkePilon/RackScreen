@@ -1,0 +1,129 @@
+.stack {
+  position: fixed;
+  z-index: 40;
+  /* a dialog takes the scroll bar away; the dock does not move for it */
+  right: var(--removed-body-scroll-bar-size, 0px);
+  bottom: max(20px, env(safe-area-inset-bottom));
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
+  pointer-events: none;
+}
+.stack > * {
+  pointer-events: auto;
+}
+
+.dock {
+  position: relative;
+  display: flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 2px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 27px;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-floating);
+  animation: arrive var(--duration-considered) var(--ease-enter);
+}
+.item {
+  --focus-outline-offset: -2px;
+  position: relative;
+  display: flex;
+  height: 42px;
+  min-width: 42px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 21px;
+  background: none;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: color var(--duration-fast) var(--ease-standard);
+}
+/* The whole height of the dock answers a finger. */
+.item::after {
+  position: absolute;
+  inset: -5px 0;
+  content: "";
+}
+.item > svg {
+  position: relative;
+  flex: none;
+  transition: transform var(--duration-spring) var(--ease-spring);
+}
+.item:hover,
+.item[data-open],
+.item[aria-current] {
+  color: var(--foreground);
+}
+.item:active > svg {
+  transform: scale(0.9);
+}
+.here {
+  position: absolute;
+  inset: 0;
+  border-radius: 21px !important;
+  background: var(--surface-muted);
+}
+.name {
+  position: relative;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.name > span {
+  display: inline-block;
+  padding: 0 4px 0 8px;
+}
+.rule {
+  flex: none;
+  width: 1px;
+  height: 20px;
+  margin: 0 4px;
+  background: var(--border-strong);
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+@media (max-width: 640px) {
+  .stack {
+    padding-inline: max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right));
+  }
+  /* Seven targets share what the unfolded name leaves, up to 44 px each. */
+  .dock {
+    width: min(100%, 392px);
+    gap: 0;
+  }
+  .item {
+    min-width: 0;
+    flex: 1 1 44px;
+    padding: 0;
+  }
+  .item[data-open] {
+    flex: 0 0 auto;
+    padding: 0 9px;
+  }
+  .rule {
+    margin: 0 2px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dock {
+    animation: none;
+  }
+  .item:active > svg {
+    transform: none;
+  }
+}

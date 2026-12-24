@@ -1,0 +1,67 @@
+.scrim {
+  position: fixed;
+  z-index: 70;
+  inset: 0;
+  background: var(--scrim);
+}
+.scrim[data-state="open"] {
+  animation: fade var(--duration-standard) var(--ease-standard);
+}
+.dialog {
+  position: fixed;
+  z-index: 71;
+  top: min(18vh, 160px);
+  left: 50%;
+  width: min(600px, calc(100% - 32px));
+  outline: none;
+  translate: -50% 0;
+}
+.dialog[data-state="open"] {
+  animation: rise var(--duration-considered) var(--ease-enter);
+}
+.scrim[data-state="closed"],
+.dialog[data-state="closed"] {
+  animation: fade var(--duration-exit) var(--ease-exit) reverse forwards;
+}
+/* The keys that open it say nothing once it is open. */
+.dialog kbd {
+  display: none;
+}
+:root .dialog [role="listbox"] {
+  max-height: min(420px, 44svh);
+}
+.picture {
+  width: 22px;
+  height: 22px;
+  margin: -3px;
+  border-radius: 50%;
+  background: oklch(0% 0 0);
+  object-fit: cover;
+}
+.picture[data-dim] {
+  opacity: 0.4;
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+}
+/* Room for the keyboard of a phone. */
+@media (max-width: 640px) {
+  .dialog {
+    top: max(12px, env(safe-area-inset-top));
+    width: calc(100% - 24px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scrim,
+  .dialog {
+    animation: none !important;
+  }
+}

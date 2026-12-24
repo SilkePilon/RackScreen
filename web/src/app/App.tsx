@@ -1,21 +1,24 @@
-import { lazy, useEffect } from "react"
+import { lazy, Suspense, useEffect } from "react"
 import { QueryClientProvider } from "@tanstack/react-query"
 import { createBrowserRouter, Navigate, RouterProvider } from "react-router"
 
+import { Loading } from "@/components/States/States"
 import { onUnauthorized } from "@/data/api"
 import { useAuth } from "@/data/queries"
 import { keys, queryClient } from "@/data/query-client"
+import { pages } from "./pages"
+import { PageError } from "./PageError"
 import { REDIRECTS } from "./redirects"
 import { Shell } from "./Shell"
 import "./theme"
 
-const Home = lazy(() => import("@/pages/home/Home"))
-const Screens = lazy(() => import("@/pages/screens/Screens"))
-const Shows = lazy(() => import("@/pages/shows/Shows"))
-const Sources = lazy(() => import("@/pages/sources/Sources"))
-const Power = lazy(() => import("@/pages/power/Power"))
-const Settings = lazy(() => import("@/pages/settings/Settings"))
-const Advanced = lazy(() => import("@/pages/advanced/Advanced"))
+const Home = lazy(pages.home)
+const Screens = lazy(pages.screens)
+const Shows = lazy(pages.shows)
+const Sources = lazy(pages.sources)
+const Power = lazy(pages.power)
+const Settings = lazy(pages.settings)
+const Advanced = lazy(pages.advanced)
 const NotFound = lazy(() => import("@/pages/not-found/NotFound"))
 const Login = lazy(() => import("@/pages/login/Login"))
 
@@ -23,15 +26,23 @@ const router = createBrowserRouter([
   {
     element: <Shell />,
     children: [
-      { index: true, element: <Home /> },
-      { path: "screens", element: <Screens /> },
-      { path: "shows", element: <Shows /> },
-      { path: "sources/:id?", element: <Sources /> },
-      { path: "power", element: <Power /> },
-      { path: "settings", element: <Settings /> },
-      { path: "settings/advanced/:tab?", element: <Advanced /> },
-      ...Object.entries(REDIRECTS).map(([path, to]) => ({ path, element: <Navigate to={to} replace /> })),
-      { path: "*", element: <NotFound /> },
+      {
+        errorElement: <PageError />,
+        children: [
+          { index: true, element: <Home /> },
+          { path: "screens", element: <Screens /> },
+          { path: "shows", element: <Shows /> },
+          { path: "sources/:id?", element: <Sources /> },
+          { path: "power", element: <Power /> },
+          { path: "settings", element: <Settings /> },
+          { path: "settings/advanced/:tab?", element: <Advanced /> },
+          ...Object.entries(REDIRECTS).map(([path, to]) => ({
+            path,
+            element: <Navigate to={to} replace />,
+          })),
+          { path: "*", element: <NotFound /> },
+        ],
+      },
     ],
   },
 ])
@@ -40,8 +51,13 @@ const router = createBrowserRouter([
 function Gate() {
   const { data: auth, isPending } = useAuth()
   useEffect(() => onUnauthorized(() => void queryClient.invalidateQueries({ queryKey: keys.auth })), [])
-  if (isPending) return null
-  if (auth?.required && !auth.authenticated) return <Login />
+  if (isPending) return <Loading />
+  if (auth?.required && !auth.authenticated)
+    return (
+      <Suspense>
+        <Login />
+      </Suspense>
+    )
   return <RouterProvider router={router} />
 }
 

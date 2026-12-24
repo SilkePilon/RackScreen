@@ -9,6 +9,8 @@
 }
 html {
   background: var(--background);
+  /* What gets the focus, or is linked to, does not end up behind the dock. */
+  scroll-padding-block: 24px calc(var(--dock-height, 54px) + 40px);
 }
 body {
   margin: 0;
@@ -80,4 +82,21 @@ img {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* The setting that a search or a link led to, for a moment. */
+[data-found] {
+  border-radius: var(--radius-control);
+  animation: found 2s var(--ease-standard);
+}
+@keyframes found {
+  0%,
+  60% {
+    background: var(--surface-muted);
+    box-shadow: 0 0 0 12px var(--surface-muted);
+  }
+  100% {
+    background: transparent;
+    box-shadow: 0 0 0 12px transparent;
+  }
 }

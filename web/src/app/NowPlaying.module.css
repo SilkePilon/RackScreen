@@ -1,0 +1,88 @@
+.playing {
+  max-width: 100%;
+  border-radius: 21px;
+}
+.playing[data-in-dock] {
+  overflow: hidden;
+}
+.playing:not([data-in-dock]) {
+  box-shadow: var(--shadow-floating);
+}
+.pill {
+  --focus-outline-offset: -4px;
+  --focus-outline: var(--background);
+  display: flex;
+  max-width: 100%;
+  height: 42px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px 0 5px;
+  border: 0;
+  border-radius: 21px;
+  background: var(--foreground);
+  color: var(--background);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard);
+}
+.pill:active {
+  background: color-mix(in oklab, var(--foreground) 80%, var(--background));
+}
+.pill[aria-disabled] {
+  opacity: 0.6;
+  cursor: progress;
+}
+.pill > svg {
+  flex: none;
+  transition: transform var(--duration-spring) var(--ease-spring);
+}
+.strip,
+.round {
+  flex: none;
+  height: 32px;
+  border-radius: 16px;
+}
+.strip {
+  width: 72px;
+}
+.round {
+  width: 32px;
+  background: oklch(0% 0 0);
+  object-fit: cover;
+}
+.title {
+  min-width: 0;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.left {
+  min-width: 2.4em;
+  flex: none;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+@media (hover: hover) and (pointer: fine) {
+  .pill:hover {
+    background: color-mix(in oklab, var(--foreground) 88%, var(--background));
+  }
+  .pill:hover > svg {
+    transform: scale(1.15);
+  }
+}
+@media (pointer: coarse) {
+  .pill {
+    height: 44px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pill:hover > svg {
+    transform: none;
+  }
+}

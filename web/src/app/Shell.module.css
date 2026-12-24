@@ -1,14 +1,19 @@
 .main {
   position: relative;
-  padding-bottom: 168px;
+  padding-bottom: max(168px, calc(var(--dock-height, 54px) + 64px));
 }
-.center {
-  display: grid;
-  min-height: 80svh;
-  place-items: center;
+/* The last that is known stays, but it does not look like now. */
+.page {
+  transition:
+    opacity var(--duration-considered) var(--ease-standard),
+    filter var(--duration-considered) var(--ease-standard);
+}
+.main[data-lost] .page {
+  opacity: 0.55;
+  filter: grayscale(1);
 }
 @media (max-width: 640px) {
   .main {
-    padding-bottom: 136px;
+    padding-bottom: max(136px, calc(var(--dock-height, 54px) + env(safe-area-inset-bottom) + 48px));
   }
 }
