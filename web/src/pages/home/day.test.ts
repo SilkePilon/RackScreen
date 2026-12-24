@@ -58,4 +58,9 @@ describe("times", () => {
     const hours = hoursIn(day, 288).map((i) => new Date(timeAt(day, 288, i) * 1000).getHours())
     expect(hours).toEqual([18, 0, 6, 12])
   })
+  it("has no mark at an edge, where it would be cut off", () => {
+    const evening = { step_secs: 300, end_unix: at(2026, 11, 24, 18, 5) }
+    const hours = hoursIn(evening, 288).map((i) => new Date(timeAt(evening, 288, i) * 1000).getHours())
+    expect(hours).toEqual([0, 6, 12])
+  })
 })

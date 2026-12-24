@@ -120,6 +120,7 @@ describe("healthOf", () => {
     const { troubles } = healthOf(input({ sources, screens: [screen(2, "music")] }))
     expect(troubles[0]).toMatchObject({
       title: "Music on Screen 3 is not set up",
+      text: "It needs Spotify, which is not set up yet.",
       action: { label: "Set up Spotify", to: "/sources/spotify" },
     })
   })

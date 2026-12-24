@@ -31,6 +31,9 @@ export function ask(question: Question): Promise<boolean> {
   })
 }
 
+/** The page goes away: nobody is there to say yes. */
+export const leave = () => asked?.answer(false)
+
 export const useAsked = (): Asked | null =>
   useSyncExternalStore(
     (fn) => {

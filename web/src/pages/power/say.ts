@@ -55,9 +55,8 @@ export function nowOf(status: PowerStatus | null, course: Course, cfg: PowerCfg)
       title: "The UPS does not answer",
       text: "How the battery is doing is not known, and RackScreen cannot see a power cut.",
     }
-  const { ups, view } = status
+  const { ups } = status
   const { phase, kind, out } = course
-  const progress = view?.progress
   const real = kind === "real"
   const where = out ? "The power is out." : "The power is on."
   if (phase === "apps" || phase === "volumes") {
@@ -83,13 +82,14 @@ export function nowOf(status: PowerStatus | null, course: Course, cfg: PowerCfg)
         title: "The machines did not get the signal",
         text: "The apps have stopped. RackScreen sends the signal to power off again every 30 s while the power is out.",
       }
-    const up = progress?.hosts_up ?? 0
+    const up = status.hosts.filter((h) => h.connected).length
     return {
       title: "The machines are powering off",
-      text:
-        up > 0
+      text: !status.nut_ok
+        ? "This Pi powers off last, and then this page stops."
+        : up > 0
           ? `${up === 1 ? "1 is" : `${up} are`} still on. This Pi powers off last, and then this page stops.`
-          : "All of them signed off. This Pi powers off next, and then this page stops.",
+          : "No machine is connected any more. This Pi powers off next, and then this page stops.",
     }
   }
   if (phase === "restoring")
@@ -141,15 +141,18 @@ export function nextOf(
 
 // ---------------------------------------------------------------- the plan
 
+const noLow = (status: PowerStatus | null): string =>
+  status?.ups && !status.setup.nut_applied
+    ? "Nothing powers the machines off before the battery is empty, because low battery is not set up yet."
+    : "The machines run until low battery powers them off."
+
 /** What happens when the power fails, in one or two sentences. */
 export function planText(plan: Plan, cfg: PowerCfg, status: PowerStatus | null): string {
   const { start, empty, failsafe, off, needs, have, alone, triggers } = plan
   const { mode } = cfg
   const low =
     failsafe === null
-      ? status?.ups && !status.setup.nut_applied
-        ? "Nothing powers the machines off before the battery is empty, because low battery is not set up yet."
-        : "The machines run until low battery powers them off."
+      ? noLow(status)
       : `The machines run until low battery powers them off, after ${about(failsafe)}. The apps are not stopped first.`
   if (alone) return `RackScreen does nothing. ${low}`
   if (triggers.length === 0) return `Nothing starts the shutdown, because every trigger is off. ${low}`
@@ -192,11 +195,13 @@ export function liveText(plan: Plan, cfg: PowerCfg, status: PowerStatus | null, 
     return `${started} Everything is off in ${about(plan.off - now)}, if each step takes as long as drawn here.${battery}`
   }
   if (!out) return planText(plan, cfg, status)
-  const low =
-    plan.failsafe === null || now === null
-      ? " The machines run until low battery powers them off."
-      : ` The machines run until low battery powers them off, in ${about(plan.failsafe - now)}.`
-  if (kind === "dry") return `Nothing is stopped: this is a dry run.${low} The apps are not stopped first.`
+  if (kind === "dry") {
+    const low =
+      plan.failsafe === null || now === null
+        ? noLow(status)
+        : `The machines run until low battery powers them off, in ${about(plan.failsafe - now)}.`
+    return `Nothing is stopped: this is a dry run. ${low} The apps are not stopped first.`
+  }
   if (cfg.mode !== "armed" || !plan.start || plan.start.by === "failsafe") return planText(plan, cfg, status)
   return `${upper(whenText(plan.start.by, cfg))}, the apps stop and the machines power off.${battery}`
 }
@@ -281,15 +286,18 @@ export function cardsOf(plan: Plan, cfg: PowerCfg, status: PowerStatus | null): 
 // ------------------------------------------------------------ the machines
 
 export type Machine = "on" | "off" | "unknown" | "alone"
-/** What a machine does. `seen`: it was connected before it signed off. */
+/** The machines have the signal to power off, and nothing calls it back. */
+export const signalled = (status: PowerStatus | null, course: Course): boolean =>
+  course.phase === "signal" && course.kind === "real" && !status?.fsd_error
+
+/** What a machine does. `signal`: it was told to power off. `seen`: it was connected before it signed off. */
 export function machineOf(
   connected: boolean,
   seen: boolean,
-  course: Course,
+  signal: boolean,
   heard: boolean
 ): [Machine, string] {
   if (!heard) return ["unknown", "Not known"]
-  const signal = course.phase === "signal" && course.kind === "real"
   if (connected) return ["on", signal ? "Powering off" : "Ready to power off"]
   // it signed off, or it never listened: who comes in late cannot tell
   if (signal) return seen ? ["off", "Signed off"] : ["unknown", "Not connected"]

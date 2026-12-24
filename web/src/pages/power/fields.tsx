@@ -9,7 +9,7 @@ import { useConfig } from "@/data/changes"
 import { getAt } from "@/data/path"
 import { SETTINGS, type SettingPath } from "@/data/settings"
 import { exact } from "@/data/words"
-import { useSave } from "./live"
+import { save } from "./live"
 import { readApp, readTime, within } from "./read"
 import styles from "./Power.module.css"
 
@@ -24,14 +24,18 @@ interface TimeProps {
   /** What the tray says, with the new time. */
   said: (time: string) => string
   bare?: boolean
+  /** What a number without a unit means. Without this a unit is asked for. */
+  unit?: "min" | "s"
 }
 /** A length of time: "8 min", "7:30" or "90 s". */
-export function TimeField({ path, min, max, check, label, hint, said, bare }: TimeProps) {
+export function TimeField({ path, min, max, check, label, hint, said, bare, unit }: TimeProps) {
   const value = getAt(useConfig(), path) as number
-  const save = useSave()
   const read = (text: string): Checked => {
-    const secs = readTime(text, max <= 60 ? "s" : "min")
-    if (secs === null) return { error: `Write a time, such as ${max <= 60 ? "10 s" : "8 min or 90 s"}.` }
+    const secs = readTime(text, unit ?? null)
+    if (secs === null)
+      return /^\s*\d+\s*$/.test(text)
+        ? { error: `Add the unit: ${text.trim()} s or ${text.trim()} min.` }
+        : { error: `Write a time, such as ${max <= 60 ? "10 s" : "8 min or 90 s"}.` }
     if (secs < min || secs > max) return { error: `Between ${exact(min)} and ${exact(max)}.` }
     const wrong = check?.(secs)
     return wrong ? { error: wrong } : { value: secs }
@@ -62,7 +66,6 @@ export function PercentField(props: {
 }) {
   const { path, min, max, label, hint, bare, said } = props
   const value = getAt(useConfig(), path) as number
-  const save = useSave()
   return (
     <Anchor path={path}>
       <TextField
@@ -90,7 +93,6 @@ export function PlainField(props: {
   const { path, read, placeholder, optional, numeric } = props
   const { title, description } = SETTINGS[path]
   const value = getAt(useConfig(), path) as string | number
-  const save = useSave()
   return (
     <Anchor path={path}>
       <TextField
@@ -113,7 +115,6 @@ export function PlainField(props: {
 export function NamesField({ path, namespaces = false }: { path: SettingPath; namespaces?: boolean }) {
   const list = getAt(useConfig(), path) as string[]
   const { title, description } = SETTINGS[path]
-  const save = useSave()
   return (
     <Anchor path={path}>
       <ListField
@@ -130,7 +131,6 @@ export function NamesField({ path, namespaces = false }: { path: SettingPath; na
 
 /** The value that fits what is known, with a button to use it. Nothing when it is set already. */
 export function Advice(props: { text: string; set: Record<string, unknown>; said: string; same: boolean }) {
-  const save = useSave()
   if (props.same) return null
   return (
     <p className={styles.advice}>

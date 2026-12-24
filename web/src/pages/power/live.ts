@@ -1,18 +1,18 @@
 // What the parts of the Power page share: the last report, how far an outage
 // or a run is, and saving a setting with the question that belongs to it.
 
-import { createContext, use, useCallback, useEffect, useMemo, useState } from "react"
+import { createContext, use, useEffect, useMemo, useState } from "react"
 
 import { useLost, useRackTick } from "@/app/lost"
 import { Kept } from "@/components/Field/Field"
-import { api, ApiError, errorMessage, piAt } from "@/data/api"
+import { api, ApiError, errorMessage, piAt, piNow } from "@/data/api"
 import { change, configNow, failure, notice, useConfig, type Path } from "@/data/changes"
 import { setAt } from "@/data/path"
 import { usePower, usePowerHistory } from "@/data/queries"
 import { keys, queryClient } from "@/data/query-client"
-import type { PowerAction, PowerCfg, PowerStatus } from "@/data/types"
+import type { PowerAction, PowerCfg, PowerLogEntry, PowerStatus } from "@/data/types"
 import { ask } from "./asking"
-import { askChange } from "./ask"
+import { askChange, type Question } from "./ask"
 import { courseOf, stamp, withCountdown } from "./course"
 import { isRun, planOf, type Course, type Plan } from "./plan"
 
@@ -92,18 +92,65 @@ export interface Save {
   set: Record<Path, unknown>
   key?: string
 }
-/** Saves a setting. While the power is out it says first what that does now. */
-export function useSave() {
-  const { status, course } = useLive()
-  return useCallback(
-    async (edit: Save) => {
-      const cfg = configNow().config.power
-      const question = askChange(powerOf(edit.set, cfg), cfg, status, course)
-      if (question && !(await ask(question))) throw new Kept()
-      await change(edit)
-    },
-    [status, course]
-  )
+
+interface Known {
+  cfg: PowerCfg
+  status: PowerStatus | null
+  course: Course
+}
+/** What is known at this moment, for an answer that has to be right when it is given. */
+function known(): Known {
+  const cfg = configNow().config.power
+  const status = queryClient.getQueryData<PowerStatus>(keys.power) ?? null
+  const log = queryClient.getQueryData<{ entries: PowerLogEntry[] }>(keys.powerHistory)?.entries ?? []
+  const course = courseOf(status, log, Math.floor(piNow()))
+  return { cfg, status, course: withCountdown(course, status, cfg.triggers.on_battery.secs) }
+}
+const PATIENCE_MS = 1500
+/** The page asks every 2 s, so on mains this is nearly always known already. */
+const FRESH_MS = 3000
+/** Makes sure that what is known is from now. Without an answer in time, what the Pi said last has to do. */
+async function catchUp() {
+  const ask = async () => {
+    const { ups, state } = await queryClient.fetchQuery({
+      queryKey: keys.power,
+      queryFn: api.power,
+      staleTime: FRESH_MS,
+      retry: false,
+    })
+    if (ups?.on_battery || state.state !== "idle")
+      await queryClient.fetchQuery({
+        queryKey: keys.powerHistory,
+        queryFn: () => api.powerHistory(300),
+        staleTime: FRESH_MS,
+        retry: false,
+      })
+  }
+  await Promise.race([ask().catch(() => {}), new Promise((resolve) => setTimeout(resolve, PATIENCE_MS))])
+}
+
+/**
+ * Whether to go on. The question is made again after the answer: when the
+ * outage went on meanwhile and it says something else now, it is asked again.
+ */
+export async function agreed(question: (now: Known) => Question | null): Promise<boolean> {
+  await catchUp()
+  let asked = question(known())
+  while (asked) {
+    if (!(await ask(asked))) return false
+    await catchUp()
+    const again = question(known())
+    if (!again || (again.go === asked.go && !!again.danger === !!asked.danger)) return true
+    asked = again
+  }
+  return true
+}
+
+/** Saves a setting. While the power is out or a run is going on it says first what that does now. */
+export async function save(edit: Save): Promise<void> {
+  if (!(await agreed(({ cfg, status, course }) => askChange(powerOf(edit.set, cfg), cfg, status, course))))
+    throw new Kept()
+  await change(edit)
 }
 /** For a control that shows by itself what is saved. */
 export const quietly = (saving: Promise<unknown>) => void saving.catch(() => {})

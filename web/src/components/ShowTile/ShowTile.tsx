@@ -15,9 +15,8 @@ export interface ShowTileProps {
   blocked?: string | null
 }
 
-/** A show that plays on the rack at a click, and stops at the next one. Its picture moves while pointed at. */
+/** A show that plays on the rack at a click, and stops at the next one. */
 export function ShowTile({ id, title, left, blocked = null }: ShowTileProps) {
-  const [near, setNear] = useState(false)
   const [asked, setAsked] = useState(false)
   const on = left !== null
   const off = !on && blocked !== null
@@ -35,14 +34,10 @@ export function ShowTile({ id, title, left, blocked = null }: ShowTileProps) {
       data-off={off || undefined}
       title={off ? blocked : undefined}
       aria-label={`${on ? "Stop" : "Play"} ${title}`}
-      onPointerEnter={(e) => e.pointerType !== "touch" && setNear(true)}
-      onPointerLeave={() => setNear(false)}
-      onFocus={(e) => e.currentTarget.matches(":focus-visible") && setNear(true)}
-      onBlur={() => setNear(false)}
       onClick={press}
     >
       <span className={styles.art}>
-        <ShowArt id={id} playing={(near && !off) || on} />
+        <ShowArt id={id} />
         <span className={styles.badge} aria-hidden="true">
           {on ? (
             <Square size={16} fill="currentColor" strokeWidth={0} />

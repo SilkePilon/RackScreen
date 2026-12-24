@@ -4,10 +4,10 @@ import type { Checked } from "@/components/Field/Field"
 
 const UNIT: Record<string, number> = { h: 3600, m: 60, s: 1 }
 
-/** "8 min", "7 min 30 s", "7:30", "90s", "1 h". A bare number is in `bare`. Null: not a time. */
-export function readTime(text: string, bare: "min" | "s"): number | null {
+/** "8 min", "7 min 30 s", "7:30", "90s", "1 h". A bare number is in `bare`, if that is clear. Null: not a time. */
+export function readTime(text: string, bare: "min" | "s" | null): number | null {
   const t = text.trim().toLowerCase()
-  if (/^\d+$/.test(t)) return Number(t) * (bare === "min" ? 60 : 1)
+  if (/^\d+$/.test(t)) return bare && Number(t) * (bare === "min" ? 60 : 1)
   const clock = /^(\d+):([0-5]\d)$/.exec(t)
   if (clock) return Number(clock[1]) * 60 + Number(clock[2])
   const part = /^(\d+(?:[.,]\d+)?)\s*(h|hours?|m|mins?|minutes?|s|secs?|seconds?)(?=[\s\d]|$)\s*/

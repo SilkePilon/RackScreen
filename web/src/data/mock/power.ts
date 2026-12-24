@@ -120,17 +120,17 @@ export class MockPower {
 
   /** Set up to the end, and tested. */
   private ready = () =>
-    (["armed", "shutdown", "signal", "back", "failed", "tight"] as const).some((s) => mockHas(s))
+    (["armed", "shutdown", "signal", "nosignal", "back", "failed", "tight"] as const).some((s) => mockHas(s))
 
   private begin() {
     if (mockHas("battery")) {
       this.cut()
       this.run(95)
     }
-    if (mockHas("shutdown") || mockHas("signal") || mockHas("back")) {
+    if ((["shutdown", "signal", "nosignal", "back"] as const).some((s) => mockHas(s))) {
       this.cut()
       this.run(this.cfg().triggers.on_battery.secs + 21)
-      if (mockHas("signal")) this.run(STOP_SECS + DETACH_SECS - 5)
+      if (mockHas("signal") || mockHas("nosignal")) this.run(STOP_SECS + DETACH_SECS - 5)
       if (mockHas("back")) {
         this.mains = true
         this.run(18)
@@ -382,7 +382,7 @@ export class MockPower {
     const all = [...MACHINES, ...cfg.extra_hosts.map((h) => ({ ...h, node: false, dark: 52 }))]
     return all.map(({ dark, ...h }) => ({
       ...h,
-      connected: this.nut && !this.away.has(h.name) && (gone < 0 || gone < dark),
+      connected: this.nut && !this.away.has(h.name) && (gone < 0 || gone < dark || mockHas("nosignal")),
     }))
   }
   private recs(cfg: PowerCfg, offdelay: number): PowerRecs {
@@ -494,7 +494,7 @@ export class MockPower {
       nut_error: this.nut ? null : "connect 127.0.0.1:3493: Connection refused (os error 111)",
       ups,
       state: this.state,
-      fsd_error: null,
+      fsd_error: mockHas("nosignal") && this.state.state === "fsd" ? "upsd refused the command" : null,
       view: ups && this.view(ups, hosts),
       hosts,
       recs,

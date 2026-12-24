@@ -8,7 +8,7 @@ import { lineOf, linesOf } from "./history"
 import { limitAt, planOf, rowsOf, ticksOf, withLimit, type Course, type Plan } from "./plan"
 import { CFG, MEASURED, statusOf, triggers, UPS } from "./power.fixture"
 import { isIp, readApp, readTime } from "./read"
-import { cardsOf, liveText, machineOf, nowOf, planText } from "./say"
+import { cardsOf, liveText, machineOf, nowOf, planText, signalled } from "./say"
 
 const steps = (plan: Plan) => plan.steps.map((s) => [s.id, s.from, s.to, s.basis])
 const NOW = 1_800_000_000
@@ -223,6 +223,9 @@ describe("an outage", () => {
     expect(liveText(planOf(CFG, status, dry), CFG, status, dry)).toMatch(
       /^Nothing is stopped: this is a dry run/
     )
+    // without low battery nothing else powers them off either
+    const bare = { ...status, setup: { ...status.setup, nut_applied: null } }
+    expect(liveText(planOf(CFG, bare, dry), CFG, bare, dry)).toMatch(/because low battery is not set up yet/)
   })
   it("does not take an earlier run for this one", () => {
     const log = [
@@ -288,10 +291,13 @@ describe("an outage", () => {
   })
   it("tells who signed off from who was never there", () => {
     const signal = { phase: "signal", kind: "real" } as Course
-    expect(machineOf(true, true, signal, true)[1]).toBe("Powering off")
-    expect(machineOf(false, true, signal, true)[1]).toBe("Signed off")
-    expect(machineOf(false, false, signal, true)[1]).toBe("Not connected")
-    expect(machineOf(false, false, signal, false)[1]).toBe("Not known")
+    expect(signalled(statusOf(), signal)).toBe(true)
+    expect(signalled(statusOf({ fsd_error: "upsd refused it" }), signal)).toBe(false)
+    expect(machineOf(true, true, true, true)[1]).toBe("Powering off")
+    expect(machineOf(true, true, false, true)[1]).toBe("Ready to power off")
+    expect(machineOf(false, true, true, true)[1]).toBe("Signed off")
+    expect(machineOf(false, false, true, true)[1]).toBe("Not connected")
+    expect(machineOf(false, false, true, false)[1]).toBe("Not known")
   })
 
   const battery: Course = {
@@ -341,15 +347,52 @@ describe("an outage", () => {
       askChange({ ...CFG, failsafe: { charge_pct: 20, runtime_secs: 300 } }, CFG, waiting, battery)!.text
     ).toContain("until you apply the change")
   })
+  it("warns about a shutdown before anything else that the change does", () => {
+    const both = {
+      ...CFG,
+      failsafe: { charge_pct: 10, runtime_secs: 400 },
+      triggers: triggers({ runtime: 1500 }),
+    }
+    const now = { danger: true, go: "Change and shut down" }
+    expect(askChange(both, CFG, waiting, battery)).toMatchObject(now)
+    // a dry run or a test by hand gives way to a real outage
+    for (const kind of ["dry", "app_stop_test"] as const)
+      expect(askChange(both, CFG, waiting, { ...battery, phase: "apps", kind, by: "manual" })).toMatchObject(
+        now
+      )
+    // when nobody knows how long the power is out, that is said
+    const longer = { ...CFG, triggers: triggers({ battery: 700 }) }
+    expect(askChange(longer, CFG, waiting, { ...battery, now: null })).toMatchObject({ danger: true })
+    expect(askMode("armed", dry, waiting, { ...battery, now: null })).toMatchObject({ danger: true })
+  })
+  it("says that a shorter wait counts for the shutdown that is going on", () => {
+    const shorter = { ...CFG, app_stop_timeout_secs: 30 }
+    const run: Course = { ...battery, phase: "apps", kind: "real", by: "on_battery" }
+    expect(askChange(shorter, CFG, stopping, run)).toMatchObject({
+      danger: true,
+      text: expect.stringContaining("the machines power off right away"),
+    })
+    // also with the power on, after Shut down now
+    expect(askChange(shorter, CFG, stopping, { ...run, out: false, by: "manual" })?.danger).toBe(true)
+    expect(askChange({ ...CFG, final_wait_secs: 60 }, CFG, stopping, run)!.text).toContain(
+      "Steps that still have to start use this"
+    )
+    expect(askChange(shorter, CFG, stopping, { ...run, phase: "signal" })!.text).toContain(
+      "does not change what they do now"
+    )
+  })
   it("knows a cancel that does not last", () => {
     const run: Course = { ...battery, phase: "apps", kind: "real", by: "on_battery" }
     const holding = { ...stopping, view: { next: ["on_battery", 0] } as never }
-    expect(cancelOf(CFG, holding, run)).toEqual({ again: true })
-    expect(cancelOf(CFG, stopping, run)).toEqual({ again: true })
-    expect(cancelOf(CFG, { ...stopping, view: { next: ["on_battery", 60] } as never }, run)).toEqual({
-      again: false,
-    })
-    expect(cancelOf(CFG, holding, { ...run, kind: "dry" })).toEqual({ again: false })
+    const later = { ...stopping, view: { next: ["on_battery", 60] } as never }
+    expect(cancelOf(CFG, holding, run)).toEqual({ again: true, now: true })
+    expect(cancelOf(CFG, stopping, run)).toEqual({ again: true, now: true })
+    // stopping the apps made the battery last longer; that ends when they are back
+    expect(cancelOf(CFG, later, run)).toEqual({ again: true, now: false })
+    expect(cancelOf(CFG, later, { ...run, by: "manual" })).toEqual({ again: false, now: false })
+    const none = { ...CFG, triggers: triggers({}) }
+    expect(cancelOf(none, stopping, { ...run, by: "manual" })).toEqual({ again: false, now: false })
+    expect(cancelOf(CFG, holding, { ...run, kind: "dry" })).toEqual({ again: false, now: false })
     expect(cancelOf(CFG, holding, { ...run, phase: "signal" })).toBeNull()
   })
 })

@@ -14,7 +14,7 @@ import styles from "./Power.module.css"
 const PATIENCE_MS = 3000
 
 /** The step in a few words, with its count when there is one. */
-function stepOf({ status, course, cfg }: Live, back: boolean): { text: string; part: number | null } {
+function stepOf({ status, course, cfg, seen }: Live, back: boolean): { text: string; part: number | null } {
   const p = status?.view?.progress
   const { phase, kind } = course
   if (phase === "apps") {
@@ -33,14 +33,16 @@ function stepOf({ status, course, cfg }: Live, back: boolean): { text: string; p
       part: null,
     }
   }
-  if (phase === "signal" && kind === "real" && p)
+  if (phase === "signal" && kind === "real") {
+    if (status?.fsd_error) return { text: `The signal failed: ${status.fsd_error}`, part: null }
+    if (!status?.nut_ok) return { text: "The machines have the signal", part: null }
+    // a machine that never listened did not sign off, so only what is on is counted
+    const on = status.hosts.filter((h) => h.connected).map((h) => h.name)
     return {
-      text: status?.fsd_error
-        ? `The signal failed: ${status.fsd_error}`
-        : `${p.hosts_expected - p.hosts_up} of ${count(p.hosts_expected, "machine")} signed off`,
-      part:
-        status?.fsd_error || !p.hosts_expected ? null : (p.hosts_expected - p.hosts_up) / p.hosts_expected,
+      text: on.length ? `${count(on.length, "machine")} still on` : "No machine is connected any more",
+      part: seen.length ? seen.filter((name) => !on.includes(name)).length / seen.length : null,
     }
+  }
   if (phase === "signal") return { text: "The dry run is over", part: null }
   if (phase === "restoring")
     return back && p?.apps_total
@@ -86,10 +88,11 @@ export function LiveBar() {
   const stop = () => act("cancel")
   /** Disarms first, or the trigger starts it again. A save that hangs does not hold up the cancel. */
   const stopForGood = async () => {
+    let why = ""
     const saving = change({ text: "Automatic shutdown is a dry run", set: { "power.mode": "dry" } }).then(
       () => true,
       (e: unknown) => {
-        failure(`It is still armed, so the shutdown can start again. ${errorMessage(e)}`)
+        why = errorMessage(e)
         return false
       }
     )
@@ -97,8 +100,14 @@ export function LiveBar() {
       saving,
       new Promise<null>((resolve) => setTimeout(() => resolve(null), PATIENCE_MS)),
     ])
-    await act("cancel")
-    if (soon === null && (await saving)) await act("cancel")
+    const cancelled = await act("cancel")
+    const disarmed = soon ?? (await saving)
+    if (soon === null && disarmed) await act("cancel")
+    // the last word: "Cancelled" alone would sound as if it is over
+    if (!disarmed)
+      failure(
+        `${cancelled ? "Cancelled, but it" : "It"} is still armed, so the shutdown can start again. ${why}`
+      )
   }
   return (
     <section
@@ -154,8 +163,10 @@ export function LiveBar() {
       </div>
       {cancel?.again && (
         <p className={styles.why}>
-          The trigger still holds, so after Cancel once the shutdown starts again at once. Cancel and disarm
-          also sets automatic shutdown to dry run.
+          {cancel.now
+            ? "The trigger still holds, so after Cancel once the shutdown starts again at once."
+            : "The power is still out, so after Cancel once the shutdown can start again."}{" "}
+          Cancel and disarm also sets automatic shutdown to dry run.
         </p>
       )}
       {phase === "signal" && real && !status.fsd_error && (

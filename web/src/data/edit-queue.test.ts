@@ -347,6 +347,45 @@ describe("undo", () => {
     expect(pi.asked).toHaveLength(2)
   })
 
+  it("waits for a yes where a change can do harm, also when tried again", async () => {
+    let why: string | null = "The power is out."
+    queue = new EditQueue({
+      send: pi.send,
+      show: (s) => (shown = s),
+      now: () => clock,
+      hold: (paths) => (paths.some((p) => p.startsWith("power")) ? Promise.resolve(why) : null),
+    })
+    shown = queue.adopt(
+      pi.state(),
+      SHOWS.map((s) => s.id)
+    )
+    const path = "power.triggers.on_battery.secs"
+    void queue.change({ text: "30 min", set: { [path]: 1800 } })
+    await pi.answer()
+    queue.undo()
+    await settled()
+    expect(pi.asked).toHaveLength(1)
+    expect(queue.tray?.text).toBe("30 min: not undone. The power is out.")
+
+    void queue.change({ text: "1 min", set: { [path]: 60 } })
+    await pi.fail(down)
+    queue.tray!.retry!()
+    await settled()
+    expect(pi.asked).toHaveLength(2)
+    expect(queue.tray).toMatchObject({ state: "failed", text: "Not saved. The power is out." })
+
+    why = null
+    queue.undo()
+    await settled()
+    expect(pi.asked[2].set).toEqual({ [path]: 600 })
+  })
+
+  it("has no retry for arming", async () => {
+    void queue.change({ text: "Armed", set: { "power.mode": "armed" } })
+    await pi.fail(down)
+    expect(queue.tray).toMatchObject({ state: "failed", retry: undefined })
+  })
+
   it("goes 20 steps back", async () => {
     for (let n = 16; n < 41; n++) {
       void queue.change(every(n))

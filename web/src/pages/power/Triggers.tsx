@@ -6,7 +6,7 @@ import { SETTINGS, type SettingPath } from "@/data/settings"
 import type { PowerCfg } from "@/data/types"
 import { duration, exact } from "@/data/words"
 import { Advice, PercentField, TimeField } from "./fields"
-import { quietly, useLive, useSave } from "./live"
+import { quietly, useLive, save } from "./live"
 import { withLimit, type TriggerId } from "./plan"
 import { Remark } from "./PlanSection"
 import { saidOf } from "./Track"
@@ -45,6 +45,7 @@ export function Triggers() {
         <Trigger id="runtime_left">
           <TimeField
             path="power.triggers.runtime_left.secs"
+            unit="min"
             label="Shut down below"
             bare
             min={60}
@@ -71,6 +72,7 @@ export function Triggers() {
         <Trigger id="on_battery">
           <TimeField
             path="power.triggers.on_battery.secs"
+            unit="min"
             label="Shut down after"
             bare
             min={30}
@@ -113,7 +115,6 @@ export function Triggers() {
 
 function Trigger({ id, children }: { id: TriggerId; children: ReactNode }) {
   const { cfg } = useLive()
-  const save = useSave()
   const path = `power.triggers.${id}.enabled` as SettingPath
   const { enabled } = cfg.triggers[id]
   const toggle = (on: boolean) => {
@@ -165,6 +166,7 @@ function Failsafe() {
       <div className={styles.pair}>
         <TimeField
           path="power.failsafe.runtime_secs"
+          unit="min"
           min={60}
           max={900}
           label="Below"

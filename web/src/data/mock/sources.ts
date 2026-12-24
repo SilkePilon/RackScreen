@@ -260,7 +260,7 @@ function failing(id: SourceId, { config: c, secret, spotify, bambu }: Pi): Troub
 
 const GOOD: Partial<Record<SourceId, [detail: string, age: number]>> = {
   kubernetes: ["7/7 nodes ready", 3],
-  ups: ["Battery at 100 %", 1],
+  ups: ["Battery at 100%", 1],
   electricity: ["Last answer 2 min ago", 130],
   weather: ["17 °C outside", 340],
   downloads: ["Last answer 5 s ago", 5],

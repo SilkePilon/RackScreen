@@ -1,6 +1,6 @@
 // Settings that save themselves, for every page that has some.
 
-import { createContext, use, useId, useState, type ReactNode } from "react"
+import { createContext, use, useId, useRef, useState, type ReactNode } from "react"
 import { ExternalLink, Plus, X } from "lucide-react"
 
 import { FormField } from "@/components/arc/form-field/form-field"
@@ -81,7 +81,10 @@ export function TextField(props: TextProps) {
   const [draft, setDraft] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const changed = draft !== null && draft.trim() !== value
+  /** On its way: a question after Enter takes the focus, and that is no second answer. */
+  const sending = useRef<string | null>(null)
   const commit = () => {
+    if (draft !== null && sending.current === draft) return
     if (!changed) {
       setDraft(null)
       setError(null)
@@ -94,13 +97,18 @@ export function TextField(props: TextProps) {
     }
     setError(null)
     const sent = draft
-    save(result.value).then(
-      () => setDraft((now) => (now === sent ? null : now)),
-      (e: unknown) => {
-        if (e instanceof Kept) setDraft(null)
-        else setError(refused(e))
-      }
-    )
+    sending.current = sent
+    save(result.value)
+      .then(
+        () => setDraft((now) => (now === sent ? null : now)),
+        (e: unknown) => {
+          if (e instanceof Kept) setDraft(null)
+          else setError(refused(e))
+        }
+      )
+      .finally(() => {
+        if (sending.current === sent) sending.current = null
+      })
   }
   return (
     <FormField
@@ -134,7 +142,11 @@ export function TextField(props: TextProps) {
             }}
             onBlur={commit}
             onKeyDown={(e) => {
-              if (e.key === "Enter") commit()
+              if (e.key === "Enter") {
+                // or it also presses the button of a question that comes up
+                e.preventDefault()
+                commit()
+              }
               if (e.key === "Escape" && draft !== null) {
                 e.stopPropagation()
                 setDraft(null)
