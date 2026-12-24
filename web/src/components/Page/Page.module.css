@@ -5,6 +5,8 @@
   padding: 40px 32px 0;
 }
 .title {
+  /* keeps clear of the light and dark switch */
+  padding-right: 56px;
   font: 500 var(--text-3xl) / var(--leading-display) var(--font-display);
   letter-spacing: var(--tracking-display);
 }

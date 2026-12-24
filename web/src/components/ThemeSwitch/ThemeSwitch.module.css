@@ -1,0 +1,16 @@
+/* Its icon ends on the right edge of the page's column. */
+:root .theme {
+  position: absolute;
+  z-index: 5;
+  top: 38px;
+  right: max(20px, calc((100% - 1376px) / 2 + 20px));
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+}
+@media (max-width: 640px) {
+  :root .theme {
+    top: 17px;
+    right: 4px;
+  }
+}
