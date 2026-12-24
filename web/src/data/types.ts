@@ -482,6 +482,13 @@ export interface LogsPage {
   next: number
 }
 
+export interface HaValue {
+  state: string
+  /** Its name in Home Assistant. */
+  name: string
+  unit: string | null
+}
+
 export interface BambuState {
   mode: BambuMode
   logged_in: boolean

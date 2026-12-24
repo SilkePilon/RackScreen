@@ -7,6 +7,7 @@
 //   readonly   the config file cannot be written
 //   empty      just installed: only the cluster and the UPS, no history, no GIFs
 //   attention  the printer, on Screen 2, does not answer
+//   trouble    four sources fail, each in another way
 //   battery    the power is out, the UPS runs on battery
 //   login      a password is needed ("rackscreen")
 // Others: ?update (a newer release), ?undervolt, ?nogifkeys, ?ts= (tailscale.ts).
@@ -14,7 +15,7 @@
 
 import { parse, stringify } from "yaml"
 
-import { pictureOf } from "../catalog"
+import { pictureOf, places } from "../catalog"
 import { setLiveFactory, setLogStreamFactory, type LiveSocket, type LogSource } from "../live"
 import { getAt, same, setAt } from "../path"
 import { entryRole, entrySecs } from "../roles"
@@ -39,7 +40,7 @@ import { drawFrame } from "./frames"
 import { powerRoute } from "./power"
 import { Rack } from "./rack"
 import "./show-art"
-import { sourcesFor } from "./sources"
+import { sourcesFor, STATES } from "./sources"
 import { mockHas } from "./switches"
 import { tailscaleRoute } from "./tailscale"
 
@@ -48,6 +49,7 @@ const empty = mockHas("empty")
 let stopped = mockHas("stopped")
 const readonly = mockHas("readonly")
 const attention = mockHas("attention")
+const SPOTIFY_LOGIN_MS = 10 * 60_000
 const FIX_HINT = "Run `sudo rackscreen install` once to let the web UI save the config"
 
 function startConfig(): Config {
@@ -55,6 +57,10 @@ function startConfig(): Config {
   if (attention) {
     c.bambu = { ...c.bambu, enabled: true, host: "192.168.1.50", serial: "01P00A391800123" }
     c.screens[1].roles = [...c.screens[1].roles, "printer"]
+  }
+  if (mockHas("trouble")) {
+    c.homeassistant.entities!.push({ name: "old-lamp", entity: "light.old_lamp", label: "Old lamp" })
+    c.screens[3].roles = [...c.screens[3].roles, "ha:old-lamp"]
   }
   return c
 }
@@ -64,7 +70,7 @@ const state = {
   secretValues: (empty
     ? {}
     : {
-        "electricity.token": "mock",
+        "electricity.token": mockHas("trouble") ? "wrong" : "mock",
         "github.token": "mock",
         "homeassistant.token": "mock",
         "bambu.access_code": attention ? "mock" : "",
@@ -76,9 +82,11 @@ const state = {
   loginRequired: mockHas("login"),
   authenticated: false,
   restartingUntil: 0,
-  spotifyLoggedIn: !empty,
+  spotifyLoggedIn: !empty && !mockHas("trouble"),
+  /** When the login link was made; it lasts 10 minutes. */
+  spotifyLogin: -Infinity,
   bambuAccount: null as string | null,
-  bambuPending: null as { account: string; kind: "code" | "tfa" } | null,
+  bambuPending: null as { account: string; kind: "code" | "tfa"; tries: number } | null,
   started: Math.floor(Date.now() / 1000) - (empty ? 120 : 3 * 86400 + 4 * 3600),
   monitorSince: Math.floor(Date.now() / 1000) - 3 * 86400,
   update: {
@@ -146,6 +154,9 @@ function status(): Status {
     links: [
       { name: "Kubernetes", state: "ok", detail: "7 nodes, 38 pods" },
       { name: "Prometheus", state: "ok", detail: "38 ms per query" },
+      ...(mockHas("trouble")
+        ? [{ name: "Argo CD", state: "down" as const, detail: "no applications found" }]
+        : []),
     ],
     stats: state.config.screens.map((_, i) => ({
       index: i,
@@ -666,22 +677,13 @@ async function handle(method: string, path: string, body: unknown, headers: Head
       return json(200, roles())
     case "GET /sources":
       return json(200, {
-        sources: sourcesFor(
-          state.config,
-          roles(),
-          secretSet,
-          state.spotifyLoggedIn,
-          attention && state.config.bambu.host === "192.168.1.50"
-            ? {
-                bambu: {
-                  detail: "Last answer 4 min ago",
-                  problem: "The printer does not answer at 192.168.1.50.",
-                  fix: "Check that the printer is on and in the same network.",
-                  field: "bambu.host",
-                },
-              }
-            : {}
-        ),
+        sources: sourcesFor({
+          config: state.config,
+          roles: roles(),
+          secret: (path) => state.secretValues[path] ?? "",
+          spotify: state.spotifyLoggedIn,
+          bambu: !!state.bambuAccount,
+        }),
       })
     case "GET /history":
       return json(200, history())
@@ -777,31 +779,63 @@ async function handle(method: string, path: string, body: unknown, headers: Head
       if (!account || !b.password) return json(400, { error: "enter the email and the password" })
       if (b.password === "wrong")
         return json(400, { error: "the login was refused: Incorrect account or password." })
-      state.bambuPending = { account, kind: account.includes("2fa") ? "tfa" : "code" }
+      if (b.password === "blocked")
+        return json(400, {
+          error: "Bambu Lab blocked the login from here (it sometimes does); try again in a few minutes",
+        })
+      state.bambuPending = { account, kind: account.includes("2fa") ? "tfa" : "code", tries: 0 }
       return json(200, { needs: state.bambuPending.kind })
     }
     case "POST /bambu/code": {
-      if (!state.bambuPending)
-        return json(400, { error: "log in with the password first (it expires after 10 min)" })
-      if (String(b.code ?? "").trim() !== "123456") return json(400, { error: "that code is not right" })
-      state.bambuAccount = state.bambuPending.account
+      const pending = state.bambuPending
+      const code = String(b.code ?? "").trim()
+      if (!pending) return json(400, { error: "log in with the password first (it expires after 10 min)" })
+      if (code === "000000") return json(400, { error: "that code expired; a new one is on its way" })
+      if (code !== "123456") {
+        if (++pending.tries < 5) return json(400, { error: "that code is not right" })
+        state.bambuPending = null
+        return json(400, { error: "too many wrong codes; log in with the password again" })
+      }
+      state.bambuAccount = pending.account
       state.bambuPending = null
       return json(200, bambuState())
     }
     case "POST /bambu/resend":
+      if (state.bambuPending?.kind === "tfa")
+        return json(400, { error: "this account uses an authenticator app; take the code from there" })
       return json(200, { ok: true })
     case "GET /bambu/printers":
       if (!state.bambuAccount) return json(400, { error: "log in to Bambu Lab first" })
       return json(200, {
+        // "two@" is an account with two printers, "none@" one without
         printers: [
           { serial: "01P00A391800123", name: "Workshop P1S", model: "P1S", online: true },
           { serial: "03919C461900456", name: "A1 mini", model: "A1 mini", online: false },
-        ],
+        ].slice(0, { two: 2, none: 0 }[state.bambuAccount.split("@")[0]] ?? 1),
       })
     case "POST /bambu/logout":
       state.bambuAccount = null
       state.bambuPending = null
       return json(200, bambuState())
+    case "GET /homeassistant/entity": {
+      const id = url.searchParams.get("entity") ?? ""
+      if (!/^[a-z0-9_]+\.[a-z0-9_]+$/.test(id))
+        return json(400, {
+          error: "That is not an entity ID. It looks like sensor.living_room_temperature.",
+        })
+      if (!state.config.homeassistant.url || !secretSet("homeassistant.token"))
+        return json(400, { error: "Fill in the address and the access token first." })
+      if (state.secretValues["homeassistant.token"] === "wrong")
+        return json(502, { error: "Home Assistant refuses the access token." })
+      const [name, value, unit] = STATES[id] ?? []
+      if (name === undefined) return json(404, { error: `Home Assistant has no entity ${id}.` })
+      const attribute = url.searchParams.get("attribute")
+      return json(200, {
+        name,
+        state: attribute ? (attribute === "battery" ? "87" : "unknown") : value,
+        unit: url.searchParams.get("unit") || (attribute ? null : unit),
+      })
+    }
     case "GET /spotify":
       return json(200, {
         enabled: state.config.spotify.enabled,
@@ -810,15 +844,24 @@ async function handle(method: string, path: string, body: unknown, headers: Head
         status: state.spotifyLoggedIn ? "Logged in as Silke" : "Not logged in",
       })
     case "POST /spotify/login":
+      if (!state.config.spotify.client_id) return json(400, { error: "set spotify.client_id first" })
+      if (now - state.spotifyLogin > SPOTIFY_LOGIN_MS) state.spotifyLogin = now
       return json(200, {
         url: `https://accounts.spotify.com/authorize?client_id=${state.config.spotify.client_id}&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A8888%2Fcallback&code_challenge_method=S256&code_challenge=mockchallenge&state=mockstate&scope=user-read-currently-playing%20user-read-playback-state`,
       })
     case "POST /spotify/callback": {
-      const pasted = String(b.pasted ?? "")
-      if (!/code=/.test(pasted))
-        return json(400, {
-          error: "That address has no code in it. Copy the whole address bar after logging in.",
-        })
+      const pasted = String(b.pasted ?? "").trim()
+      const query = new URLSearchParams(pasted.split("?")[1] ?? "")
+      const refuse = (error: string) => json(400, { error })
+      if (now - state.spotifyLogin > SPOTIFY_LOGIN_MS)
+        return refuse("start the login first (it expires after 10 min)")
+      if (!pasted.startsWith("http://127.0.0.1:8888/callback"))
+        return refuse("that is not the address from the browser")
+      if (query.get("error")) return refuse(`Spotify said: ${query.get("error")}`)
+      if (query.get("state") !== "mockstate")
+        return refuse("the address belongs to another login attempt; log in again")
+      if (!query.get("code")) return refuse("the address has no code")
+      state.spotifyLogin = -Infinity
       state.spotifyLoggedIn = true
       return json(200, { ok: true, status: "Logged in as Silke" })
     }
@@ -995,6 +1038,7 @@ setLogStreamFactory(() => new MockLogSource())
 Object.assign(window, {
   __mock: {
     state,
+    places: Object.values(places).map(({ page, anchor }) => ({ page, anchor })),
     offline: (v: boolean) => (state.offline = v),
     login: (v: boolean) => {
       state.loginRequired = v

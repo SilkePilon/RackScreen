@@ -12,76 +12,76 @@ export interface SettingMeta {
 const list = {
   "k8s.kubeconfig": {
     title: "Kubeconfig",
-    description: "Path to the kubeconfig; blank uses in-cluster access.",
+    description: "Where the kubeconfig file is on the Pi.",
     def: "~/k8s-monitor.yaml",
   },
   "prometheus.namespace": {
     title: "Namespace",
-    description: "Namespace the Prometheus service runs in.",
+    description: "Where Prometheus runs in the cluster.",
     def: "monitoring",
   },
   "prometheus.service": {
     title: "Service",
-    description: "Name of the Prometheus service, or auto to pick the first one that exposes the port.",
+    description: "The name of its service, or auto for the first one with this port.",
     def: "auto",
   },
   "prometheus.port": {
     title: "Port",
-    description: "Port of the Prometheus service inside the cluster.",
+    description: "The port of the service in the cluster.",
     def: 9090,
   },
   "prometheus.poll_secs": {
     title: "Poll interval",
-    description: "Seconds between Prometheus queries, at least 1.",
+    description: "At least 1 second.",
     def: 5,
   },
   "prometheus.ignore_alerts": {
     title: "Ignored alerts",
-    description: "Alert names that never count as firing.",
+    description: "Alerts that never count as firing.",
     def: ["Watchdog", "InfoInhibitor"],
   },
   "argocd.enabled": {
     title: "Argo CD",
-    description: "Read its applications for the Deploys widget.",
+    description: "For the Deploys widget.",
     def: true,
   },
   "argocd.namespace": {
     title: "Namespace",
-    description: "Namespace where Argo CD runs.",
+    description: "Where Argo CD runs in the cluster.",
     def: "argocd",
   },
   "qbittorrent.enabled": {
     title: "qBittorrent",
-    description: "Show torrent traffic on the ring.",
+    description: "The current download, on the Downloads widget.",
     def: true,
   },
   "qbittorrent.namespace": {
     title: "Namespace",
-    description: "Namespace of the qBittorrent service.",
+    description: "Where qBittorrent runs in the cluster.",
     def: "arr-stack",
   },
   "qbittorrent.service": {
     title: "Service",
-    description: "Name of the qBittorrent service.",
+    description: "The name of its service.",
     def: "qbittorrent",
   },
   "qbittorrent.port": {
     title: "Port",
-    description: "Web UI port of qBittorrent.",
+    description: "The port of its web page.",
     def: 8080,
   },
   "qbittorrent.user": {
     title: "User",
-    description: "Web UI user name; empty relies on “bypass auth for localhost”.",
+    description: "Leave it empty when qBittorrent asks for no login on its own network.",
     def: "",
   },
   "qbittorrent.pass": {
     title: "Password",
-    description: "Web UI password, stored in the config file.",
+    description: "The password of its web page.",
   },
   "qbittorrent.poll_secs": {
     title: "Poll interval",
-    description: "Seconds between qBittorrent polls, at least 1.",
+    description: "At least 1 second.",
     def: 3,
   },
 
@@ -92,16 +92,16 @@ const list = {
   },
   "electricity.zone": {
     title: "Zone",
-    description: "Electricity Maps zone, for example NL.",
+    description: "The code of your grid, such as NL, BE or DK-DK1.",
     def: "NL",
   },
   "electricity.token": {
     title: "API token",
-    description: "Your free token from app.electricitymaps.com.",
+    description: "Free, for personal use, from Electricity Maps.",
   },
   "electricity.poll_secs": {
     title: "Poll interval",
-    description: "Seconds between polls, at least 60.",
+    description: "At least 60 seconds.",
     def: 300,
   },
 
@@ -117,50 +117,49 @@ const list = {
   },
   "weather.enabled": {
     title: "Weather",
-    description: "Weather, wind and air quality from Open-Meteo; no key.",
+    description: "Weather, wind and air quality, from Open-Meteo.",
     def: false,
   },
   "weather.poll_secs": {
     title: "Poll interval",
-    description: "Seconds between Open-Meteo polls, at least 60.",
+    description: "At least 60 seconds.",
     def: 600,
   },
   "rain.enabled": {
     title: "Rain",
-    description: "Buienradar two-hour nowcast; Netherlands and Belgium.",
+    description: "The next two hours, from Buienradar. Only in the Netherlands and Belgium.",
     def: false,
   },
   "rain.poll_secs": {
     title: "Poll interval",
-    description: "Seconds between rain polls, at least 60.",
+    description: "At least 60 seconds.",
     def: 300,
   },
   "iss.enabled": {
     title: "ISS passes",
-    description:
-      "A globe that follows the ISS and a countdown to the next pass, computed from the Celestrak TLE.",
+    description: "Where the ISS is, and when it passes over you.",
     def: false,
   },
   "iss.min_elevation": {
     title: "Minimum elevation",
-    description: "Lowest pass elevation to count, 0 to 90°.",
+    description: "How high above the horizon the ISS has to come to count as a pass.",
     def: 10,
   },
 
   "sen.fps": {
     title: "Frame rate",
-    description: "Pictures per second of the live video: 10, 15 or 30.",
+    description: "Fewer pictures are easier on the Pi.",
     def: 15,
   },
 
   "media.enabled": {
     title: "Media queues",
-    description: "Poll the arr queues for the media download card.",
+    description: "Library counts and the queue, on the Downloads widget.",
     def: false,
   },
   "media.namespace": {
     title: "Namespace",
-    description: "Namespace the arr services run in.",
+    description: "Where they run in the cluster.",
     def: "arr-stack",
   },
   ...arr("radarr", "Radarr", 7878),
@@ -173,16 +172,16 @@ const list = {
   },
   "jellyfin.url": {
     title: "Server address",
-    description: "http://host:8096; the server is outside the cluster.",
+    description: "As you open it in a browser.",
     def: "",
   },
   "jellyfin.api_key": {
     title: "API key",
-    description: "In the Jellyfin dashboard, under API Keys.",
+    description: "In the dashboard of Jellyfin, under API Keys.",
   },
   "jellyfin.poll_secs": {
     title: "Poll interval",
-    description: "Seconds between session polls, at least 2.",
+    description: "At least 2 seconds.",
     def: 5,
   },
 
@@ -198,22 +197,22 @@ const list = {
   },
   "bambu.region": {
     title: "Region",
-    description: "Where your Bambu Lab account lives: China for bambulab.cn accounts.",
+    description: "China is for accounts of bambulab.cn.",
     def: "global",
   },
   "bambu.host": {
     title: "Printer address",
-    description: "The printer's IP address, from its network settings.",
+    description: "On the printer: Settings, then WLAN.",
     def: "",
   },
   "bambu.serial": {
     title: "Serial number",
-    description: "On the printer's screen: Settings, then Device.",
+    description: "On the printer: Settings, then Device.",
     def: "",
   },
   "bambu.access_code": {
     title: "Access code",
-    description: "The 8-character LAN access code, next to LAN only mode.",
+    description: "On the printer: Settings, then WLAN, below LAN only mode.",
   },
   "homeassistant.enabled": {
     title: "Home Assistant",
@@ -222,16 +221,16 @@ const list = {
   },
   "homeassistant.url": {
     title: "Server address",
-    description: "http://homeassistant.local:8123, as you open it in a browser.",
+    description: "As you open it in a browser.",
     def: "",
   },
   "homeassistant.token": {
     title: "Access token",
-    description: "In your Home Assistant profile: Security, then Long-lived access tokens.",
+    description: "In your profile: Security, then Long-lived access tokens.",
   },
   "homeassistant.poll_secs": {
     title: "Poll interval",
-    description: "Seconds between polls of each entity, at least 5.",
+    description: "At least 5 seconds.",
     def: 15,
   },
 
@@ -248,7 +247,7 @@ const list = {
   },
   "spotify.client_id": {
     title: "Client ID",
-    description: "Your own app at developer.spotify.com.",
+    description: "On the page of your Spotify app, under Settings.",
     def: "",
   },
 
@@ -259,16 +258,16 @@ const list = {
   },
   "github.token": {
     title: "Token",
-    description: "Fine-grained token: read access to contributions, events and Actions.",
+    description: "With read access to contributions, events and Actions.",
   },
   "github.poll_secs": {
     title: "Poll interval",
-    description: "Seconds between GitHub polls, at least 60.",
+    description: "At least 60 seconds.",
     def: 60,
   },
   "github.ci_repos": {
     title: "CI repositories",
-    description: "owner/repo for the Builds widget; empty: your repositories with runs in the last 7 days.",
+    description: "For the Builds widget. Leave it empty for all that built something in the last 7 days.",
     def: [],
   },
 
@@ -279,16 +278,16 @@ const list = {
   },
   "ai_models.api_key": {
     title: "API key",
-    description: "Free Artificial Analysis API key (100 requests/day limit).",
+    description: "Free, for 100 requests a day.",
   },
   "ai_models.poll_secs": {
     title: "Poll interval",
-    description: "Seconds between API refreshes, at least 1800 (default 21600 = 6 h).",
+    description: "At least 1800 seconds, which is half an hour.",
     def: 21600,
   },
   "ai_models.page_secs": {
     title: "Page dwell",
-    description: "Seconds each of the 5 pages stays on screen before rotating.",
+    description: "The widget has five pages that take turns.",
     def: 12,
   },
 
@@ -401,15 +400,15 @@ const list = {
   },
   "gif_search.giphy_key": {
     title: "GIPHY API key",
-    description: "Free at developers.giphy.com: create an app and pick API.",
+    description: "Free: create an app there and choose API.",
   },
   "gif_search.tenor_key": {
     title: "Tenor API key",
-    description: "A Google Cloud API key with the Tenor API enabled.",
+    description: "A key of Google Cloud with the Tenor API on.",
   },
   "gif_search.rating": {
     title: "Content rating",
-    description: "The most a search result may be rated.",
+    description: "The most grown-up GIFs that a search may find.",
     def: "g",
   },
 

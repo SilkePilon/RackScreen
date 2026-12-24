@@ -68,12 +68,22 @@ export const useSources = () =>
 export const useHistory = () =>
   useQuery({ queryKey: keys.history, queryFn: api.history, refetchInterval: 60_000 })
 export const useGifProviders = () => useQuery({ queryKey: keys.gifProviders, queryFn: api.gifProviders })
-export const useBambu = () => useQuery({ queryKey: keys.bambu, queryFn: api.bambu })
+export const useBambu = (enabled = true) => useQuery({ queryKey: keys.bambu, queryFn: api.bambu, enabled })
 export const useBambuPrinters = (enabled: boolean) =>
   useQuery({ queryKey: keys.bambuPrinters, queryFn: api.bambuPrinters, enabled, staleTime: 60_000 })
+/** `null` asks nothing. */
+export const useHaEntity = (ask: { entity: string; attribute?: string; unit?: string } | null) =>
+  useQuery({
+    queryKey: [...keys.haEntity, ask?.entity, ask?.attribute ?? "", ask?.unit ?? ""],
+    queryFn: () => api.haEntity(ask!.entity, ask!.attribute, ask!.unit),
+    enabled: ask !== null,
+    refetchInterval: 15_000,
+    retry: false,
+    staleTime: 5000,
+  })
 
-export const useSpotify = () =>
-  useQuery({ queryKey: keys.spotify, queryFn: api.spotify, refetchInterval: 5000 })
+export const useSpotify = (enabled = true) =>
+  useQuery({ queryKey: keys.spotify, queryFn: api.spotify, refetchInterval: 5000, enabled })
 export const useUpdate = () =>
   useQuery({
     queryKey: keys.update,

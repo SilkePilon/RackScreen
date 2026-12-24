@@ -5,6 +5,7 @@ import type {
   GifPage,
   GifProvider,
   GifProviders,
+  HaValue,
   History,
   Info,
   LogsPage,
@@ -151,6 +152,10 @@ export const api = {
   bambuResend: () => post<unknown>("/bambu/resend"),
   bambuPrinters: () => get<{ printers: BambuPrinter[] }>("/bambu/printers"),
   bambuLogout: () => post<BambuState>("/bambu/logout"),
+
+  /** What an entity says now, asked with the saved address and token. */
+  haEntity: (entity: string, attribute = "", unit = "") =>
+    get<HaValue>(`/homeassistant/entity?${new URLSearchParams({ entity, attribute, unit })}`),
 
   spotify: () => get<SpotifyState>("/spotify"),
   spotifyLogin: () => post<{ url: string }>("/spotify/login"),

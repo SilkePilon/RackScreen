@@ -85,6 +85,13 @@ const config = (state: ConfigResponse) => state.config
 /** The config with the local edits. Fields the file leaves out have their default. */
 export const useConfig = (): Config => useConfigState(config)
 
+/** The same for an event handler, with the change of a moment ago in it. */
+export function configNow(): ConfigResponse {
+  const state = queryClient.getQueryData<ConfigResponse>(keys.config)
+  if (!state) throw new Error("the config is not loaded yet")
+  return state
+}
+
 export function useValue<T>(path: Path): T {
   return useConfigState(useCallback((state) => getAt(state.config, path) as T, [path]))
 }
