@@ -84,6 +84,13 @@ fn slot(id: i64) -> usize {
 
 impl Ring {
     pub fn record(&mut self, unix: i64, s: &RackSample) {
+        // nothing to add, and nothing to push an older bucket out for
+        if [s.cpu_pct, s.mem_pct, s.temp_c, s.watts]
+            .iter()
+            .all(Option::is_none)
+        {
+            return;
+        }
         let id = unix.div_euclid(STEP_SECS);
         let at = &mut self.0[slot(id)];
         if at.is_none_or(|b| b.id != id) {
@@ -229,6 +236,19 @@ mod tests {
             cpu_pct: Some(v),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_sample_with_nothing_pushes_nothing_out() {
+        let mut r = Ring::default();
+        let day = STEP_SECS * BUCKETS as i64;
+        let some = RackSample {
+            cpu_pct: Some(5.0),
+            ..RackSample::default()
+        };
+        r.record(day, &some);
+        r.record(0, &RackSample::default());
+        assert_eq!(r.view(day).cpu.last(), Some(&Some(5.0)));
     }
 
     #[test]

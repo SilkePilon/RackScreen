@@ -71,26 +71,38 @@ pub fn sentence(text: &str) -> String {
     out
 }
 
+/// A configured `url` for in a sentence. Its password may hold any character,
+/// also ones that should have been encoded, so the user info ends at the last
+/// `@`.
+pub fn address(url: &str) -> String {
+    let url = url.trim();
+    let (head, rest) = match url.find("://") {
+        Some(at) => url.split_at(at + 3),
+        None => ("", url),
+    };
+    let rest = rest.rsplit('@').next().unwrap_or("");
+    let host = rest.split(['?', '#']).next().unwrap_or("");
+    format!("{head}{}", host.trim_end_matches('/'))
+}
+
 /// One word without the parts of a URL that can hold a secret.
 fn scrub(word: &str) -> String {
     let closing = word.trim_end_matches([')', ']', '>', '"', '\'', ':', ';', ',', '.', '`']);
     let (body, tail) = word.split_at(closing.len());
-    let mut body = body;
-    if let Some(at) = body.find(['?', '#']) {
-        // a question mark that ends a sentence is no query
-        if at + 1 < body.len() {
-            body = &body[..at];
-        }
-    }
     let (head, rest) = match body.find("://") {
         Some(at) => body.split_at(at + 3),
-        None if user_info(body) => ("", body),
-        None => return format!("{body}{tail}"),
+        None => ("", body),
     };
+    // first: a password can have the marks of a query
     let rest = if user_info(rest) {
         &rest[rest.rfind('@').map_or(0, |at| at + 1)..]
     } else {
         rest
+    };
+    let rest = match rest.find(['?', '#']) {
+        // a question mark that ends a sentence is no query
+        Some(at) if at + 1 < rest.len() => &rest[..at],
+        _ => rest,
     };
     format!("{head}{rest}{tail}")
 }
@@ -179,6 +191,7 @@ mod tests {
             ),
             ("http://bob:s3cret@ret@host failed", "http://host failed."),
             ("connect bob:s3cret@host:21", "Connect host:21."),
+            ("http://bob:s3c?r#et@host:80/x?y=1 failed", "http://host:80/x failed."),
             ("/api/queue?apikey=s3cret failed", "/api/queue failed."),
         ];
         for (text, want) in cases {
@@ -194,6 +207,22 @@ mod tests {
             sentence("see http://host:8080/@me"),
             "See http://host:8080/@me."
         );
+    }
+
+    #[test]
+    fn an_address_has_no_login() {
+        for (url, want) in [
+            (" http://jelly:8096/ ", "http://jelly:8096"),
+            ("http://admin:pa?ss@jelly:8096", "http://jelly:8096"),
+            (
+                "http://bob:my pa/s@s#1@jelly/base?key=x",
+                "http://jelly/base",
+            ),
+            ("bob:pw@jelly", "jelly"),
+            ("", ""),
+        ] {
+            assert_eq!(address(url), want);
+        }
     }
 
     #[test]

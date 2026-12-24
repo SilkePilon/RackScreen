@@ -217,7 +217,7 @@ pub async fn run_argocd(client: Client, cfg: ArgoConfig, ctx: SourceCtx) {
             let item = tokio::select! {
                 _ = ctx.shutdown.cancelled() => return,
                 _ = beat.tick() => {
-                    ctx.emit_all(link.beat());
+                    ctx.emit_all(link.beat(Instant::now()));
                     continue;
                 }
                 item = stream.next() => item,
@@ -225,7 +225,7 @@ pub async fn run_argocd(client: Client, cfg: ArgoConfig, ctx: SourceCtx) {
             let Some(item) = item else { break };
             match item {
                 Ok(ev) => {
-                    let synced = matches!(ev, watcher::Event::InitDone);
+                    let edge = link.on_item(Instant::now(), &ev);
                     let evs = match ev {
                         watcher::Event::Init => {
                             tracker.begin_init();
@@ -238,9 +238,7 @@ pub async fn run_argocd(client: Client, cfg: ArgoConfig, ctx: SourceCtx) {
                             tracker.delete(o.metadata.name.as_deref().unwrap_or(""))
                         }
                     };
-                    if let Some(edge) = link.on_ok(Instant::now(), synced) {
-                        ctx.emit(edge);
-                    }
+                    ctx.emit_all(edge);
                     ctx.emit_all(evs);
                 }
                 Err(e) => {

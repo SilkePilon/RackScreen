@@ -260,13 +260,21 @@ fn setup(id: &str, cfg: &Config, status: &StatusSnapshot) -> Setup {
                 setup
             }
         }
+        // qBittorrent is on until someone switches it off, so on its own it
+        // does not say that downloads are set up
+        "downloads"
+            if cfg.media.enabled
+                && !cfg.media.keyed()
+                && (!cfg.qbittorrent.enabled || cfg.qbittorrent == QbitCfg::default()) =>
+        {
+            complete(&[(
+                false,
+                "There is no API key for Radarr, Sonarr or Lidarr.",
+                "Paste the API key of at least one of them.",
+                "media.radarr.api_key",
+            )])
+        }
         "downloads" if cfg.qbittorrent.enabled || cfg.media.keyed() => Setup::Ready,
-        "downloads" if cfg.media.enabled => complete(&[(
-            false,
-            "There is no API key for Radarr, Sonarr or Lidarr.",
-            "Paste the API key of at least one of them.",
-            "media.radarr.api_key",
-        )]),
         "jellyfin" if cfg.jellyfin.enabled => complete(&[
             (
                 filled(&cfg.jellyfin.url),
@@ -824,6 +832,10 @@ mod tests {
         let s = one("kubernetes", &cfg, &bare, now);
         assert_eq!((s.state, s.age_secs), ("connected", Some(1)));
         assert_eq!(one("downloads", &cfg, &bare, now).state, "off");
+        cfg.media.enabled = true;
+        let s = one("downloads", &cfg, &bare, now);
+        assert_eq!(s.field, Some("media.radarr.api_key"), "asked for, no key");
+        cfg.media.enabled = false;
         cfg.argocd.namespace = "cd".into();
         cfg.qbittorrent.user = "admin".into();
         let s = one("kubernetes", &cfg, &bare, now);

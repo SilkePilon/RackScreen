@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use rackscreen_core::event::{Event, LinkTarget, PrintStage, PrinterReport, PrinterStatus};
-use rackscreen_core::links::{Fault, Reason};
+use rackscreen_core::links::{address, Fault, Reason};
 use rackscreen_core::theme::Color;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -597,7 +597,7 @@ fn lost(e: &anyhow::Error, cloud: bool, host: &str) -> Reason {
     match reason.fault() {
         Fault::Unreachable => Reason::new(
             Fault::Unreachable,
-            format!("{who} does not answer at {host}"),
+            format!("{who} does not answer at {}", address(host)),
         ),
         _ => reason,
     }
@@ -632,7 +632,14 @@ pub async fn run_bambu(cfg: BambuConfig, ctx: SourceCtx) {
             }
             continue;
         };
-        said_logged_out = false;
+        if said_logged_out {
+            said_logged_out = false;
+            let reason = Reason::new(
+                Fault::Other,
+                "The printer has not answered since the login.",
+            );
+            ctx.emit(Event::link_down(LinkTarget::Bambu, reason));
+        }
         let mut connected = false;
         let ended = session(&cfg, &creds, &ctx, &mut pin, &mut connected).await;
         if connected {

@@ -352,6 +352,8 @@ pub async fn run_iss(cfg: IssConfig, ctx: SourceCtx) {
     // when the pass was last computed, and when it has to be again
     let mut pass_at: Option<std::time::Instant> = None;
     let mut pass_due = RECOMPUTE;
+    // the link is as fresh as the orbit, not as the globe made from it
+    let mut told = false;
     loop {
         if ctx.shutdown.is_cancelled() {
             return;
@@ -369,6 +371,7 @@ pub async fn run_iss(cfg: IssConfig, ctx: SourceCtx) {
                     tle = Some(t);
                     fetched = std::time::Instant::now();
                     pass_at = None;
+                    told = false;
                     retry_at = None;
                     retry_wait = TLE_RETRY;
                 }
@@ -418,7 +421,10 @@ pub async fn run_iss(cfg: IssConfig, ctx: SourceCtx) {
             // the pass first: the globe only shows once both are known
             match ephemeris(l1, l2, cfg.lat, cfg.lon, now) {
                 Ok(track) => {
-                    ctx.emit(Event::link_up(LinkTarget::Iss));
+                    if !told {
+                        ctx.emit(Event::link_up(LinkTarget::Iss));
+                        told = true;
+                    }
                     ctx.emit(Event::IssTrack(track));
                 }
                 Err(e) => tracing::warn!("iss: track: {e:#}"),

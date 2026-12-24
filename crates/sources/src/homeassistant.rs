@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use rackscreen_core::event::{Event, HaEntity, HaStatus, LinkTarget};
-use rackscreen_core::links::{Fault, Reason};
+use rackscreen_core::links::{address, Fault, Reason};
 use serde_json::Value;
 
 use crate::http::{client, read_capped};
@@ -132,7 +132,11 @@ pub async fn run_homeassistant(cfg: HaConfig, ctx: SourceCtx) {
                 match status {
                     HaStatus::Ok => tracing::info!("homeassistant: {} ok", q.entity),
                     HaStatus::Offline => {
-                        tracing::warn!("homeassistant: {} unreachable at {}", q.entity, cfg.url)
+                        tracing::warn!(
+                            "homeassistant: {} unreachable at {}",
+                            q.entity,
+                            address(&cfg.url)
+                        )
                     }
                     HaStatus::Unauthorized => tracing::warn!(
                         "homeassistant: token refused; make a long-lived token in your profile"
@@ -168,7 +172,7 @@ fn trouble_with(status: HaStatus, url: &str, entity: &str) -> Option<Reason> {
         HaStatus::Ok => return None,
         HaStatus::Offline => (
             Fault::Unreachable,
-            format!("Home Assistant does not answer at {}", url.trim()),
+            format!("Home Assistant does not answer at {}", address(url)),
         ),
         HaStatus::Unauthorized => (
             Fault::Denied,

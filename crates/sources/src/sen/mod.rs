@@ -236,6 +236,8 @@ struct Shared {
     stop: AtomicBool,
     /// The decoder sees nothing live: segments may be skipped.
     probing: AtomicBool,
+    /// No decoder could be made.
+    broken: AtomicBool,
 }
 
 impl Shared {
@@ -405,7 +407,10 @@ fn decode_thread(shared: Arc<Shared>, ctx: SourceCtx, generation: Generation, id
                 }
             }
         }
-        Err(e) => tracing::warn!("sen: {e:#}"),
+        Err(e) => {
+            tracing::warn!("sen: {e:#}");
+            shared.broken.store(true, Ordering::Relaxed);
+        }
     }
     // the decoder and the frame buffers are gone: give the pages back
     crate::mem::trim();
@@ -428,6 +433,7 @@ impl Decoder {
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
             probing: AtomicBool::new(false),
+            broken: AtomicBool::new(false),
         });
         let theirs = shared.clone();
         std::thread::Builder::new()
@@ -451,6 +457,14 @@ impl Decoder {
 
     fn probing(&self) -> bool {
         self.shared.probing.load(Ordering::Relaxed)
+    }
+
+    /// An error when no decoder could be made.
+    fn check(&self) -> Result<()> {
+        if self.shared.broken.load(Ordering::Relaxed) {
+            return Err(because(Fault::Other, "The video decoder does not start."));
+        }
+        Ok(())
     }
 }
 
@@ -563,6 +577,7 @@ async fn stream(
             }
             match fetch_segment(&client, &newest.url(sq)).await {
                 Ok(data) => {
+                    decoder.check()?;
                     errors = 0;
                     idle_rounds = 0;
                     last_error = None;
@@ -635,6 +650,7 @@ async fn demand_gone(demand: &mut watch::Receiver<bool>) {
 pub async fn run_sen(feed: Feed, ctx: SourceCtx, mut demand: watch::Receiver<bool>) {
     let mut resolved: Option<Resolved> = None;
     let mut failures = 0u32;
+    let mut ever_played = false;
     let mut retry_at: Option<Instant> = None;
     let generation = Generation::default();
     loop {
@@ -663,6 +679,7 @@ pub async fn run_sen(feed: Feed, ctx: SourceCtx, mut demand: watch::Receiver<boo
             _ = demand_gone(&mut demand) => Ok(()),
             r = stream(feed, &ctx, &generation, &mut resolved, &mut played) => r,
         };
+        ever_played |= played;
         // the decode thread ends by itself and reports `Stopped`
         match result {
             Ok(()) => {
@@ -674,7 +691,11 @@ pub async fn run_sen(feed: Feed, ctx: SourceCtx, mut demand: watch::Receiver<boo
                 // a stream that played before failing starts over at one minute
                 failures = if played { 1 } else { failures + 1 };
                 resolved = None;
-                ctx.emit(Event::link_down(LinkTarget::Sen, trouble(&e)));
+                // it may be night before the next try, so one break in a
+                // stream that plays is no trouble yet
+                if failures >= 2 || !ever_played {
+                    ctx.emit(Event::link_down(LinkTarget::Sen, trouble(&e)));
+                }
                 let wait = backoff(failures);
                 tracing::warn!("sen: {e:#}; next try in {} min", wait.as_secs() / 60);
                 retry_at = Some(Instant::now() + wait);

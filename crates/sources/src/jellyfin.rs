@@ -5,7 +5,7 @@ use std::time::Duration;
 use rackscreen_core::event::{
     CoverRef, Event, JfKind, JfSession, JfStatus, LinkTarget, MusicSource, Track,
 };
-use rackscreen_core::links::{Fault, Reason};
+use rackscreen_core::links::{address, Fault, Reason};
 use serde_json::Value;
 
 use crate::cover::CoverCache;
@@ -168,12 +168,18 @@ pub fn status_of(status: u16, reached: bool) -> JfStatus {
     }
 }
 
+/// `/Sessions` gives a list; another server at the address gives a page.
+fn is_list(body: &str) -> bool {
+    matches!(serde_json::from_str(body), Ok(Value::Array(_)))
+}
+
 fn auth(cfg: &JellyfinConfig) -> String {
     format!("MediaBrowser Token=\"{}\"", cfg.api_key)
 }
 
 /// One `/Sessions` poll: the video tile's event and the audio session.
-async fn poll(cfg: &JellyfinConfig) -> (Event, Option<JfAudio>) {
+/// The last value: the answer was one.
+async fn poll(cfg: &JellyfinConfig) -> (Event, Option<JfAudio>, bool) {
     let url = format!(
         "{}/Sessions?activeWithinSeconds=60",
         cfg.url.trim_end_matches('/')
@@ -192,6 +198,7 @@ async fn poll(cfg: &JellyfinConfig) -> (Event, Option<JfAudio>) {
                     sessions: Vec::new(),
                 },
                 None,
+                false,
             )
         }
         Ok(r) => {
@@ -208,6 +215,7 @@ async fn poll(cfg: &JellyfinConfig) -> (Event, Option<JfAudio>) {
                     sessions: parse_sessions(&body),
                 },
                 audio,
+                is_list(&body),
             )
         }
     }
@@ -229,7 +237,7 @@ pub async fn run_jellyfin(cfg: JellyfinConfig, ctx: SourceCtx) {
         if ctx.shutdown.is_cancelled() {
             return;
         }
-        let (ev, audio) = poll(&cfg).await;
+        let (ev, audio, readable) = poll(&cfg).await;
         let track = match audio {
             Some(a) => {
                 let cover = match &a.cover_item {
@@ -256,7 +264,9 @@ pub async fn run_jellyfin(cfg: JellyfinConfig, ctx: SourceCtx) {
             if last != Some(*status) {
                 match status {
                     JfStatus::Ok => tracing::info!("jellyfin: sessions ok"),
-                    JfStatus::Offline => tracing::warn!("jellyfin: unreachable at {}", cfg.url),
+                    JfStatus::Offline => {
+                        tracing::warn!("jellyfin: unreachable at {}", address(&cfg.url))
+                    }
                     JfStatus::Unauthorized => {
                         tracing::warn!("jellyfin: api key rejected; check the key in Configure")
                     }
@@ -264,10 +274,14 @@ pub async fn run_jellyfin(cfg: JellyfinConfig, ctx: SourceCtx) {
                 last = Some(*status);
             }
             match status {
-                JfStatus::Ok => ctx.emit(link.ok()),
+                JfStatus::Ok if readable => ctx.emit(link.ok()),
+                JfStatus::Ok => ctx.emit_all(link.failed_for(Reason::new(
+                    Fault::NotFound,
+                    format!("There is no Jellyfin at {}", address(&cfg.url)),
+                ))),
                 JfStatus::Offline => ctx.emit_all(link.failed_for(Reason::new(
                     Fault::Unreachable,
-                    format!("Jellyfin does not answer at {}", cfg.url.trim()),
+                    format!("Jellyfin does not answer at {}", address(&cfg.url)),
                 ))),
                 JfStatus::Unauthorized => ctx.emit_all(
                     link.failed_for(Reason::new(Fault::Denied, "Jellyfin refuses the API key.")),
@@ -288,6 +302,12 @@ mod tests {
 
     const SESSIONS: &str = include_str!("../tests/fixtures/jellyfin-sessions.json");
     const EMPTY: &str = include_str!("../tests/fixtures/jellyfin-sessions-empty.json");
+
+    #[test]
+    fn only_a_list_is_an_answer() {
+        assert!(is_list(SESSIONS) && is_list(EMPTY));
+        assert!(!is_list("<html></html>") && !is_list("") && !is_list("{}"));
+    }
 
     #[test]
     fn sessions_parse_movies_episodes_pause_and_transcoding() {

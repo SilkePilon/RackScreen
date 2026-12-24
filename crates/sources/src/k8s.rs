@@ -256,6 +256,9 @@ pub const LINK_GRACE: Duration = Duration::from_secs(10);
 /// How often a quiet watch says that its link is still up.
 pub const LINK_BEAT: Duration = Duration::from_secs(30);
 
+/// Longer than a failing watch waits between two tries (30 s at most).
+const ERR_QUIET: Duration = Duration::from_secs(90);
+
 /// Turns a noisy watch stream (410 Gone after a long watch, a single TCP reset)
 /// into link edges: down only after errors have persisted for `grace`, up on
 /// the first completed list after that (or the very first one).
@@ -266,6 +269,7 @@ pub struct LinkEdge {
     /// What was last reported.
     up: Option<bool>,
     first_err: Option<Instant>,
+    last_err: Option<Instant>,
 }
 
 impl LinkEdge {
@@ -279,6 +283,7 @@ impl LinkEdge {
             grace,
             up: None,
             first_err: None,
+            last_err: None,
         }
     }
 
@@ -288,6 +293,7 @@ impl LinkEdge {
 
     pub fn on_error(&mut self, now: Instant, reason: impl Into<Option<Reason>>) -> Option<Event> {
         let first = *self.first_err.get_or_insert(now);
+        self.last_err = Some(now);
         if self.up != Some(false) && now.duration_since(first) > self.grace {
             self.up = Some(false);
             return Some(Event::link_down(self.target, reason));
@@ -295,9 +301,18 @@ impl LinkEdge {
         None
     }
 
+    /// What an item of a watch says. Every try to list starts with `Init`,
+    /// also when nothing answers.
+    pub fn on_item<K>(&mut self, now: Instant, ev: &watcher::Event<K>) -> Option<Event> {
+        match ev {
+            watcher::Event::Init => None,
+            _ => self.on_ok(now, matches!(ev, watcher::Event::InitDone)),
+        }
+    }
+
     /// `synced` is true when the item completes a (re)list, i.e. `InitDone`;
     /// the link only comes up once the tracker holds a full snapshot again.
-    pub fn on_ok(&mut self, _now: Instant, synced: bool) -> Option<Event> {
+    fn on_ok(&mut self, _now: Instant, synced: bool) -> Option<Event> {
         self.first_err = None;
         if synced && !self.is_up() {
             self.up = Some(true);
@@ -307,8 +322,15 @@ impl LinkEdge {
     }
 
     /// Up once more while the watch runs without errors: a cluster where
-    /// nothing changes sends nothing for hours.
-    pub fn beat(&self) -> Option<Event> {
+    /// nothing changes sends nothing for hours. That goes for a watch that
+    /// went on after an error too, so no new error for a while is good.
+    pub fn beat(&mut self, now: Instant) -> Option<Event> {
+        if self
+            .last_err
+            .is_some_and(|at| now.duration_since(at) > ERR_QUIET)
+        {
+            self.first_err = None;
+        }
         (self.is_up() && self.first_err.is_none()).then(|| Event::link_up(self.target))
     }
 }
@@ -325,7 +347,7 @@ pub async fn run_pod_watch(client: Client, ctx: SourceCtx) {
         let item = tokio::select! {
             _ = ctx.shutdown.cancelled() => return,
             _ = beat.tick() => {
-                ctx.emit_all(link.beat());
+                ctx.emit_all(link.beat(Instant::now()));
                 continue;
             }
             item = stream.next() => item,
@@ -333,7 +355,7 @@ pub async fn run_pod_watch(client: Client, ctx: SourceCtx) {
         let Some(item) = item else { return };
         match item {
             Ok(ev) => {
-                let synced = matches!(ev, watcher::Event::InitDone);
+                let edge = link.on_item(Instant::now(), &ev);
                 let evs = match ev {
                     watcher::Event::Init => {
                         tracker.begin_init();
@@ -344,9 +366,7 @@ pub async fn run_pod_watch(client: Client, ctx: SourceCtx) {
                     watcher::Event::Apply(p) => tracker.apply(&p),
                     watcher::Event::Delete(p) => tracker.delete(&p),
                 };
-                if let Some(edge) = link.on_ok(Instant::now(), synced) {
-                    ctx.emit(edge);
-                }
+                ctx.emit_all(edge);
                 ctx.emit_all(evs);
             }
             Err(e) => {
@@ -547,6 +567,32 @@ mod tests {
         t.init_done();
         let evs = t.apply(&pod("fresh", "Running", 0, None));
         assert!(matches!(evs[0], Event::PodStarted { .. }));
+    }
+
+    #[test]
+    fn a_cluster_that_never_answers_is_down() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut e = LinkEdge::new(Duration::from_secs(10));
+        let mut told = Vec::new();
+        for s in [0, 1, 3, 7, 15, 31] {
+            told.extend(e.on_item::<Pod>(at(s), &watcher::Event::Init));
+            told.extend(e.on_error(at(s), None));
+        }
+        assert_eq!(told, [Event::link_down(LinkTarget::K8sApi, None)]);
+    }
+
+    #[test]
+    fn a_quiet_watch_beats_again_after_an_error() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut e = LinkEdge::new(Duration::from_secs(10));
+        e.on_item::<Pod>(at(0), &watcher::Event::InitDone);
+        assert!(e.beat(at(30)).is_some());
+        e.on_error(at(40), None);
+        assert_eq!(e.beat(at(60)), None);
+        assert!(e.beat(at(150)).is_some());
+        assert_eq!(e.on_error(at(151), None), None, "a new grace");
     }
 
     #[test]
