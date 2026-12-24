@@ -136,11 +136,8 @@ const state = {
 const KEPT = "rackscreen-mock"
 /** The page loads again after a restart of the service, and has to find what it left. */
 function keep() {
-  const { config, secretValues, started, update } = state
-  sessionStorage.setItem(
-    KEPT,
-    JSON.stringify({ config, secretValues, started, update, authenticated: false })
-  )
+  const { config, secretValues, started, update, authenticated } = state
+  sessionStorage.setItem(KEPT, JSON.stringify({ config, secretValues, started, update, authenticated }))
 }
 {
   const kept = sessionStorage.getItem(KEPT)
@@ -444,13 +441,14 @@ function applyOf(next: Config, clearSecrets: boolean): ApplyKind {
 const restartOf = (apply: ApplyKind) => (apply === "live" ? "none" : apply)
 
 /** The service stops and starts: it forgets who was logged in, and what was only set for now. */
-function restartService(ms = 4000) {
+function restartService(ms = 4000, meanwhile?: () => void) {
   const lockedOut = !PI_ADDRESSES().includes(state.config.web.bind.trim())
   state.started = Math.floor(Date.now() / 1000) + Math.round(ms / 1000)
   setTimeout(() => {
     state.offline = true
     state.authenticated = false
     rack().night = "auto"
+    meanwhile?.()
     keep()
   }, 300)
   if (!lockedOut) setTimeout(() => (state.offline = false), ms)
@@ -801,14 +799,15 @@ function runUpdate() {
       else {
         const same = mockHas("updatesame")
         const now = same ? current : latest!.replace(/^v/, "")
-        job.log.push(
-          same
-            ? `the service restarted and still runs ${now}; the update did not finish`
-            : `now running ${now}`
-        )
-        job.state = same ? "failed" : "done"
-        state.update = { ...state.update, current: now, newer: same, job }
-        restartService(3500)
+        restartService(3500, () => {
+          job.log.push(
+            same
+              ? `the service restarted and still runs ${now}; the update did not finish`
+              : `now running ${now}`
+          )
+          job.state = same ? "failed" : "done"
+          state.update = { ...state.update, current: now, newer: same, job }
+        })
       }
     },
     every * (lines.length + 1)
@@ -832,6 +831,7 @@ async function handle(method: string, path: string, body: unknown, headers: Head
   if (p === "/auth/login") {
     if (b.password !== state.secretValues["web.password"]) return json(401, { error: "wrong password" })
     state.authenticated = true
+    if (sessionStorage.getItem(KEPT)) keep()
     return json(200, { ok: true })
   }
   if (p === "/auth/logout") {

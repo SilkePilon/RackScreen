@@ -12,13 +12,19 @@
   animation: appear var(--duration-considered) var(--ease-standard);
 }
 .form h1 {
-  margin: var(--space-10) 0 var(--space-8);
+  margin: var(--space-10) 0 var(--space-6);
   font: 500 var(--text-2xl) / var(--leading-display) var(--font-display);
   letter-spacing: var(--tracking-display);
   text-align: center;
 }
 .form > :not(h1, :first-child) {
   width: 100%;
+}
+.why {
+  margin: calc(var(--space-3) * -1) 0 var(--space-6);
+  color: var(--text-secondary);
+  text-align: center;
+  text-wrap: balance;
 }
 .form > button {
   margin-top: var(--space-4);

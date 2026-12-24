@@ -6,6 +6,7 @@ import { Faces } from "@/components/States/States"
 import { ThemeSwitch } from "@/components/ThemeSwitch/ThemeSwitch"
 import { api, ApiError, errorMessage } from "@/data/api"
 import { queryClient } from "@/data/query-client"
+import { loggedIn, loginExpected } from "@/data/restart"
 import styles from "./Login.module.css"
 
 function reason(e: unknown): string {
@@ -19,6 +20,7 @@ export default function Login() {
   const [password, setPassword] = useState("")
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [expected] = useState(loginExpected)
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -27,6 +29,7 @@ export default function Login() {
     setError(null)
     try {
       await api.login(password)
+      loggedIn()
       await queryClient.invalidateQueries()
     } catch (e) {
       setError(reason(e))
@@ -43,6 +46,7 @@ export default function Login() {
       <form className={styles.form} onSubmit={submit}>
         <Faces />
         <h1>Log in to RackScreen</h1>
+        {expected && <p className={styles.why}>RackScreen restarted, so everyone has to log in again.</p>}
         <PasswordField
           ref={field}
           label="Password"

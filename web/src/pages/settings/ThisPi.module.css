@@ -1,0 +1,111 @@
+.wait {
+  max-width: 480px;
+  margin-top: var(--space-8);
+}
+.pi {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  align-items: center;
+  gap: var(--space-8) var(--space-16);
+  margin: var(--space-8) 0;
+}
+.verdict h3 {
+  font: 500 var(--text-3xl) / 1.2 var(--font-display);
+  letter-spacing: var(--tracking-display);
+  text-wrap: balance;
+}
+.verdict p {
+  margin-top: var(--space-2);
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+.verdict[data-tone="bad"] h3 {
+  color: var(--danger);
+}
+.gauges {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.gauges > li {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-6);
+  text-align: center;
+}
+.gauges h4 {
+  margin: 0;
+  font-weight: 500;
+}
+.gauges p {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.gauge {
+  --tone: oklch(78% 0.16 150);
+  position: relative;
+  width: 100%;
+  max-width: 148px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: oklch(0% 0 0);
+  box-shadow: var(--disc-shadow);
+  color: oklch(94% 0 0);
+}
+.gauge[data-mood="warn"] {
+  --tone: oklch(80% 0.15 78);
+}
+.gauge[data-mood="bad"] {
+  --tone: oklch(68% 0.2 25);
+}
+.gauge svg {
+  display: block;
+  width: 100%;
+}
+.gauge circle {
+  fill: none;
+  stroke: oklch(26% 0 0);
+  stroke-width: 10;
+}
+.gauge .ring {
+  stroke: var(--tone);
+  stroke-linecap: round;
+  transition: stroke-dasharray var(--duration-considered) var(--ease-standard);
+}
+.gauge strong {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font: 500 40px / 1 var(--font-display);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.04em;
+}
+.gauge small {
+  color: oklch(70% 0 0);
+  font-size: 18px;
+}
+.all {
+  max-width: 640px;
+}
+@media (max-width: 1080px) {
+  .pi {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 640px) {
+  .gauges {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-10) var(--space-6);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gauge .ring {
+    transition: none;
+  }
+}

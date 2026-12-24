@@ -39,6 +39,13 @@ const subscribe = (fn: () => void) => {
 }
 const snapshot = () => restart
 
+const EXPECTED = "rackscreen-restarted"
+/** The service restarts, so the next page is the login. It can say why then. */
+export const expectLogin = () => sessionStorage.setItem(EXPECTED, "1")
+/** Whether the login is there because of a restart that was asked for in this tab. */
+export const loginExpected = () => sessionStorage.getItem(EXPECTED) !== null
+export const loggedIn = () => sessionStorage.removeItem(EXPECTED)
+
 /** The restart that is going on, for the notice about it. */
 export const useRestart = (): Restart | null => useSyncExternalStore(subscribe, snapshot)
 
@@ -115,6 +122,7 @@ export async function followRestart(
   set({ state: "waiting", url, login })
   if (!(await waitFor(to.url, info?.started_unix))) return set({ state: "lost", url, login })
   set({ state: "back", url, login })
+  if (login) expectLogin()
   await saved()
   if (to.url === location.origin) location.reload()
   else location.href = `${to.url}${location.pathname}${location.search}${location.hash}`

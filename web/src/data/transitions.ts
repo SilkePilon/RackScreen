@@ -112,17 +112,17 @@ export const STYLES: StyleInfo[] = [
   },
 ]
 
-export const DIRECTION_LABELS: Record<TransitionDirection, { label: string; aria: string }> = {
-  left: { label: "←", aria: "Left" },
-  right: { label: "→", aria: "Right" },
-  up: { label: "↑", aria: "Up" },
-  down: { label: "↓", aria: "Down" },
-  in: { label: "In", aria: "In" },
-  out: { label: "Out", aria: "Out" },
-  cw: { label: "↻", aria: "Clockwise" },
-  ccw: { label: "↺", aria: "Counter-clockwise" },
-  horizontal: { label: "Horizontal", aria: "Horizontal strips" },
-  vertical: { label: "Vertical", aria: "Vertical strips" },
+export const DIRECTION_LABELS: Record<TransitionDirection, string> = {
+  left: "Left",
+  right: "Right",
+  up: "Up",
+  down: "Down",
+  in: "In",
+  out: "Out",
+  cw: "Clockwise",
+  ccw: "Counterclockwise",
+  horizontal: "Across",
+  vertical: "Upright",
 }
 
 export const MIN_SECS = 0.15
@@ -451,74 +451,4 @@ export function composite(
       }
     }
   }
-}
-
-// ---------------------------------------------------------------------------
-// Two sample screens for the previews: a blue ring with "62" and an amber
-// one with "47", in the panels' own layout.
-
-export type Sample = "a" | "b"
-
-const samples = new Map<string, Frame>()
-
-export function sampleFrame(which: Sample, w: number): Frame {
-  const key = `${which}:${w}`
-  const hit = samples.get(key)
-  if (hit) return hit
-  const canvas = document.createElement("canvas")
-  canvas.width = w
-  canvas.height = w
-  const ctx = canvas.getContext("2d")
-  if (!ctx) return new Uint8ClampedArray(w * w * 4)
-  const u = w / 240
-  const c = w / 2
-  ctx.fillStyle = "#000"
-  ctx.fillRect(0, 0, w, w)
-  // ring track and fill, like the P2 screens (anti-clockwise gap at the bottom)
-  const r = 106 * u
-  ctx.lineWidth = 9 * u
-  ctx.lineCap = "round"
-  const start = Math.PI * 0.5 + Math.PI / 6
-  const sweep = Math.PI * 2 - Math.PI / 3
-  ctx.strokeStyle = "#2c2c33"
-  ctx.beginPath()
-  ctx.arc(c, c, r, start, start + sweep)
-  ctx.stroke()
-  const fill = which === "a" ? 0.62 : 0.47
-  ctx.strokeStyle = which === "a" ? "#5b8cff" : "#f0a830"
-  ctx.beginPath()
-  ctx.arc(c, c, r, start, start + sweep * fill)
-  ctx.stroke()
-  // the value
-  ctx.fillStyle = "#ededef"
-  ctx.font = `700 ${Math.round(74 * u)}px Inter, system-ui, sans-serif`
-  ctx.textAlign = "center"
-  ctx.textBaseline = "middle"
-  ctx.fillText(which === "a" ? "62" : "47", c - 4 * u, c - 26 * u)
-  // the pill
-  const pw = 92 * u
-  const ph = 22 * u
-  ctx.fillStyle = "#24242a"
-  ctx.beginPath()
-  ctx.roundRect(c - pw / 2, c + 22 * u, pw, ph, ph / 2)
-  ctx.fill()
-  // the card
-  const cw = 108 * u
-  const ch = 48 * u
-  ctx.beginPath()
-  ctx.roundRect(c - cw / 2, c + 50 * u, cw, ch, 14 * u)
-  ctx.fill()
-  ctx.strokeStyle = which === "a" ? "#5b8cff" : "#f0a830"
-  ctx.lineWidth = 2 * u
-  ctx.beginPath()
-  for (let i = 0; i <= 12; i++) {
-    const x = c - cw / 2 + 12 * u + (i / 12) * (cw - 24 * u)
-    const y = c + 74 * u + Math.sin(i * 0.9 + (which === "a" ? 0 : 2)) * 8 * u
-    if (i === 0) ctx.moveTo(x, y)
-    else ctx.lineTo(x, y)
-  }
-  ctx.stroke()
-  const data = ctx.getImageData(0, 0, w, w).data
-  samples.set(key, data)
-  return data
 }

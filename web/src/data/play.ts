@@ -7,7 +7,7 @@ import { sinceOf, useTicked } from "./clock"
 import { keys, queryClient } from "./query-client"
 import { useRoles, useShows, useStatus } from "./queries"
 import { showArt } from "./show-art"
-import type { PlayKind, PlayStatus, RoleInfo, ShowInfo, Status } from "./types"
+import type { NightMode, PlayKind, PlayStatus, RoleInfo, ShowInfo, Status } from "./types"
 
 const GIF_SECS = 10
 /** The rack reports once a second; asking a little after a request shows its effect sooner. */
@@ -47,6 +47,17 @@ export const playGif = (name: string): Promise<void> =>
   ask(() => api.show(`gif:${name}`, undefined, GIF_SECS))
 /** End the running show and every held widget. */
 export const stop = (): Promise<void> => ask(api.stop)
+
+/** Every screen goes to its next widget now, so the transition can be seen. */
+export const tryTransition = (): Promise<void> => ask(() => api.transitionTest())
+
+const NIGHT = {
+  auto: "The screens follow the schedule again",
+  on: "The screens go to sleep",
+  off: "The screens stay awake",
+} satisfies Record<NightMode, string>
+/** Asleep or awake now, whatever the schedule says. It is not in the config, so there is no undo. */
+export const setNight = (mode: NightMode): Promise<void> => ask(() => api.night(mode), NIGHT[mode])
 
 /** Get stopped panels going again. */
 export const startPanels = (): Promise<void> => ask(api.restart, "The panels are starting")

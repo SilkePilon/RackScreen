@@ -1,0 +1,13 @@
+.qr {
+  display: block;
+  max-width: 100%;
+  flex: none;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: var(--radius-control);
+  background: oklch(100% 0 0);
+  box-shadow: 0 0 0 1px var(--border-strong);
+}
+.qr path {
+  fill: oklch(0% 0 0);
+}
