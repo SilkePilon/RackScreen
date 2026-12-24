@@ -1,19 +1,23 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en" data-accent="neutral" data-arc-density="comfortable">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" content="#000000" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#fcfcfc" />
     <title>RackScreen</title>
     <script>
-      try {
-        var t = localStorage.getItem("rackscreen-theme")
-        if (t === "light" || (t === "system" && !matchMedia("(prefers-color-scheme: dark)").matches)) {
-          document.documentElement.classList.replace("dark", "light")
-        }
-      } catch (e) {}
+      // Before the first paint, so no page flashes in the other theme. Kept in step with src/app/theme.ts.
+      ;(function () {
+        var t = null
+        try {
+          t = localStorage.getItem("rackscreen-theme")
+        } catch (e) {}
+        var dark = t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches)
+        document.documentElement.dataset.theme = dark ? "dark" : "light"
+        document.querySelector('meta[name="theme-color"]').content = dark ? "#0f0f10" : "#fcfcfc"
+      })()
     </script>
   </head>
   <body>

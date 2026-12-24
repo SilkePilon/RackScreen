@@ -1,0 +1,18 @@
+.page {
+  width: 100%;
+  max-width: 1376px;
+  margin-inline: auto;
+  padding: 40px 32px 0;
+}
+.title {
+  font: 500 var(--text-3xl) / var(--leading-display) var(--font-display);
+  letter-spacing: var(--tracking-display);
+}
+@media (max-width: 640px) {
+  .page {
+    padding: 24px 16px 0;
+  }
+  .title {
+    font-size: var(--text-2xl);
+  }
+}

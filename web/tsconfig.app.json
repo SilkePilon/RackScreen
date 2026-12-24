@@ -23,6 +23,8 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true,
     "paths": {
+      "@hugeicons/react": ["./src/components/hugeicons.tsx"],
+      "@hugeicons/core-free-icons": ["./src/components/hugeicons.tsx"],
       "@/*": ["./src/*"]
     }
   },

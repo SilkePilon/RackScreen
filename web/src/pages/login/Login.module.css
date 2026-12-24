@@ -1,0 +1,22 @@
+.login {
+  display: grid;
+  min-height: 100svh;
+  place-items: center;
+  padding: var(--space-4);
+}
+.login form {
+  display: grid;
+  width: min(360px, 100%);
+  gap: var(--space-4);
+}
+.login h1 {
+  font: 500 var(--text-2xl) / var(--leading-display) var(--font-display);
+  letter-spacing: var(--tracking-display);
+}
+.login p {
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+.login p:empty {
+  display: none;
+}

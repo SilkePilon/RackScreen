@@ -1,0 +1,14 @@
+.main {
+  position: relative;
+  padding-bottom: 168px;
+}
+.center {
+  display: grid;
+  min-height: 80svh;
+  place-items: center;
+}
+@media (max-width: 640px) {
+  .main {
+    padding-bottom: 136px;
+  }
+}

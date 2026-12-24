@@ -1,0 +1,92 @@
+import { useSyncExternalStore } from "react"
+
+import { api, ApiError } from "./api"
+import { keys, queryClient } from "./query-client"
+import type { Config, Info } from "./types"
+
+// A change of the password, port or address restarts the whole service. This
+// waits for it to come back and loads the page again, at the new address if it moved.
+
+export interface Restart {
+  /** `off`: the web page was switched off, so it does not come back. */
+  state: "waiting" | "back" | "lost" | "off"
+  /** Where the page answers after the restart, when the address may have changed. */
+  url: string | null
+}
+
+let restart: Restart | null = null
+const listeners = new Set<() => void>()
+function set(next: Restart) {
+  restart = next
+  listeners.forEach((fn) => fn())
+}
+const subscribe = (fn: () => void) => {
+  listeners.add(fn)
+  return () => {
+    listeners.delete(fn)
+  }
+}
+const snapshot = () => restart
+
+/** The restart that is going on, for the notice about it. */
+export const useRestart = (): Restart | null => useSyncExternalStore(subscribe, snapshot)
+
+/** The URL the web UI answers on after `web` changed, or null if it is off. */
+export function webUrl(c: Config): string | null {
+  if (!c.web.enabled) return null
+  const host = location.hostname.includes(":") ? `[${location.hostname}]` : location.hostname
+  return `${location.protocol}//${host}:${c.web.port}`
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** True once `url` answers at all; cross-origin answers are opaque but still count. */
+async function reachable(url: string, sameOrigin: boolean): Promise<{ ok: boolean; started?: number }> {
+  if (sameOrigin) {
+    try {
+      const i = await api.info()
+      return { ok: true, started: i.started_unix }
+    } catch (e) {
+      // Any real answer (a 401 after a password change, say) means it is up.
+      return { ok: e instanceof ApiError && !e.unreachable }
+    }
+  }
+  try {
+    await fetch(`${url}/api/info`, { mode: "no-cors", cache: "no-store" })
+    return { ok: true }
+  } catch {
+    return { ok: false }
+  }
+}
+
+/** The service counts as back once it was seen down, or its start time changed. */
+async function waitFor(target: string, startedBefore: number | undefined): Promise<boolean> {
+  const sameOrigin = target === location.origin
+  const until = Date.now() + 90_000
+  let sawDown = false
+  while (Date.now() < until) {
+    await sleep(1000)
+    const r = await reachable(target, sameOrigin)
+    if (!r.ok) sawDown = true
+    else if (
+      sawDown ||
+      (r.started !== undefined && startedBefore !== undefined && r.started !== startedBefore)
+    )
+      return true
+  }
+  return false
+}
+
+export async function followRestart(now: Config, before: Config) {
+  if (restart?.state === "waiting") return
+  const url = webUrl(now)
+  if (!url) return set({ state: "off", url: null })
+  const moved = now.web.port !== before.web.port || now.web.bind !== before.web.bind
+  const target = now.web.port !== before.web.port ? url : location.origin
+  set({ state: "waiting", url: moved ? url : null })
+  if (!(await waitFor(target, queryClient.getQueryData<Info>(keys.info)?.started_unix)))
+    return set({ state: "lost", url: moved ? url : null })
+  set({ state: "back", url: moved ? url : null })
+  if (target === location.origin) location.reload()
+  else location.href = `${target}${location.pathname}${location.search}${location.hash}`
+}
