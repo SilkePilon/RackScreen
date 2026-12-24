@@ -38,8 +38,15 @@ never contain it.
 | `readonly`  | The config file cannot be written                                 |
 | `empty`     | Just installed: only the cluster and the UPS, no history, no GIFs |
 | `attention` | The printer, on Screen 2, does not answer                         |
+| `trouble`   | Four sources need a new token, a login, a switch or an entity ID  |
 | `battery`   | The power is out, the UPS runs on battery                         |
 | `login`     | The API asks for a password (`rackscreen`)                        |
+
+In the mock a token, key or password `wrong` is refused and an address with
+`nowhere` in it does not answer. Bambu Lab takes the code `123456`, says that
+`000000` is too old, has an authenticator app for `2fa@…`, two printers for
+`two@…` and none for `none@…`. Spotify takes
+`http://127.0.0.1:8888/callback?code=x&state=mockstate`.
 
 `?update` gives a newer release. From the console: `__mock.offline(true)`,
 `__mock.login(true)`, `__mock.state`.
@@ -74,6 +81,14 @@ never contain it.
 - `src/pages/home/`: Home. The logic is apart from the drawing: `tape.ts` (what
   comes on each screen), `health.ts` (the line at the top) and `day.ts` (the
   charts).
+- `src/pages/sources/`: Sources. A problem (`Problem.tsx`) is told with the one
+  field that fixes it, every other source is a `Row`; both open to the widgets
+  with their screens (`Story`) and all `Settings`. Each field saves itself
+  (`Field.tsx`). Without React: `check.ts` (what is wrong with a value),
+  `login.ts` (what a login refuses, in words), `entities.ts` (Home Assistant
+  entities and the loops that name them), `disconnect.ts`, `location.ts` and
+  `phases.ts` (a problem that was just fixed). An element with the anchor of its
+  setting is there in every state, so links and search end at it.
 - `src/data/api.ts`, `types.ts`, `queries.ts`: the typed client and a hook per
   endpoint. Every request that is not a GET sends `X-RackScreen: 1`.
 - `src/data/changes.ts`: the only way to change the config. A change shows at

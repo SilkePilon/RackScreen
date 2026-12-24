@@ -5,7 +5,7 @@ const PAGES = {
   "/screens": "Screens",
   "/shows": "Shows",
   "/sources": "Sources",
-  "/sources/spotify": "Spotify",
+  "/sources/spotify": "Sources",
   "/power": "Power",
   "/settings": "Settings",
   "/settings/advanced": "Advanced",
