@@ -39,8 +39,26 @@ never contain it.
 | `empty`     | Just installed: only the cluster and the UPS, no history, no GIFs |
 | `attention` | The printer, on Screen 2, does not answer                         |
 | `trouble`   | Four sources need a new token, a login, a switch or an entity ID  |
-| `battery`   | The power is out, the UPS runs on battery                         |
 | `login`     | The API asks for a password (`rackscreen`)                        |
+
+The UPS and the shutdown are set to dry run. These change that:
+
+| State        | What it shows                                                   |
+| ------------ | --------------------------------------------------------------- |
+| `battery`    | The power is out, the UPS runs on battery                       |
+| `armed`      | Set up, tested and armed; with `battery` an outage that is real |
+| `off`        | The shutdown is off                                             |
+| `shutdown`   | Armed, and the apps are being stopped now                       |
+| `signal`     | Armed, and the machines are powering off now                    |
+| `back`       | The power came back before that, the apps are being put back    |
+| `failed`     | The apps did not come back                                      |
+| `tight`      | A shutdown that takes longer than the battery lasts             |
+| `noups`      | NUT does not answer                                             |
+| `nosetup`    | Nothing of the shutdown is set up                               |
+| `nopassword` | No web password, so nothing can be armed or tested              |
+
+`__mock.power.mains(false)` cuts the power, `mains(true)` puts it back, and
+`__mock.power.skip(60)` lets a minute pass at once. Nothing powers off for real.
 
 In the mock a token, key or password `wrong` is refused and an address with
 `nowhere` in it does not answer. Bambu Lab takes the code `123456`, says that
@@ -70,6 +88,8 @@ In the mock a token, key or password `wrong` is refused and an address with
   phone. It says which widget was picked; what happens with it is up to the
   page. `purpose="now"` dims what cannot show at this moment, `"loop"` only
   what is not set up yet. A dimmed widget leads to its source.
+- `src/components/Field/`: a field with its label and help that saves itself, and
+  `Anchor`, where a link to a setting ends.
 - `src/components/LoopLine/`, `ShowTile/`, `Roll/`: the loop of a screen as a
   line, a show that plays at a click, and a number whose digits roll.
 - `src/components/timeline/`: the loops of the screens, to move, pull, add and
@@ -83,14 +103,21 @@ In the mock a token, key or password `wrong` is refused and an address with
   charts).
 - `src/pages/sources/`: Sources. A problem (`Problem.tsx`) is told with the one
   field that fixes it, every other source is a `Row`; both open to the widgets
-  with their screens (`Story`) and all `Settings`. Each field saves itself
-  (`Field.tsx`). Without React: `check.ts` (what is wrong with a value),
+  with their screens (`Story`) and all `Settings`. Without React: `check.ts` (what is wrong with a value),
   `login.ts` (what a login refuses, in words), `entities.ts` (Home Assistant
   entities and the loops that name them), `disconnect.ts`, `location.ts` and
   `phases.ts` (a problem that was just fixed). An element with the anchor of its
   setting is there in every state, so links and search end at it.
+- `src/pages/power/`: Power. `plan.ts` makes the outage into steps in time from
+  the settings and what the Pi measured, each with how sure its length is;
+  `course.ts` reads from a report how far a real one is; `say.ts` has the words
+  and `ask.ts` what is asked before a change during an outage. All four are
+  without React. `Track.tsx` draws the plan and holds the triggers. The Pi
+  decides everything about power: the page only shows and asks. The password of
+  the machines is copied, and never drawn (`Secretive`).
 - `src/data/api.ts`, `types.ts`, `queries.ts`: the typed client and a hook per
-  endpoint. Every request that is not a GET sends `X-RackScreen: 1`.
+  endpoint. Every request that is not a GET sends `X-RackScreen: 1`. `piNow()`
+  is the clock of the Pi, from its answers.
 - `src/data/changes.ts`: the only way to change the config. A change shows at
   once, is sent in order and can be undone (`edit-queue.ts` has the logic).
 - `src/data/clock.ts`: where each screen is in its loop between two reports.
@@ -102,6 +129,7 @@ In the mock a token, key or password `wrong` is refused and an address with
 - `src/data/catalog.ts`: names, sources and pictures of widgets, the fields of
   each source, and the page of every setting for search.
 - `src/data/settings.ts`: title, help text and default of each setting.
+- `src/data/words.ts`: lists, counts and lengths of time in words.
 - `src/data/play.ts`: show a widget, a pixel show or a GIF now.
 - `src/data/live.ts`: the shared `/api/live` socket and the log stream.
 
