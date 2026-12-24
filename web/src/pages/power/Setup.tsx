@@ -12,6 +12,7 @@ import { count, duration, exact } from "@/data/words"
 import { ask } from "./asking"
 import { Secretive } from "./Connect"
 import { refresh, running, useLive } from "./live"
+import { signalled } from "./say"
 import styles from "./Power.module.css"
 
 const TOKEN =
@@ -34,7 +35,7 @@ export function Setup() {
   const ready = hosts.filter((h) => h.connected).length
   const refusedTo = service_account?.filter(([, ok]) => !ok).map(([what]) => what) ?? []
   const heard = status?.nut_ok === true
-  const leaving = course.phase === "signal" && course.kind === "real"
+  const leaving = signalled(status, course)
   const nut = heard && nut_setup === true && nut_drift.length === 0
   const access = service_account != null && refusedTo.length === 0
 

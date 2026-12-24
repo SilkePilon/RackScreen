@@ -1,4 +1,4 @@
-import type { ReactNode } from "react"
+import { useState, type ReactNode } from "react"
 import { CircleAlert, TriangleAlert } from "lucide-react"
 import { Link, useNavigate } from "react-router"
 
@@ -8,15 +8,15 @@ import { Skeleton } from "@/components/arc/skeleton/skeleton"
 import { Anchor, useEditable } from "@/components/Field/Field"
 import { Roll } from "@/components/Roll/Roll"
 import { api } from "@/data/api"
-import { change, failure } from "@/data/changes"
+import { change, configNow, failure } from "@/data/changes"
 import { usePowerSetup } from "@/data/queries"
 import { keys, queryClient } from "@/data/query-client"
 import type { PowerMode } from "@/data/types"
 import { duration, list } from "@/data/words"
 import { askMode, lacking } from "./ask"
 import { ask } from "./asking"
-import { quietly, refresh, useLive } from "./live"
-import { nowOf } from "./say"
+import { agreed, quietly, refresh, useLive } from "./live"
+import { nowOf, signalled } from "./say"
 import styles from "./Power.module.css"
 
 const R = 108
@@ -85,7 +85,7 @@ export function Hero() {
       </section>
     )
   const now = nowOf(status, course, cfg)
-  const leaving = course.phase === "signal" && course.kind === "real"
+  const leaving = signalled(status, course)
   const { ups, hosts, recs, nut_ok, nut_error } = status
   const ready = hosts.filter((h) => h.connected).length
   const watt = ups && ups.nominal_w > 0 ? Math.round((ups.load_pct / 100) * ups.nominal_w) : null
@@ -144,6 +144,8 @@ function Mode() {
   const editable = useEditable()
   const navigate = useNavigate()
   const missing = lacking(status)
+  /** What it was, while the Pi did not answer yet. */
+  const [waiting, setWaiting] = useState<PowerMode | null>(null)
 
   /** Null: the Pi does not say. */
   const hasPassword = () =>
@@ -176,9 +178,15 @@ function Mode() {
       if (go) void navigate("#setup")
       return
     }
-    const question = askMode(to, cfg, status, course)
-    if (question && !(await ask(question))) return
-    quietly(change({ text: SAID[to], set: { "power.mode": to } }).finally(refresh))
+    if (!(await agreed((now) => askMode(to, now.cfg, now.status, now.course)))) return
+    // armed is only shown when the Pi says so
+    setWaiting(configNow().config.power.mode)
+    quietly(
+      change({ text: SAID[to], set: { "power.mode": to } }).finally(() => {
+        setWaiting(null)
+        return refresh()
+      })
+    )
   }
   return (
     <Anchor path="power.mode">
@@ -187,15 +195,20 @@ function Mode() {
         <RadioCards
           aria-labelledby="power-mode-name"
           layout="list"
-          value={cfg.mode}
+          value={waiting ?? cfg.mode}
           disabled={!editable}
-          onValueChange={(to) => void choose(to as PowerMode)}
+          onValueChange={(to) => waiting === null && void choose(to as PowerMode)}
           options={[
             { value: "off", label: "Off", description: "RackScreen does nothing when the power fails." },
             { value: "dry", label: "Dry run", description: "Writes down every step, and stops nothing." },
             { value: "armed", label: "Armed", description: "Stops the apps and powers off the machines." },
           ]}
         />
+        {waiting !== null && (
+          <p className={styles.quiet} role="status">
+            Waiting for the Pi
+          </p>
+        )}
         {cfg.mode === "armed" && status && course.phase !== "signal" && missing.length > 0 && (
           <p className={styles.warning} data-tone="bad" role="status">
             <TriangleAlert size={16} strokeWidth={2} aria-hidden="true" />

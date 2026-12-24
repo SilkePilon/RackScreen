@@ -8,9 +8,9 @@ import { useConfig } from "@/data/changes"
 import { SETTINGS } from "@/data/settings"
 import type { PowerHost } from "@/data/types"
 import { Connect } from "./Connect"
-import { quietly, useLive, useSave } from "./live"
+import { quietly, useLive, save } from "./live"
 import { readIp, readName } from "./read"
-import { machineOf, type Machine } from "./say"
+import { machineOf, signalled, type Machine } from "./say"
 import styles from "./Power.module.css"
 
 const MARKS: Record<Machine, typeof CircleCheck> = {
@@ -24,7 +24,6 @@ const MARKS: Record<Machine, typeof CircleCheck> = {
 export function Machines() {
   const { status, course, seen, stale } = useLive()
   const extra = useConfig().power.extra_hosts
-  const save = useSave()
   const editable = useEditable()
   const [form, setForm] = useState<number | "new" | null>(null)
   const [connect, setConnect] = useState<PowerHost | null>(null)
@@ -32,12 +31,12 @@ export function Machines() {
   const alone = status?.hosts.filter((h) => !h.connected).length ?? 0
   const known = status !== null && status.nut_ok
 
-  const leaving = course.phase === "signal" && course.kind === "real"
+  const leaving = signalled(status, course)
 
   const store = (list: typeof extra, text: string) => save({ text, set: { "power.extra_hosts": list } })
   const state = (host: PowerHost | undefined, name: string) => {
     if (!host) return null
-    const [machine, text] = machineOf(host.connected, seen.includes(name), course, known && !stale)
+    const [machine, text] = machineOf(host.connected, seen.includes(name), leaving, known && !stale)
     const Mark = MARKS[machine]
     return (
       <span className={styles.state} data-state={machine}>

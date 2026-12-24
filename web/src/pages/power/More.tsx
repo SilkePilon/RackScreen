@@ -9,7 +9,7 @@ import { useConfig } from "@/data/changes"
 import { getAt, same } from "@/data/path"
 import { SETTINGS, type SettingPath } from "@/data/settings"
 import { NamesField, PlainField, TimeField } from "./fields"
-import { quietly, useLive, useSave } from "./live"
+import { quietly, useLive, save } from "./live"
 import { readIp, readName, within } from "./read"
 import styles from "./Power.module.css"
 
@@ -73,7 +73,6 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 function Inside() {
   const config = useConfig()
   const { cfg, status } = useLive()
-  const save = useSave()
   const editable = useEditable()
   const other = Object.fromEntries(
     RESET.filter((path) => !same(getAt(config, path), SETTINGS[path].def)).map((path) => [
@@ -86,6 +85,7 @@ function Inside() {
       <Group title="How long each step may take">
         <TimeField
           path="power.takeover_delay_secs"
+          unit="s"
           min={0}
           max={60}
           said={(t) => `The screens show an outage after ${t}`}

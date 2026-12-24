@@ -3,7 +3,7 @@
 
 import type { PowerCfg, PowerMode, PowerStatus } from "@/data/types"
 import { count } from "@/data/words"
-import { holds, planOf, type Course } from "./plan"
+import { holds, isRun, planOf, type Course } from "./plan"
 import { about, whenText } from "./say"
 
 export interface Question {
@@ -50,6 +50,8 @@ export function askMode(
         go: "Arm and shut down",
         danger: true,
       }
+    if (course.now === null && next.triggers.on_battery.enabled)
+      return { title, text: `The power is out. ${UNSURE}`, go: "Arm it anyway", danger: true }
     return { title, text: `The power is out. ${startText(next, status, course)}`, go }
   }
 
@@ -98,56 +100,99 @@ function startText(cfg: PowerCfg, status: PowerStatus, course: Course): string {
   return `The shutdown starts in ${about(Math.max(0, start.at - course.now))}.`
 }
 
-/** Another trigger, limit or wait, while the power is out. `next` is the config with the change. */
+const UNSURE = "It is not known how long the power has been out, so this can shut the rack down at once."
+
+/** Something of the shutdown changes while the power is out or a run is going on. `next` is the config with the change. */
 export function askChange(
   next: PowerCfg,
   cfg: PowerCfg,
   status: PowerStatus | null,
   course: Course
 ): Question | null {
-  if (!status || !course.out) return null
-  const title = "Change this during the outage?"
+  if (!status) return null
+  const { phase, kind, by, out } = course
+  const busy = isRun(phase)
+  if (!out && !busy) return null
+  const title = out ? "Change this during the outage?" : "Change this during the run?"
   const go = "Change it"
-  const same = JSON.stringify(next.triggers) === JSON.stringify(cfg.triggers)
-  const { phase, kind } = course
-  if (kind !== null && (phase === "apps" || phase === "volumes" || phase === "signal"))
-    return { title, text: "The power is out and a run is going on. It counts from the next time on.", go }
-  if (JSON.stringify(next.failsafe) !== JSON.stringify(cfg.failsafe))
+  const armed = cfg.mode === "armed"
+  const other = (key: keyof PowerCfg) => JSON.stringify(next[key]) !== JSON.stringify(cfg[key])
+
+  // first of all: does it start something at once? A test or a dry run by hand gives way to that
+  const open = !busy || (phase !== "signal" && by === "manual" && kind !== "real")
+  if (out && open && cfg.mode !== "off") {
+    const at = holds(next, status, course.now)
+    if (at)
+      return armed
+        ? {
+            title,
+            text: "The power is out, and with this a trigger already holds: the rack shuts down at once.",
+            go: "Change and shut down",
+            danger: true,
+          }
+        : { title, text: "With this a trigger already holds: the dry run starts at once.", go }
+    if (armed && course.now === null && next.triggers.on_battery.enabled && other("triggers"))
+      return { title, text: `The power is out. ${UNSURE}`, go: "Change it anyway", danger: true }
+  }
+
+  if (busy) {
+    const real = kind === "real"
+    const run = real ? "The shutdown" : "The run"
+    if (phase === "signal")
+      return {
+        title,
+        text:
+          real && status.fsd_error === null
+            ? "The machines have the signal already. This does not change what they do now."
+            : `${run} is going on. Steps that still have to start use this.`,
+        go,
+      }
+    const wait = phase === "apps" ? "app_stop_timeout_secs" : "volume_detach_timeout_secs"
+    if (next[wait] < cfg[wait])
+      return {
+        title,
+        text: `${run} that is going on uses this at once. If the ${phase === "apps" ? "apps" : "volumes"} have had that long already, ${real ? "the machines power off right away" : "it goes to its next step right away"}.`,
+        go: "Change it now",
+        danger: real,
+      }
     return {
       title,
-      text: "The power is out. Low battery stays as it is until you apply the change to the UPS under Setup.",
+      text: `${run} is going on. Steps that still have to start use this; what is done stays done.`,
       go,
     }
-  if (same || cfg.mode === "off")
-    return { title, text: "The power is out. The change counts from now on.", go }
-  const armed = cfg.mode === "armed"
-  const at = holds(next, status, course.now)
-  if (at)
-    return armed
-      ? {
-          title,
-          text: "With this the trigger already holds: the rack shuts down at once.",
-          go: "Change and shut down",
-          danger: true,
-        }
-      : { title, text: "With this the trigger already holds: the dry run starts at once.", go }
-  return {
-    title,
-    text: armed
-      ? `The power is out. With this: ${startText(next, status, course).replace(/^\w/, (c) => c.toLowerCase())}`
-      : "The power is out. The dry run starts at another moment then.",
-    go,
   }
+
+  const parts = ["The power is out."]
+  if (cfg.mode !== "off" && (other("triggers") || other("takeover_delay_secs")))
+    parts.push(
+      armed
+        ? `With this: ${startText(next, status, course).replace(/^\w/, (c) => c.toLowerCase())}`
+        : "The dry run starts at another moment then."
+    )
+  if (other("failsafe"))
+    parts.push("Low battery stays as it is until you apply the change to the UPS under Setup.")
+  if (parts.length === 1) parts.push("The change counts from now on.")
+  return { title, text: parts.join(" "), go }
 }
 
-/** What Cancel has to say, and whether a plain cancel only lasts a moment. */
-export function cancelOf(cfg: PowerCfg, status: PowerStatus, course: Course): { again: boolean } | null {
-  const { phase, kind, out } = course
+/**
+ * What Cancel has to say. `again`: the shutdown can start again by itself, so
+ * disarming is offered with it; `now`: it does so at once.
+ */
+export function cancelOf(
+  cfg: PowerCfg,
+  status: PowerStatus,
+  course: Course
+): { again: boolean; now: boolean } | null {
+  const { phase, kind, out, by } = course
   if (phase !== "apps" && phase !== "volumes") return null
-  const real = kind === "real" && cfg.mode === "armed" && out
   const next = status.view?.next
+  const some = Object.values(cfg.triggers).some((t) => t.enabled)
   // not known counts as yes: better to leave armed than to shut down after a cancel
-  return { again: real && (next == null || next[1] === 0) }
+  const now = next ? next[1] === 0 : some
+  // stopping the apps can raise the runtime, so a trigger that lets go comes back after a cancel
+  const again = kind === "real" && cfg.mode === "armed" && out && (now || (some && by !== "manual"))
+  return { again, now: again && now }
 }
 
 /** What is left to set up before the shutdown can be armed. */

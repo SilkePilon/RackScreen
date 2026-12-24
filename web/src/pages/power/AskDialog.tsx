@@ -1,8 +1,8 @@
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { Button } from "@/components/arc/button/button"
 import { Dialog, DialogContent } from "@/components/arc/dialog/dialog"
-import { useAsked } from "./asking"
+import { leave, useAsked } from "./asking"
 import styles from "./Power.module.css"
 
 /** The question of `ask()`. One for the whole page. */
@@ -10,6 +10,7 @@ export function AskDialog() {
   const asked = useAsked()
   const from = useRef<HTMLElement | null>(null)
   const stay = useRef<HTMLButtonElement>(null)
+  useEffect(() => leave, [])
   // its words stay while it leaves
   const [last, setLast] = useState(asked)
   if (asked && asked !== last) setLast(asked)

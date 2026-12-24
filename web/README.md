@@ -50,6 +50,7 @@ The UPS and the shutdown are set to dry run. These change that:
 | `off`        | The shutdown is off                                             |
 | `shutdown`   | Armed, and the apps are being stopped now                       |
 | `signal`     | Armed, and the machines are powering off now                    |
+| `nosignal`   | The same, but the signal did not reach NUT                      |
 | `back`       | The power came back before that, the apps are being put back    |
 | `failed`     | The apps did not come back                                      |
 | `tight`      | A shutdown that takes longer than the battery lasts             |
@@ -120,6 +121,8 @@ In the mock a token, key or password `wrong` is refused and an address with
   is the clock of the Pi, from its answers.
 - `src/data/changes.ts`: the only way to change the config. A change shows at
   once, is sent in order and can be undone (`edit-queue.ts` has the logic).
+  A change of `power.*` is only undone or tried again on mains: during an outage
+  it could start a shutdown, and only the Power page asks about that.
 - `src/data/clock.ts`: where each screen is in its loop between two reports.
 - `src/data/rack.ts`: the screens with their loops and the last report, and what
   the rack as a whole does (`useRack`). `useRackTick` in `src/app/lost.ts` is

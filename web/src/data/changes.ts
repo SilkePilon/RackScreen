@@ -7,14 +7,34 @@ import { useQuery } from "@tanstack/react-query"
 
 import { api } from "./api"
 import { EditQueue, type Edit, type Tray } from "./edit-queue"
-import { getAt, type Path } from "./path"
+import { getAt, overlaps, type Path } from "./path"
 import { keys, queryClient } from "./query-client"
 import { followRestart, serviceBack } from "./restart"
 import type { Config, ConfigResponse, SecretPath, Status } from "./types"
 
 export type { Edit, Path, Tray }
 
+/**
+ * A setting of the shutdown can start one while the power is out. The Power
+ * page asks about that; an undo or a retry cannot, so they only go on mains.
+ */
+async function powerIsCalm(): Promise<string | null> {
+  try {
+    const { ups, state } = await queryClient.fetchQuery({
+      queryKey: keys.power,
+      queryFn: api.power,
+      staleTime: 1000,
+      retry: false,
+    })
+    if (!ups?.on_battery && state.state === "idle") return null
+    return `${ups?.on_battery ? "The power is out" : "A run is going on"}, so change it on the page Power, which says what that does now.`
+  } catch {
+    return "The Pi does not say if the power is on. Change it on the page Power."
+  }
+}
+
 const queue = new EditQueue({
+  hold: (paths) => (paths.some((p) => overlaps(p, "power")) ? powerIsCalm() : null),
   send: async (body) => {
     await serviceBack()
     return api.patchConfig(body)

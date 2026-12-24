@@ -55,9 +55,8 @@ export function nowOf(status: PowerStatus | null, course: Course, cfg: PowerCfg)
       title: "The UPS does not answer",
       text: "How the battery is doing is not known, and RackScreen cannot see a power cut.",
     }
-  const { ups, view } = status
+  const { ups } = status
   const { phase, kind, out } = course
-  const progress = view?.progress
   const real = kind === "real"
   const where = out ? "The power is out." : "The power is on."
   if (phase === "apps" || phase === "volumes") {
@@ -83,13 +82,14 @@ export function nowOf(status: PowerStatus | null, course: Course, cfg: PowerCfg)
         title: "The machines did not get the signal",
         text: "The apps have stopped. RackScreen sends the signal to power off again every 30 s while the power is out.",
       }
-    const up = progress?.hosts_up ?? 0
+    const up = status.hosts.filter((h) => h.connected).length
     return {
       title: "The machines are powering off",
-      text:
-        up > 0
+      text: !status.nut_ok
+        ? "This Pi powers off last, and then this page stops."
+        : up > 0
           ? `${up === 1 ? "1 is" : `${up} are`} still on. This Pi powers off last, and then this page stops.`
-          : "All of them signed off. This Pi powers off next, and then this page stops.",
+          : "No machine is connected any more. This Pi powers off next, and then this page stops.",
     }
   }
   if (phase === "restoring")
@@ -281,15 +281,18 @@ export function cardsOf(plan: Plan, cfg: PowerCfg, status: PowerStatus | null): 
 // ------------------------------------------------------------ the machines
 
 export type Machine = "on" | "off" | "unknown" | "alone"
-/** What a machine does. `seen`: it was connected before it signed off. */
+/** The machines have the signal to power off, and nothing calls it back. */
+export const signalled = (status: PowerStatus | null, course: Course): boolean =>
+  course.phase === "signal" && course.kind === "real" && !status?.fsd_error
+
+/** What a machine does. `signal`: it was told to power off. `seen`: it was connected before it signed off. */
 export function machineOf(
   connected: boolean,
   seen: boolean,
-  course: Course,
+  signal: boolean,
   heard: boolean
 ): [Machine, string] {
   if (!heard) return ["unknown", "Not known"]
-  const signal = course.phase === "signal" && course.kind === "real"
   if (connected) return ["on", signal ? "Powering off" : "Ready to power off"]
   // it signed off, or it never listened: who comes in late cannot tell
   if (signal) return seen ? ["off", "Signed off"] : ["unknown", "Not connected"]

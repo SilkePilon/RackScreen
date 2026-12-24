@@ -12,6 +12,7 @@ export type Switch =
   | "off"
   | "shutdown"
   | "signal"
+  | "nosignal"
   | "back"
   | "failed"
   | "tight"

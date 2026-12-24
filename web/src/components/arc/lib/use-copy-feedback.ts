@@ -26,7 +26,11 @@ export async function writeClipboard(text: string): Promise<void> {
   // Off screen but rendered (iOS will not select inside an invisible or pointer-less node), at the current scroll
   // position so nothing jumps, and 16px so iOS never zooms.
   area.style.cssText = `position:absolute;left:-9999px;top:${window.scrollY || document.documentElement.scrollTop}px;width:1px;height:1px;font-size:16px;border:0;padding:0;margin:0;`;
-  document.body.appendChild(area);
+  // A dialog keeps the focus inside, so in one the text has to be selected there.
+  const dialog = active?.closest<HTMLElement>('[role="dialog"], [role="alertdialog"]');
+  if (dialog) area.style.top = "0";
+  (dialog ?? document.body).appendChild(area);
+  area.focus({ preventScroll: true });
   // iOS Safari ignores select() on a textarea, so it gets a range selection over an editable node instead; while the
   // node is editable only for this instant, the keyboard never opens. Other browsers take select() as usual.
   area.contentEditable = "true";
@@ -40,7 +44,7 @@ export async function writeClipboard(text: string): Promise<void> {
   area.contentEditable = "false";
   area.readOnly = true;
   let ok = false;
-  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  try { ok = document.activeElement === area && document.execCommand("copy"); } catch { ok = false; }
   area.remove();
   if (selection) { selection.removeAllRanges(); ranges.forEach(range => selection.addRange(range)); }
   active?.focus?.({ preventScroll: true });

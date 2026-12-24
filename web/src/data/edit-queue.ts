@@ -32,6 +32,12 @@ export interface QueueOptions {
   show: (state: ConfigResponse) => void
   saved?: (answer: SaveResponse, before: Config) => void
   now?: () => number
+  /**
+   * For changes that may not be sent a second time just like that, by an undo
+   * or a retry: resolves to why not, or to null when it can go. Null at once
+   * when there is nothing to ask.
+   */
+  hold?: (paths: Path[]) => Promise<string | null> | null
 }
 
 const MERGE_MS = 2500
@@ -96,6 +102,8 @@ function overlay(state: ConfigResponse, set: Values): ConfigResponse {
  * the page: these are only changed on purpose.
  */
 const ON_PURPOSE = ["power.mode", "web"]
+/** What is not sent again by "Try again" either: arming asks questions first. */
+const ONCE = "power.mode"
 
 const hasSecret = (set: Values) =>
   SECRET_PATHS.some((s) =>
@@ -176,8 +184,23 @@ export class EditQueue {
   }
 
   undo(): void {
-    const step = this.steps.pop()
-    if (step) this.takeBack(step)
+    const step = this.steps.at(-1)
+    if (!step) return
+    this.unlessHeld(
+      step.traces.flatMap((t) => Object.keys(t.after)),
+      () => {
+        if (!this.steps.includes(step)) return
+        this.steps = this.steps.filter((s) => s !== step)
+        this.takeBack(step)
+      },
+      (why) => this.notice(`${step.text}: not undone. ${why}`)
+    )
+  }
+
+  private unlessHeld(paths: Path[], go: () => void, held: (why: string) => void) {
+    const asked = this.options.hold?.(paths)
+    if (!asked) go()
+    else void asked.then((why) => (why === null ? go() : held(why)))
   }
 
   private takeBack(step: Step) {
@@ -345,14 +368,15 @@ export class EditQueue {
       if (d.undoes && again) this.steps.push(d.undoes)
     }
     this.steps = this.steps.filter((s) => s.traces.length).sort((a, b) => a.order - b.order)
-    if (again) this.lost.push(...dropped)
+    const lost = again ? dropped.filter((d) => !touches(d, ONCE)) : []
+    this.lost.push(...lost)
     this.options.show(this.visible())
 
     if (conflict && job.undoes) this.sayLost("Not undone: it was changed somewhere else since.")
     else {
       const why = conflict ? "It was changed somewhere else just now." : sentence(errorMessage(e))
       const what =
-        again && this.lost.length > dropped.length
+        again && this.lost.length > lost.length
           ? `${this.lost.length} changes are not saved.`
           : job.undoes
             ? "Not undone."
@@ -369,16 +393,23 @@ export class EditQueue {
 
   private retry(jobs: Job[]) {
     this.lost = []
-    for (const job of jobs) {
-      if (job.undoes) {
-        if (!this.steps.includes(job.undoes)) continue
-        this.steps = this.steps.filter((s) => s !== job.undoes)
-        this.takeBack(job.undoes)
-        continue
-      }
-      const stored = this.stored(Object.keys(job.expect))
-      if (Object.keys(job.expect).every((p) => same(stored[p], job.expect[p]))) void this.change(job.edit)
-      else this.fail("Not saved. It was changed somewhere else since.")
+    for (const job of jobs)
+      this.unlessHeld(
+        Object.keys(job.edit.set),
+        () => this.sendAgain(job),
+        (why) => this.fail(`Not saved. ${why}`)
+      )
+  }
+
+  private sendAgain(job: Job) {
+    if (job.undoes) {
+      if (!this.steps.includes(job.undoes)) return
+      this.steps = this.steps.filter((s) => s !== job.undoes)
+      this.takeBack(job.undoes)
+      return
     }
+    const stored = this.stored(Object.keys(job.expect))
+    if (Object.keys(job.expect).every((p) => same(stored[p], job.expect[p]))) void this.change(job.edit)
+    else this.fail("Not saved. It was changed somewhere else since.")
   }
 }

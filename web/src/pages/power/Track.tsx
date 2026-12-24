@@ -7,7 +7,7 @@ import { useEditable } from "@/components/Field/Field"
 import { useWidgetOf } from "@/data/catalog"
 import type { PowerCfg } from "@/data/types"
 import { duration, exact } from "@/data/words"
-import { useLive, useSave } from "./live"
+import { useLive, save } from "./live"
 import {
   clampLimit,
   isRun,
@@ -55,7 +55,6 @@ interface Draft {
 
 export function Track() {
   const { cfg: saved, status, course, plan: planned, stale } = useLive()
-  const save = useSave()
   const editable = useEditable()
   const color = useWidgetOf()("ups").color
   const box = useRef<HTMLDivElement>(null)

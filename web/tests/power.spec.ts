@@ -234,12 +234,92 @@ test.describe("a power cut", () => {
 
   test("cannot be cancelled once the machines have the signal", async ({ page }) => {
     await open(page, "/power?mock=signal")
-    await expect(bar(page)).toContainText(/of 4 machines signed off/)
+    await expect(bar(page)).toContainText(/\d machines? still on/)
     await expect(page.getByText("Powering off", { exact: true }).first()).toBeVisible()
     await expect(bar(page)).toContainText("cannot be cancelled any more")
     await expect(bar(page).getByRole("button")).toHaveCount(0)
     await skip(page, 30)
     await expect(page.getByText("Signed off", { exact: true }).first()).toBeVisible()
+  })
+
+  test("does not say that the machines have a signal that failed", async ({ page }) => {
+    await open(page, "/power?mock=nosignal")
+    await expect(bar(page)).toContainText("The signal failed: upsd refused the command")
+    await expect(now(page)).toContainText("The machines did not get the signal")
+    for (const text of ["Powering off", "They are powering off.", "cannot be cancelled any more"])
+      await expect(page.getByText(text)).toHaveCount(0)
+  })
+
+  test("is not brought on by an undo or a retry", async ({ page, errors }) => {
+    await open(page, "/power?mock=armed")
+    const after = page.getByLabel("Shut down after")
+    await after.fill("30 min")
+    await after.press("Enter")
+    await expect.poll(async () => (await stored(page)).triggers.on_battery.secs).toBe(1800)
+    await mains(page, false)
+    await skip(page, 700)
+    await expect(now(page)).toContainText("The power is out")
+    await page.locator("body").click({ position: { x: 5, y: 5 } })
+    await page.keyboard.press("Control+z")
+    await expect(page.getByText(/not undone\. The power is out/).first()).toBeVisible()
+    expect((await stored(page)).triggers.on_battery.secs).toBe(1800)
+    await expect(now(page)).toContainText("The power is out")
+
+    await page.getByRole("switch", { name: "Runtime left" }).click()
+    const dialog = page.getByRole("dialog")
+    await expect(dialog).toContainText("The power is out")
+    await offline(page, true)
+    await dialog.getByRole("button", { name: "Change it" }).click()
+    await expect(page.getByText(/^Not saved\./).first()).toBeVisible({ timeout: 15_000 })
+    await offline(page, false)
+    await button(page, "Try again").click()
+    await expect(page.getByText(/^Not saved\. The (power is out|Pi does not say)/).first()).toBeVisible({
+      timeout: 15_000,
+    })
+    expect((await stored(page)).triggers.runtime_left.enabled).toBe(true)
+    errors.length = 0
+  })
+
+  test("asks again when it got serious while the question was open", async ({ page }) => {
+    await open(page, "/power?mock=battery,armed")
+    const after = page.getByLabel("Shut down after")
+    await after.fill("4 min")
+    await after.press("Enter")
+    const dialog = page.getByRole("dialog")
+    await expect(dialog).toContainText("the shutdown starts in")
+    // the field lost the focus to it, and does not ask a second time
+    await page.waitForTimeout(400)
+    await expect(dialog).toHaveCount(1)
+    await skip(page, 240)
+    // what the page knows is older than it accepts for an answer
+    await page.waitForTimeout(3200)
+    await dialog.getByRole("button", { name: "Change it" }).click()
+    await expect(dialog).toContainText("the rack shuts down at once")
+    expect((await stored(page)).triggers.on_battery.secs).toBe(600)
+    await dialog.getByRole("button", { name: "Leave it as it is" }).click()
+    await expect(now(page)).toContainText("The power is out")
+  })
+
+  test("takes its question along when the page goes away", async ({ page }) => {
+    await open(page, "/power?mock=battery,armed")
+    await mode(page, "Off").click()
+    await expect(page.getByRole("dialog")).toBeVisible()
+    await page.evaluate(() => {
+      history.pushState({}, "", "/settings?mock=battery,armed")
+      dispatchEvent(new PopStateEvent("popstate", { state: {} }))
+    })
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await page.goBack()
+    await expect(now(page).getByRole("heading", { level: 2 })).toBeVisible()
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    expect((await stored(page)).mode).toBe("armed")
+  })
+
+  test("says that it is still armed when only the cancel worked", async ({ page, errors }) => {
+    await open(page, "/power?mock=shutdown,readonly")
+    await bar(page).getByRole("button", { name: "Cancel and disarm" }).click()
+    await expect(page.getByText(/^Cancelled, but it is still armed/).first()).toBeVisible()
+    errors.length = 0
   })
 
   test("that ends says so, and the apps come back", async ({ page }) => {
@@ -261,6 +341,7 @@ test.describe("a power cut", () => {
 
   test("without reports says that it does not know", async ({ page, errors }) => {
     await open(page, "/power?mock=shutdown")
+    await expect(page.getByText("Now", { exact: true })).toBeVisible()
     await offline(page, true)
     await expect(bar(page)).toContainText("What happens now is not known", { timeout: 12_000 })
     await expect(page.getByText("Last seen")).toBeVisible()
@@ -339,6 +420,29 @@ test.describe("machines and setup", () => {
       await expect(dialog).toContainText("••••••••")
       expect(await page.content()).not.toContain("mock-secondary")
     }
+  })
+
+  test("the steps are copied in full, also without https", async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: undefined }))
+    await open(page)
+    await button(page, "Connect raspberrypi-5-16gb-1").click()
+    const dialog = page.getByRole("dialog", { name: "Connect raspberrypi-5-16gb-1" })
+    await dialog.getByRole("button", { name: "Copy", exact: true }).click()
+    await expect(dialog.getByRole("status")).toHaveText("Copy: Copied")
+    await page.keyboard.press("Escape")
+    const search = page.getByLabel("Shut down after")
+    await search.fill("")
+    await page.keyboard.press("Control+v")
+    await expect(search).toHaveValue(/mock-secondary/)
+    await page.keyboard.press("Escape")
+  })
+
+  test("a time without a unit is asked about", async ({ page }) => {
+    await open(page, "/power#power-ups-offdelay-secs")
+    const off = page.locator("#power-ups-offdelay-secs input")
+    await off.fill("10")
+    await off.press("Enter")
+    await expect(page.getByText("Add the unit: 10 s or 10 min.")).toBeVisible()
   })
 
   test("setting up from nothing gets to armed", async ({ page }) => {

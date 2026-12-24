@@ -15,6 +15,7 @@
 //   off        the shutdown is off
 //   shutdown   armed, and the apps are being stopped now
 //   signal     armed, and the machines are powering off now
+//   nosignal   the same, but the signal did not reach NUT
 //   back       the power came back before that, the apps are being put back
 //   failed     the apps did not come back
 //   tight      a shutdown that takes longer than the battery lasts
@@ -70,7 +71,9 @@ function startConfig(): Config {
     c.bambu = { ...c.bambu, enabled: true, host: "192.168.1.50", serial: "01P00A391800123" }
     c.screens[1].roles = [...c.screens[1].roles, "printer"]
   }
-  const real = (["armed", "shutdown", "signal", "back", "failed", "tight"] as const).some((s) => mockHas(s))
+  const real = (["armed", "shutdown", "signal", "nosignal", "back", "failed", "tight"] as const).some((s) =>
+    mockHas(s)
+  )
   if (real || mockHas("off") || mockHas("nosetup")) c.power.mode = real ? "armed" : "off"
   if (mockHas("tight")) {
     c.power.triggers.runtime_left.secs = 360
