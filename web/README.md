@@ -67,6 +67,18 @@ In the mock a token, key or password `wrong` is refused and an address with
 `two@…` and none for `none@…`. Spotify takes
 `http://127.0.0.1:8888/callback?code=x&state=mockstate`.
 
+Shows and GIFs:
+
+| State   | What it shows                                             |
+| ------- | --------------------------------------------------------- |
+| `gifs`  | Five saved GIFs, some on a screen; one of them fails      |
+| `full`  | More GIFs on the screens than the Pi has memory for       |
+| `nokey` | No key for GIPHY, so no search; a pasted link still works |
+
+A search for `nothing` finds nothing, one for `limit` is refused by GIPHY and
+one for `slow` takes a while. The pictures of shows and GIFs are drawn by the
+mock, nothing comes from the internet.
+
 The Pi itself and its version:
 
 | State         | What it shows                                                      |
@@ -110,6 +122,10 @@ From the console: `__mock.offline(true)`, `__mock.login(true)`, `__mock.state`.
   phone. It says which widget was picked; what happens with it is up to the
   page. `purpose="now"` dims what cannot show at this moment, `"loop"` only
   what is not set up yet. A dimmed widget leads to its source.
+- `src/components/Ask/`: `ask()`, a question before something is done. The page
+  has one `AskDialog` for all of its questions.
+- `src/components/ShowArt/`: the stills of a show. The Pi has four moments of
+  each and no video; `Moments` goes through them while someone points at it.
 - `src/components/Field/`: a field with its label and help that saves itself, and
   `Anchor`, where a link to a setting ends.
 - `src/components/LoopLine/`, `ShowTile/`, `Roll/`: the loop of a screen as a
@@ -123,6 +139,12 @@ From the console: `__mock.offline(true)`, `__mock.login(true)`, `__mock.state`.
 - `src/pages/home/`: Home. The logic is apart from the drawing: `tape.ts` (what
   comes on each screen), `health.ts` (the line at the top) and `day.ts` (the
   charts).
+- `src/pages/shows/`: Shows. The stage (`Hero`) has the live screens while its
+  show plays, and else its stills. Without React: `rotation.ts` (which shows play
+  by themselves, when the next one comes, what keeps one from starting, the order
+  of the screens) and `gifs.ts` (links, names, and the loops that name a GIF).
+  `AddGif` searches GIPHY or takes a link. Tenor has no search any more; a link to
+  one of its pages works, because the Pi looks for the GIF on it.
 - `src/pages/sources/`: Sources. A problem (`Problem.tsx`) is told with the one
   field that fixes it, every other source is a `Row`; both open to the widgets
   with their screens (`Story`) and all `Settings`. Without React: `check.ts` (what is wrong with a value),
