@@ -57,26 +57,30 @@ export function onUnauthorized(fn: Listener) {
   }
 }
 
-/** A Pi that lost its power does not refuse a report, it just never answers. */
+/** A Pi that lost its power does not refuse a request, it just never answers. */
 const STATUS_MS = 4000
+/** One request that hangs must not hold up the changes after it. */
+const CONFIG_MS = 30_000
 
-async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const limit = path === "/status" ? STATUS_MS : path.startsWith("/config") ? CONFIG_MS : null
   const headers: Record<string, string> = { Accept: "application/json" }
   if (method !== "GET") headers["X-RackScreen"] = "1"
   if (body !== undefined) headers["Content-Type"] = "application/json"
   let res: Response
+  let text: string
   try {
     res = await fetch(`/api${path}`, {
       method,
       headers,
       credentials: "same-origin",
-      signal,
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: limit === null ? undefined : AbortSignal.timeout(limit),
     })
+    text = await res.text()
   } catch {
     throw new ApiError(0, "RackScreen does not answer. Check that the Pi is on and in the same network.")
   }
-  const text = await res.text()
   let data: unknown = null
   if (text) {
     try {
@@ -98,7 +102,7 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
   return data as T
 }
 
-const get = <T>(path: string, signal?: AbortSignal) => request<T>("GET", path, undefined, signal)
+const get = <T>(path: string) => request<T>("GET", path)
 const post = <T>(path: string, body?: unknown) => request<T>("POST", path, body ?? {})
 const put = <T>(path: string, body: unknown) => request<T>("PUT", path, body)
 const patch = <T>(path: string, body: unknown) => request<T>("PATCH", path, body)
@@ -109,7 +113,7 @@ export const api = {
   logout: () => post<{ ok: true }>("/auth/logout"),
 
   info: () => get<Info>("/info"),
-  status: () => get<Status>("/status", AbortSignal.timeout(STATUS_MS)),
+  status: () => get<Status>("/status"),
   roles: () => get<RoleInfo[]>("/roles"),
   shows: () => get<ShowInfo[]>("/shows"),
   sources: () => get<{ sources: SourceStatus[] }>("/sources").then((r) => r.sources),

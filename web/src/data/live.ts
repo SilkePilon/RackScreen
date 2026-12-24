@@ -1,7 +1,7 @@
 // Live panel frames over the /api/live WebSocket: binary messages, byte 0 =
 // screen index, the rest a PNG of the 240x240 unrotated frame. One shared
-// connection, opened while at least one disc is mounted. It asks for 10 fps
-// while a large disc is visible and 5 fps for thumbnails or a hidden tab.
+// connection, open while at least one disc is mounted in a tab that can be
+// seen. It asks for 10 fps while a large disc is visible, else for 5.
 
 export interface LiveSocket {
   binaryType: string
@@ -50,7 +50,6 @@ function setConnected(v: boolean) {
 }
 
 function wantedFps() {
-  if (typeof document !== "undefined" && document.visibilityState === "hidden") return 5
   return bigUsers > 0 ? 10 : 5
 }
 
@@ -66,7 +65,24 @@ function syncFps() {
   }
 }
 
-if (typeof document !== "undefined") document.addEventListener("visibilitychange", syncFps)
+const hidden = () => typeof document !== "undefined" && document.visibilityState === "hidden"
+/** A look at another tab is often a short one. */
+const HIDDEN_MS = 10_000
+let hiddenTimer: ReturnType<typeof setTimeout> | undefined
+
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    clearTimeout(hiddenTimer)
+    if (hidden()) hiddenTimer = setTimeout(shutdown, HIDDEN_MS)
+    else if (users > 0 && !socket) open()
+  })
+  // a connection from before the network was gone may never say that it ended
+  window.addEventListener("online", () => {
+    if (users === 0 || hidden()) return
+    shutdown()
+    open()
+  })
+}
 
 function dropScreen(screen: number) {
   frames.get(screen)?.close()
@@ -130,7 +146,7 @@ function open() {
       retryTimer = setTimeout(
         () => {
           retryTimer = undefined
-          if (users > 0 && !socket) open()
+          if (users > 0 && !socket && !hidden()) open()
         },
         500 * 2 ** retry
       )
@@ -159,7 +175,7 @@ export function subscribeFrames(screen: number, fn: Listener, opts: { thumb?: bo
   if (!opts.thumb) bigUsers++
   clearTimeout(lingerTimer)
   lingerTimer = undefined
-  if (!socket && !retryTimer) open()
+  if (!socket && !retryTimer && !hidden()) open()
   else syncFps()
   let done = false
   return () => {

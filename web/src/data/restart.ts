@@ -31,6 +31,17 @@ const snapshot = () => restart
 /** The restart that is going on, for the notice about it. */
 export const useRestart = (): Restart | null => useSyncExternalStore(subscribe, snapshot)
 
+/** Waits while the service restarts, so nothing is sent to a Pi that is away. */
+export const serviceBack = () =>
+  new Promise<void>((resolve) => {
+    if (restart?.state !== "waiting") return resolve()
+    const stop = subscribe(() => {
+      if (restart?.state === "waiting") return
+      stop()
+      resolve()
+    })
+  })
+
 /** The URL the web UI answers on after `web` changed, or null if it is off. */
 export function webUrl(c: Config): string | null {
   if (!c.web.enabled) return null
@@ -77,7 +88,8 @@ async function waitFor(target: string, startedBefore: number | undefined): Promi
   return false
 }
 
-export async function followRestart(now: Config, before: Config) {
+/** `saved` waits for the changes that were made meanwhile. */
+export async function followRestart(now: Config, before: Config, saved: () => Promise<void>) {
   if (restart?.state === "waiting") return
   const url = webUrl(now)
   if (!url) return set({ state: "off", url: null })
@@ -87,6 +99,7 @@ export async function followRestart(now: Config, before: Config) {
   if (!(await waitFor(target, queryClient.getQueryData<Info>(keys.info)?.started_unix)))
     return set({ state: "lost", url: moved ? url : null })
   set({ state: "back", url: moved ? url : null })
+  await saved()
   if (target === location.origin) location.reload()
   else location.href = `${target}${location.pathname}${location.search}${location.hash}`
 }

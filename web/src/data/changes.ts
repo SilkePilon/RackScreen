@@ -9,20 +9,28 @@ import { api } from "./api"
 import { EditQueue, type Edit, type Tray } from "./edit-queue"
 import { getAt, type Path } from "./path"
 import { keys, queryClient } from "./query-client"
-import { followRestart } from "./restart"
+import { followRestart, serviceBack } from "./restart"
 import type { Config, ConfigResponse, SecretPath, Status } from "./types"
 
 export type { Edit, Path, Tray }
 
 const queue = new EditQueue({
-  send: api.patchConfig,
+  send: async (body) => {
+    await serviceBack()
+    return api.patchConfig(body)
+  },
   show: (state) => queryClient.setQueryData(keys.config, state),
   saved: (answer, before) => {
     for (const queryKey of [keys.roles, keys.sources, keys.yaml])
       void queryClient.invalidateQueries({ queryKey })
-    if (answer.apply === "process") followRestart(answer.config, before)
+    if (answer.apply === "process") void followRestart(answer.config, before, () => queue.settled())
   },
 })
+
+if (typeof window !== "undefined")
+  window.addEventListener("beforeunload", (e) => {
+    if (!queue.idle) e.preventDefault()
+  })
 
 /** Loads the config; asks again when a change was saved while the answer was on its way. */
 async function load(): Promise<ConfigResponse> {
@@ -52,7 +60,7 @@ export const useConfigQuery = () =>
 export function checkRev(status: Status) {
   const ours = queryClient.getQueryData<ConfigResponse>(keys.config)?.rev
   if (ours !== undefined && ours !== status.config_rev && queue.idle)
-    void queryClient.invalidateQueries({ queryKey: keys.config, exact: true })
+    void queryClient.invalidateQueries({ queryKey: keys.config, exact: true }, { cancelRefetch: false })
 }
 
 export const change = (edit: Edit): Promise<void> => queue.change(edit)

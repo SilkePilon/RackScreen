@@ -311,6 +311,10 @@ function save(incoming: Config, clearSecrets: boolean) {
     return json(500, { error: `write /etc/rackscreen/config.yaml: Permission denied; ${FIX_HINT}` })
   const before = fullConfig()
   const old = state.config
+  const next = getAt(incoming, "web.password")
+  const open = !(typeof next === "string" ? next : !clearSecrets && before.web.password)
+  if (incoming.power.mode === "armed" && open && (old.power.mode !== "armed" || before.web.password))
+    return json(403, { error: "set a web password before arming the shutdown" })
   for (const p of SECRET_PATHS) {
     const v = getAt(incoming, p)
     if (typeof v === "string") state.secretValues[p] = v
@@ -354,6 +358,10 @@ function patch({ set, expect = {} }: PatchBody) {
   for (const path of Object.keys(set).sort()) {
     const block = path.includes(".") ? getAt(c, path.slice(0, path.lastIndexOf("."))) : c
     if (block === null || typeof block !== "object") return json(400, { error: `unknown setting: ${path}` })
+    const secret = SECRET_PATHS.some((s) => s === path || s.startsWith(`${path}.`))
+    const text = typeof getAt(c, path) === "string" || /\.(label|attribute|unit)$/.test(path)
+    if (set[path] === null && text && !secret)
+      return json(400, { error: "config: invalid type: null, expected a string" })
     c = setAt(c, path, set[path])
   }
   return save(c, false)
