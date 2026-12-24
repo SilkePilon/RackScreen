@@ -137,3 +137,30 @@ it("leaves the first line alone, or it would tell a password that is one of its 
   const shown = hide("# RackScreen configuration (written by rackscreen)\nweb:\n  password: rackscreen\n")!
   expect(shown.text).toBe(`# RackScreen configuration (written by rackscreen)\nweb:\n  password: ${DOTS}\n`)
 })
+
+describe("a file that was written by hand", () => {
+  const HAND =
+    "web:\n  password: 0123\n  port: 8740\nqbittorrent:\n  pass: 1.50\nbambu:\n  access_code: 00001234 # lan\ngithub:\n  token: true\n"
+  it("keeps a secret that looks like a number as it is written", () => {
+    const { text, restore } = hide(HAND)!
+    expect(text).not.toMatch(/0123|1\.50|1234/)
+    for (const said of ['password: "0123"', 'pass: "1.50"', 'access_code: "00001234" # lan', 'token: "true"'])
+      expect(yaml(restore(text))).toContain(said)
+    expect(changesBetween(HAND, yaml(restore(text)))).toEqual([])
+  })
+  it("tells it from the number, and keeps it out of messages", () => {
+    expect(changesBetween(HAND, HAND.replace("0123", '"123"'))).toMatchObject([
+      { path: "web.password", from: null },
+    ])
+    expect(changesBetween(HAND, HAND.replace("0123", '"0123"'))).toEqual([])
+    expect(hide(HAND)!.scrub("bad value 0123")).toBe(`bad value ${DOTS}`)
+  })
+  it("has the defaults of the Pi for what it leaves out", () => {
+    const full =
+      "web:\n  enabled: true\n  port: 8740\nscreens:\n  - { dc: 6, rotate: 0, hflip: false, hz: 50000000 }\n"
+    expect(changesBetween(full, "web:\n  port: 9000\nscreens:\n  - { dc: 6 }\n")).toMatchObject([
+      { path: "web.port" },
+    ])
+    expect(changesBetween(full, "web:\n  port: 8740\n")!.map((c) => c.path)).toContain("screens.0.rotate")
+  })
+})

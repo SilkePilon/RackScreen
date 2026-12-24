@@ -492,6 +492,11 @@ pub fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
+/// Seconds that the local clock, which the night follows, is ahead of UTC.
+pub fn utc_offset_secs() -> i32 {
+    chrono::Local::now().offset().local_minus_utc()
+}
+
 // ---------------------------------------------------------------- supervisor
 
 /// What the web asks the supervisor to do.

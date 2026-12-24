@@ -129,6 +129,8 @@ async fn non_get_without_the_header_is_forbidden() {
     assert_eq!(body, json!({"ok": true, "applied": false}));
     let (_, _, body) = send(&f.app, get("/api/status")).await;
     assert_eq!(body["night"]["mode"], "on");
+    let ahead = body["utc_offset_secs"].as_i64().expect("offset");
+    assert!((-12 * 3600..=14 * 3600).contains(&ahead));
 }
 
 #[tokio::test]

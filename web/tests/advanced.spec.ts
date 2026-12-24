@@ -333,6 +333,18 @@ test.describe("the config file", () => {
     await expect(page.locator("[role=status]").filter({ hasText: /./ }).last()).toBeVisible()
   })
 
+  test("a file that leaves the web page out does not switch it off", async ({ page }) => {
+    await start(page)
+    const less = (await file(page))
+      .replace(/^ {2}enabled: true\n(?= {2}bind:)/m, "")
+      .replace("port: 8740", "port: 9000")
+    expect(less).not.toMatch(/^web:\n {2}enabled/m)
+    await upload(page, less)
+    await expect(dialog(page)).toContainText("1 setting will change")
+    await expect(dialog(page)).toContainText(":9000")
+    await expect(dialog(page)).not.toContainText("switched off")
+  })
+
   test("a change from somewhere else is told before it is lost", async ({ page }) => {
     await start(page)
     await edit(page, "brightness:", "3")

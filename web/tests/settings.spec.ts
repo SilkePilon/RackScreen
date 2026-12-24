@@ -1,4 +1,4 @@
-import { expect, PHONE, search, option, test, type Page } from "./app.ts"
+import { dock, expect, PHONE, search, option, test, type Page } from "./app.ts"
 
 interface Mock {
   state: { config: Record<string, Record<string, unknown>>; secretValues: Record<string, string> }
@@ -291,6 +291,16 @@ test.describe("Tailscale", () => {
       await open(page, `?ts=${state}`)
       await expect(part(page, "tailscale").getByText(text).first(), state).toBeVisible()
     }
+  })
+
+  test("a setup goes on while another page is open", async ({ page }) => {
+    await open(page, "?ts=missing")
+    await button(page, "Install Tailscale").click()
+    await expect(part(page, "tailscale").getByRole("status").first()).toBeVisible()
+    await dock(page).getByRole("link", { name: "Home" }).click()
+    await expect(part(page, "tailscale")).toHaveCount(0)
+    await dock(page).getByRole("link", { name: "Settings" }).click()
+    await expect(button(page, "Log in to Tailscale")).toBeVisible({ timeout: 20_000 })
   })
 
   test("logs in with a link, and out again", async ({ page }) => {

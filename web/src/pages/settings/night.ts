@@ -16,6 +16,9 @@ export function minutesOf(time: string): number | null {
 export const timeOf = (min: number) =>
   `${String(Math.floor(wrap(min) / 60)).padStart(2, "0")}:${String(wrap(min) % 60).padStart(2, "0")}`
 
+/** Minutes since midnight on a clock that is `ahead` seconds ahead of UTC. */
+export const minuteAt = (unix: number, ahead: number) => ((Math.floor((unix + ahead) / 60) % DAY) + DAY) % DAY
+
 /** "23:00", "7.30", "2300", "7", "11 pm". */
 export function readTime(text: string): Checked {
   const m = /^(\d{1,2}?)(?:[:.h ]?(\d{2}))?\s*(am|pm)?$/.exec(text.trim().toLowerCase())
