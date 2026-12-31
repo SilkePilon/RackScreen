@@ -24,6 +24,7 @@ use rackscreen_core::event::Event;
 use rackscreen_core::model::{Model, Thresholds};
 use rackscreen_core::p2::ui::ScreenUi;
 use rackscreen_core::screens::TRANSITION_SECS;
+use rackscreen_core::shows::new_year;
 use rackscreen_core::theme::layout::{CX, CY, SIZE};
 use rackscreen_core::theme::Role;
 use rackscreen_render::frame::{dirty_rect, new_pixmap, Rect};
@@ -220,15 +221,26 @@ fn main() -> Result<()> {
         let frames = record(&mut renderer, &clip, &path)?;
         report(&path, frames, frames as Secs / FPS)?;
     }
+    if only.as_deref() == Some(new_year::ID) {
+        return record_new_year(&mut renderer, &shows_dir);
+    }
     if only.is_some() {
         return Ok(());
     }
     for def in rackscreen_core::shows::SHOWS {
         let path = shows_dir.join(format!("{}.gif", def.id));
-        let frames = record_show(&mut renderer, def, &path)?;
+        let frames = record_show(&mut renderer, def, 0.0..def.secs, &path)?;
         report(&path, frames, frames as f64 / SHOW_FPS)?;
     }
-    Ok(())
+    record_new_year(&mut renderer, &shows_dir)
+}
+
+/// The turn of the year: the last seconds and the first ones.
+fn record_new_year(renderer: &mut Renderer, dir: &Path) -> Result<()> {
+    let path = dir.join(format!("{}.gif", new_year::ID));
+    let around = new_year::COUNTDOWN - 6.5..new_year::COUNTDOWN + 5.5;
+    let frames = record_show(renderer, &new_year::SHOW, around, &path)?;
+    report(&path, frames, frames as f64 / SHOW_FPS)
 }
 
 fn report(path: &Path, frames: u64, secs: f64) -> Result<()> {
@@ -240,11 +252,12 @@ fn report(path: &Path, frames: u64, secs: f64) -> Result<()> {
     Ok(())
 }
 
-/// One show from start to end as the four-circle strip. Returns the number
+/// A part of a show, in seconds, as the four-circle strip. Returns the number
 /// of frames written.
 fn record_show(
     renderer: &mut Renderer,
     def: &rackscreen_core::shows::ShowDef,
+    part: std::ops::Range<f64>,
     path: &Path,
 ) -> Result<u64> {
     use rackscreen_core::scene::{Drawable, Scene, WorldRef};
@@ -254,11 +267,11 @@ fn record_show(
         gap: gap_px(25.0),
     };
     let width = layout.panels * SIZE + (layout.panels - 1) * BEZEL;
-    let frames = (def.secs * SHOW_FPS).round() as u64;
+    let frames = ((part.end - part.start) * SHOW_FPS).round() as u64;
     let mut out = GifOut::new(path, width, SIZE)?;
     let mut panel = new_pixmap();
     for f in 0..frames {
-        let t = f as f64 / SHOW_FPS;
+        let t = part.start + f as f64 / SHOW_FPS;
         let world = WorldRef(std::sync::Arc::new(rackscreen_core::shows::render(
             def, layout, t,
         )));

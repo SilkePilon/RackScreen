@@ -992,6 +992,13 @@ fn widget_pictures() {
         };
         px.save_png(dir.join(format!("{name}.png"))).unwrap();
     }
+    // no loop has the countdown, but the web UI shows it on its screen
+    let eve = new_year_model(8.0 * 3600.0 + 42.0 * 60.0 + 16.6);
+    let scene = eve.scene_for_role(Role::NewYear, 120.0, &mut ScreenUi::new());
+    let side = rackscreen_core::theme::layout::SIZE * TIMES;
+    let mut px = Pixmap::new(side, side).unwrap();
+    r.render(&scene.scaled(TIMES as f32), &mut px);
+    px.save_png(dir.join("new-year.png")).unwrap();
 }
 
 /// The base cache hit path draws what one fresh pass draws, for every role,
@@ -1849,6 +1856,37 @@ fn show_strip(def: &rackscreen_core::shows::ShowDef, t: f64) -> Pixmap {
 fn show_freight() {
     for (t, name) in [(5.5, "show_freight_crossing"), (10.8, "show_freight_moo")] {
         let def = rackscreen_core::shows::by_id("freight").unwrap();
+        check(name, &show_strip(def, t));
+    }
+}
+
+/// The New Year widget with `left` seconds to go.
+fn new_year_model(left: f64) -> Model {
+    let mut m = Model::new(Thresholds::default());
+    m.set_wall(1_798_761_600.0 - left);
+    m
+}
+
+#[test]
+fn new_year_widget() {
+    for (left, name) in [
+        (8.0 * 3600.0 + 42.0 * 60.0 + 16.6, "p2_new_year_hours"),
+        (42.0 * 60.0 - 0.6, "p2_new_year_minute"),
+    ] {
+        check(name, &render(&new_year_model(left), Role::NewYear, 120.0));
+    }
+}
+
+#[test]
+fn show_new_year() {
+    let def = &rackscreen_core::shows::new_year::SHOW;
+    for (t, name) in [
+        (25.0, "show_new_year_fuse"),
+        (52.5, "show_new_year_eight"),
+        (57.5, "show_new_year_liftoff"),
+        (64.0, "show_new_year_year"),
+        (72.5, "show_new_year_wish"),
+    ] {
         check(name, &show_strip(def, t));
     }
 }

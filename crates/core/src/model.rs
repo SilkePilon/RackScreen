@@ -18,9 +18,11 @@ use std::sync::Arc;
 
 mod holds;
 mod live;
+mod new_year;
 mod place;
 
 pub use live::Moves;
+pub use new_year::NewYearPlan;
 pub use place::Place;
 
 /// Dwell per role on a cycling screen when the caller gives none.
@@ -477,6 +479,9 @@ pub struct Model {
     /// Unix seconds, set by the render loop every frame; the sun dial, rain
     /// ring and ISS countdown are clock-based.
     unix_now: i64,
+    /// The same clock with its fraction, for the New Year countdown.
+    wall: f64,
+    new_year: new_year::NewYear,
     /// Seconds east of UTC for the Pi's local zone.
     utc_offset_secs: i32,
     /// `location.lat`/`lon` are set; without them the sky roles show a pin.
@@ -598,6 +603,8 @@ impl Model {
             deploys: DeployLog::default(),
             token_present: false,
             unix_now: 0,
+            wall: 0.0,
+            new_year: new_year::NewYear::default(),
             utc_offset_secs: 0,
             location_present: false,
             github_token_present: false,
@@ -977,6 +984,7 @@ impl Model {
     }
     pub fn set_unix_now(&mut self, secs: i64) {
         self.unix_now = secs;
+        self.wall = secs as f64;
     }
     pub fn unix_now(&self) -> i64 {
         self.unix_now
@@ -1181,7 +1189,7 @@ impl Model {
             return false;
         }
         match screen {
-            Some(i) if self.hold_on(i).is_some() => false,
+            Some(i) if self.hold_on(i).is_some() || self.new_year_pin(i).is_some() => false,
             Some(i) => match self.screens.get_mut(i) {
                 Some(s) if s.entries().len() >= 2 => {
                     s.make_due(now, 0.0);
@@ -1193,7 +1201,7 @@ impl Model {
                 let step = self.stagger_secs();
                 let mut any = false;
                 for i in 0..self.screens.len() {
-                    if self.holds[i].is_some() {
+                    if self.holds[i].is_some() || self.new_year_pin(i).is_some() {
                         continue;
                     }
                     let pos = self.show_position(i);
@@ -1240,6 +1248,7 @@ impl Model {
     /// come forward by what it did not play.
     pub fn stop_show(&mut self, now: Secs) {
         self.show_request = None;
+        self.new_year_stopped();
         let saved = self.shows.stop(now);
         for s in &mut self.screens {
             s.shift_dwell(-saved);
@@ -1303,7 +1312,17 @@ impl Model {
         let f = (t * crate::shows::FPS).floor() as u32;
         match &self.show_frame {
             Some((id, ff, a)) if *id == run.def.id && *ff == f => a.clone(),
-            _ => Arc::new(crate::shows::render(run.def, self.show_layout, t)),
+            _ if run.def.id == crate::shows::new_year::ID => Arc::new(
+                crate::shows::new_year::render(self.show_layout, t, self.new_year_shown()),
+            ),
+            _ => {
+                let mut layout = self.show_layout;
+                // the last screen has the countdown: play on the others
+                if self.new_year_at_the_end() && layout.panels > 1 {
+                    layout.panels -= 1;
+                }
+                Arc::new(crate::shows::render(run.def, layout, t))
+            }
         }
     }
 
@@ -1315,15 +1334,17 @@ impl Model {
     /// Start a show when due or requested and the screens are free; on start,
     /// push every dwell back by the whole sequence. Keep the frame cache.
     fn tick_shows(&mut self, now: Secs) {
-        if self.screens.len() < 2 {
+        if self.screens.len() < 2 || self.new_year_near() {
             self.show_request = None;
         }
         // a show takes the screens from the holds: they go out first
-        let wants_show = self.show_request.is_some() || self.shows.due(now);
+        let wants_show =
+            self.show_request.is_some() || (self.shows.due(now) && !self.new_year_near());
         if wants_show && self.night_day && self.screens.len() >= 2 {
             self.end_holds(now);
         }
         let allowed = self.night_day
+            && !self.new_year_near()
             && self.screens.len() >= 2
             && self.holds.iter().all(Option::is_none)
             && !self.screens.iter().any(|s| s.transitioning());
@@ -1345,6 +1366,9 @@ impl Model {
             });
         self.rng = rng;
         if started {
+            if let Some(id) = self.shows.current().map(|r| r.def.id) {
+                self.new_year_started(id);
+            }
             let total = self.shows.current().map_or(0.0, |r| r.total());
             for s in &mut self.screens {
                 s.extend_dwell(now, total);
@@ -1372,8 +1396,8 @@ impl Model {
         for i in 0..self.screens.len() {
             // Finish a running transition; starting one is decided below.
             self.screens[i].advance(now);
-            // a hold stops the loop under it
-            if show_on || self.holds[i].is_some() {
+            // a hold and the New Year countdown stop the loop under them
+            if show_on || self.holds[i].is_some() || self.new_year_pin(i).is_some() {
                 continue;
             }
             // A role that can no longer show gives way at once.
@@ -1392,6 +1416,7 @@ impl Model {
                 self.start_screen_transition(i, now, spec);
             }
         }
+        self.tick_new_year(now);
         self.tick_shows(now);
         self.part();
     }

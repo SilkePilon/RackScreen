@@ -57,6 +57,7 @@ fn moments(id: &str) -> [f64; FRAMES] {
         "rooftop-cat" => [0.75, 0.43, 0.15, 0.95],
         "sledding" => [0.55, 0.38, 0.95, 0.1],
         "meadow" => [0.53, 0.83, 0.3, 0.1],
+        "new-year" => [0.64, 0.525, 0.25, 0.575],
         _ => [0.5, 0.35, 0.65, 0.8],
     }
 }
@@ -125,7 +126,11 @@ static CACHE: LazyLock<Cache> = LazyLock::new(Default::default);
 
 /// The PNG of still `k` of show `id`, encoded once.
 pub fn card_png(id: &str, k: usize) -> Option<Arc<Vec<u8>>> {
-    let def = shows::by_id(id)?;
+    // the turn of the year is not in the rotation, but it has a card
+    let def = match id {
+        shows::new_year::ID => &shows::new_year::PREVIEW,
+        _ => shows::by_id(id)?,
+    };
     let k = k.min(FRAMES - 1);
     if let Some(png) = CACHE.lock().unwrap().get(&(def.id, k)) {
         return Some(png.clone());
@@ -178,6 +183,7 @@ mod tests {
                 assert!(px.len() > 2, "{} still {k} is flat", def.id);
             }
         }
+        assert!(card_png("new-year", 0).is_some());
         assert!(card_png("nope", 0).is_none());
     }
 }

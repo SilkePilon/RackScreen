@@ -435,6 +435,10 @@ impl RenderLoop {
             let (minutes, unix, offset) = cached_clock;
             model.set_unix_now(unix);
             model.set_utc_offset_secs(offset);
+            // the countdown changes on the second itself
+            if let Ok(t) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+                model.set_wall(t.as_secs_f64());
+            }
             self.drain_events(&mut model, now);
             // someone is watching what they asked for: report it at once
             let mut report = false;
@@ -550,6 +554,7 @@ impl RenderLoop {
             // Shows start only in `Day`; the phase is known before the tick,
             // so none starts on the tick the night fade begins.
             model.set_night_day(phase == NightPhase::Day);
+            model.set_night_moon(phase.shows_icon());
             model.tick(now);
             // only by day and with the roles on the panels
             let want = phase == NightPhase::Day && pattern.is_none() && model.sen_wanted(now);
@@ -613,7 +618,9 @@ impl RenderLoop {
             // The moon is up and still. The same scene goes to every worker each
             // idle tick: it is skipped for free, but a panel whose last push
             // failed (`needs_full`) gets a full frame again within 500 ms.
-            if prev == NightPhase::Icon && phase == NightPhase::Icon {
+            // Not while the New Year countdown runs.
+            let doze = !model.new_year_awake();
+            if doze && prev == NightPhase::Icon && phase == NightPhase::Icon {
                 for w in &workers {
                     w.send(Job::single(night_scene(1.0), None, false))?;
                 }
@@ -645,14 +652,17 @@ impl RenderLoop {
                 model.tick(now);
             }
             let frame = phase.frame(now);
-            let fade = match frame {
-                NightFrame::Fade(f) => Some(f),
-                NightFrame::Day | NightFrame::Icon(_) => None,
-            };
 
             for (i, s) in self.screens.iter_mut().enumerate() {
                 let t = Instant::now();
-                let frame = match frame {
+                // the turn of the year and its countdown go over the night
+                let awake = model.new_year_live() || model.new_year_screen() == Some(s.index);
+                let night = if awake { NightFrame::Day } else { frame };
+                let fade = match night {
+                    NightFrame::Fade(f) => Some(f),
+                    NightFrame::Day | NightFrame::Icon(_) => None,
+                };
+                let frame = match night {
                     NightFrame::Icon(a) => night_scene(a).into(),
                     NightFrame::Day | NightFrame::Fade(_) => model.frame(s.index, now, &mut s.ui),
                 };
@@ -808,9 +818,11 @@ impl RenderLoop {
         stats: &[ScreenStat],
     ) -> StatusSnapshot {
         let show_on = model.show_run().is_some_and(|r| r.phase(now).is_some());
+        // the turn of the year goes over the night
+        let asleep = phase != NightPhase::Day && !model.new_year_live();
         let showing = match pattern {
             Some((k, _)) => k.showing(),
-            None if phase != NightPhase::Day => "night",
+            None if asleep => "night",
             None if show_on => "show",
             None => "role",
         };
@@ -843,13 +855,15 @@ impl RenderLoop {
                         role: self.role_name(h.role),
                         left_secs: tenths(h.left(now)),
                     }),
+                    pinned: (model.new_year_screen() == Some(s.index))
+                        .then(|| self.role_name(Role::NewYear)),
                 }
             })
             .collect();
         StatusSnapshot {
             night: NightStatus {
                 mode: crate::hub::night_mode_name(model.night_override()),
-                active: phase != NightPhase::Day,
+                active: asleep,
             },
             screens,
             play: self.playing(model, now),
@@ -1047,7 +1061,9 @@ mod tests {
             let (events, rx) = std::sync::mpsc::channel();
             let (control, control_rx) = std::sync::mpsc::channel();
             let stop = Arc::new(AtomicBool::new(false));
-            let live = LiveConfig::from_config(cfg, true).unwrap();
+            let mut live = LiveConfig::from_config(cfg, true).unwrap();
+            // these run on today's date, which can be the last of the year
+            live.new_year.enabled = false;
             let screens = (0..cfg.screens.len())
                 .map(|i| ScreenSlot::new(i, Role::Cpu, Orient::identity(), Mailbox::new()))
                 .collect();
@@ -1074,10 +1090,13 @@ mod tests {
 
         fn apply(
             &self,
-            live: Option<LiveConfig>,
+            mut live: Option<LiveConfig>,
             forget: Vec<rackscreen_core::source_id::SourceId>,
             hold: Option<crate::hub::HoldRequest>,
         ) {
+            if let Some(live) = &mut live {
+                live.new_year.enabled = false;
+            }
             let (done, ack) = std::sync::mpsc::channel();
             self.control
                 .send(Control::Apply(Box::new(Apply {

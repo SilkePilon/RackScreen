@@ -44,6 +44,12 @@ export function stripOf(
   show = 0
 ): Strip {
   const hold = status.hold ? Math.max(0, status.hold.left_secs - sinceMs / 1000) : 0
+  if (status.pinned && hold === 0)
+    return {
+      pieces: [{ role: status.pinned, held: true, from: at, to: at + ahead, endless: true }],
+      at,
+      still: false,
+    }
   const covered = show + hold
   const endless = status.next === null
   const over = endless || status.waiting ? 0 : overrun(status, sinceMs) * Number(show === 0)

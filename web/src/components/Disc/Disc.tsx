@@ -117,7 +117,7 @@ function Live({ screen, until, thumb }: { screen: number; until?: Still; thumb: 
       {!seen && until && <Scene {...until} />}
       {!seen && !until && now && (
         <img
-          src={pictureOf(now.hold?.role ?? now.role, gifs)}
+          src={pictureOf(now.hold?.role ?? now.pinned ?? now.role, gifs)}
           alt=""
           data-off={off || undefined}
           draggable={false}

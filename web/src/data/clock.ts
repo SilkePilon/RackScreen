@@ -42,7 +42,7 @@ const covered = (s: ScreenStatus, sinceMs: number) => Math.max(0, (s.hold?.left_
  * show. Below 0 while the clock still glides up to a report.
  */
 function ran(s: ScreenStatus, sinceMs: number) {
-  if (s.showing === "show") return 0
+  if (s.showing === "show" || s.pinned) return 0
   return s.hold ? Math.max(0, sinceMs / 1000 - s.hold.left_secs) : sinceMs / 1000
 }
 
@@ -150,7 +150,7 @@ export function follow(prev: Track | undefined, status: ScreenStatus, at: number
   const fresh = { status, at, ahead: 0, glides: null }
   if (!prev) return fresh
   const was = prev.status
-  const covers = (s: ScreenStatus) => s.showing === "show" || s.hold !== null
+  const covers = (s: ScreenStatus) => s.showing === "show" || s.hold !== null || !!s.pinned
   if (was.entry !== status.entry || was.role !== status.role || covers(was) || covers(status)) return fresh
   const ahead = place(was, since(prev, now)).elapsed - place(status, now - at).elapsed
   return { ...fresh, ahead, glides: Math.abs(ahead) > SLACK_SECS ? now : null }

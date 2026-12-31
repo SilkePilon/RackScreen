@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use rackscreen_core::shows::schedule::Request;
+use rackscreen_core::shows::{new_year, schedule::Request};
 
 /// `$XDG_STATE_HOME`, else `$HOME/.local/state`.
 pub fn state_dir_from(xdg: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
@@ -24,17 +24,24 @@ pub fn request_path(state: &Path) -> PathBuf {
     state.join("rackscreen").join("play")
 }
 
-/// `random` or a known show id; whitespace around it is ignored.
+/// `random`, a known show id, or `new-year` for a look at the last minute of
+/// the year; whitespace around it is ignored.
 pub fn parse(text: &str) -> Result<Request> {
     let arg = text.trim();
     if arg == "random" {
         return Ok(Request::Random);
     }
+    if arg == new_year::ID {
+        return Ok(Request::Id(&new_year::PREVIEW));
+    }
     rackscreen_core::shows::by_id(arg)
         .map(Request::Id)
         .with_context(|| {
             let known: Vec<&str> = rackscreen_core::shows::SHOWS.iter().map(|s| s.id).collect();
-            format!("unknown show '{arg}' (known: random, {})", known.join(", "))
+            format!(
+                "unknown show '{arg}' (known: random, new-year, {})",
+                known.join(", ")
+            )
         })
 }
 

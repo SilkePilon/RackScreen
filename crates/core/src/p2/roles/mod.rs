@@ -7,6 +7,7 @@ pub mod home;
 pub mod iss;
 pub mod media;
 pub mod music;
+pub mod new_year;
 pub mod outage;
 pub mod portwatch;
 pub mod power_mix;
@@ -59,7 +60,8 @@ pub fn screen(model: &Model, role: Role, now: Secs) -> Option<P2Screen> {
         | Role::Gif(_)
         | Role::Sen
         | Role::PortWatch
-        | Role::AiModels => return None,
+        | Role::AiModels
+        | Role::NewYear => return None,
     };
     screen.icon = role.icon();
     Some(screen)

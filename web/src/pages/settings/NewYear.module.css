@@ -1,0 +1,32 @@
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 360px) minmax(0, 440px);
+  align-items: start;
+  gap: var(--space-6) var(--space-16);
+  margin-top: var(--space-6);
+}
+.art {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+}
+.art img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius-control);
+  image-rendering: pixelated;
+}
+.fields {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+@media (max-width: 800px) {
+  .row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

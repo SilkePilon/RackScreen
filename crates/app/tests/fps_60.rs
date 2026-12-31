@@ -152,6 +152,7 @@ fn four_screens_sustain_60fps_on_shared_spi_buses() {
 
     // Nothing but the four roles: no night, no shows, everything configured.
     let mut live = LiveConfig::from_config(&Config::default(), true).unwrap();
+    live.new_year.enabled = false;
     live.entries = roles
         .iter()
         .map(|&r| {

@@ -18,7 +18,8 @@ const roleTitle = (role: string) => {
   return info ? widgets([info])[0].name : role.replace(/^(gif|ha):/, "")
 }
 const showTitle = (id: string) =>
-  queryClient.getQueryData<ShowInfo[]>(keys.shows)?.find((s) => s.id === id)?.title ?? id
+  queryClient.getQueryData<ShowInfo[]>(keys.shows)?.find((s) => s.id === id)?.title ??
+  (id === "new-year" ? "The last minute of the year" : id)
 
 /** The promise rejects when it fails; nobody has to listen, the tray says so too. */
 function ask(request: () => Promise<unknown>, done?: string): Promise<void> {

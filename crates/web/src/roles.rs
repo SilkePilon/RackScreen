@@ -107,6 +107,7 @@ pub fn description(role: Role) -> &'static str {
         Role::PortWatch => {
             "How close the GTA VI PC port is: the leading effort's score from PortWatch VI, its milestone, fps and GPU."
         }
+        Role::NewYear => "The countdown to the new year.",
         Role::Watts => "Rack power draw from the UPS, today as a 24-hour clock.",
         Role::AiModels => {
             "Top AI language models from Artificial Analysis: leader dial, top 4, #1 vs #2, best by category and top 5 labs."

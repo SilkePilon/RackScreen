@@ -60,6 +60,9 @@ pub struct Config {
     pub homeassistant: HomeAssistantCfg,
     #[serde(default)]
     pub shows: ShowsCfg,
+    /// The countdown on the last day of the year.
+    #[serde(default)]
+    pub new_year: NewYearCfg,
     /// How one role gives way to the next, and the roles to a show.
     #[serde(default)]
     pub transitions: TransitionsCfg,
@@ -166,6 +169,29 @@ impl ShowsCfg {
         match &self.order {
             Some(o) if o.len() == screens => o.clone(),
             _ => (0..screens).collect(),
+        }
+    }
+}
+
+/// New Year's Eve: a countdown that stays on one screen, then the last minute
+/// and the party on every screen, also at night.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct NewYearCfg {
+    pub enabled: bool,
+    /// Hours before midnight at which the screen goes to the countdown; 1 to 99.
+    pub hours: u32,
+    /// Index of that screen in `screens`; default the rightmost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen: Option<usize>,
+}
+
+impl Default for NewYearCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hours: 24,
+            screen: None,
         }
     }
 }
@@ -1841,6 +1867,18 @@ impl Config {
                 self.screens.len()
             );
         }
+        let hours = self.new_year.hours;
+        anyhow::ensure!(
+            (1..=99).contains(&hours),
+            "new_year.hours must be between 1 and 99 (got {hours})"
+        );
+        if let Some(i) = self.new_year.screen {
+            anyhow::ensure!(
+                i < self.screens.len(),
+                "new_year.screen must be a screen index below {} (got {i})",
+                self.screens.len()
+            );
+        }
         self.transitions.to_core()?;
         let url = self.jellyfin.url.trim();
         anyhow::ensure!(
@@ -2807,6 +2845,25 @@ screens:
         // an old file without the block gets the defaults
         let c = Config::from_yaml("night: { enabled: false }\n").unwrap();
         assert_eq!(c.web, WebCfg::default());
+    }
+
+    #[test]
+    fn new_year_defaults_and_validation() {
+        let two = "screens:\n  - { role: cpu, spi: 0, cs: 0, dc: 6, rst: 5 }\n  - { role: mem, spi: 0, cs: 1, dc: 13, rst: 26 }\n";
+        let c = Config::from_yaml(two).unwrap();
+        assert_eq!(c.new_year, NewYearCfg::default());
+        assert!(c.new_year.enabled && c.new_year.hours == 24);
+        c.validate().unwrap();
+        for (block, ok) in [
+            ("{ hours: 0 }", false),
+            ("{ hours: 99, screen: 1 }", true),
+            ("{ hours: 100 }", false),
+            ("{ screen: 2 }", false),
+            ("{ enabled: false }", true),
+        ] {
+            let c = Config::from_yaml(&format!("{two}new_year: {block}\n")).unwrap();
+            assert_eq!(c.validate().is_ok(), ok, "{block}");
+        }
     }
 
     #[test]

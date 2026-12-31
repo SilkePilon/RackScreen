@@ -317,6 +317,7 @@ pub fn role_scene(model: &Model, role: Role, now: Secs, ui: &mut ScreenUi) -> Sc
         Role::Iss => crate::p2::roles::iss::iss_scene(model, now, ui),
         Role::PortWatch => crate::p2::roles::portwatch::portwatch_scene(model, now, ui),
         Role::AiModels => crate::p2::roles::ai_models::ai_models_scene(model, now, ui),
+        Role::NewYear => crate::p2::roles::new_year::new_year_scene(model, now, ui),
         Role::Gif(index) => model.gif_scene(index, now, ui),
         // `sen` returned above
         _ => {

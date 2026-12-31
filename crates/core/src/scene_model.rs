@@ -4,7 +4,7 @@ use crate::anim::Secs;
 use crate::gif::GifState;
 use crate::hold::HoldView;
 use crate::p2::screen::compose;
-use crate::p2::status::{connecting_scene, no_data_screen, NoData};
+use crate::p2::status::{connecting_scene, night_scene, no_data_screen, NoData};
 use crate::p2::ui::ScreenUi;
 use crate::scene::{role_scene, Blend, Drawable, Scene, ScreenFrame, WorldRef};
 use crate::screens::Half;
@@ -73,6 +73,8 @@ impl crate::model::Model {
             Role::Gif(i) => !matches!(self.gif(i), GifState::Ready(_)),
             // without a picture it draws the ISS globe, with that role's states
             Role::Sen => false,
+            // the clock is always there
+            Role::NewYear => false,
             Role::PortWatch => self.portwatch().is_none(),
             Role::AiModels => self.ai_models().is_none(),
             Role::Watts => self.live_watts().is_none(),
@@ -97,7 +99,11 @@ impl crate::model::Model {
             Some(s) => s,
             None => return connecting_scene("ms-sync", ui, now).into(),
         };
-        let role = state.current();
+        let pin = self.new_year_pin(screen);
+        let role = match pin {
+            Some(_) => Role::NewYear,
+            None => state.current(),
+        };
         if let Some(v) = self.power_view() {
             let pos = self.show_position(screen);
             let third_only = matches!(
@@ -115,7 +121,11 @@ impl crate::model::Model {
                 return s.into();
             }
         }
-        if let Some(run) = self.show_run() {
+        // the countdown stays on through the regular shows
+        let run = self
+            .show_run()
+            .filter(|r| pin.is_none() || r.def.id == crate::shows::new_year::ID);
+        if let Some(run) = run {
             if let Some(view) = run.view(now, self.show_position(screen)) {
                 let world = || {
                     let mut s = Scene::new();
@@ -125,21 +135,23 @@ impl crate::model::Model {
                     });
                     s
                 };
-                return match view {
-                    PanelView::Role => self.scene_for_role(role, now, ui).into(),
-                    PanelView::Show => world().into(),
-                    PanelView::Mix { t, from_show: true } => blend(run.spec.kind, t, world, || {
+                let own = |ui: &mut ScreenUi| {
+                    if self.night_moon() && pin.is_none() {
+                        night_scene(1.0)
+                    } else {
                         self.scene_for_role(role, now, ui)
-                    }),
+                    }
+                };
+                return match view {
+                    PanelView::Role => own(ui).into(),
+                    PanelView::Show => world().into(),
+                    PanelView::Mix { t, from_show: true } => {
+                        blend(run.spec.kind, t, world, || own(ui))
+                    }
                     PanelView::Mix {
                         t,
                         from_show: false,
-                    } => blend(
-                        run.spec.kind,
-                        t,
-                        || self.scene_for_role(role, now, ui),
-                        world,
-                    ),
+                    } => blend(run.spec.kind, t, || own(ui), world),
                 };
             }
         }
@@ -171,6 +183,23 @@ impl crate::model::Model {
             );
             ui.put_outgoing(out);
             return frame;
+        }
+        if let Some(pin) = pin {
+            let t = ((now - pin.since) / pin.spec.secs) as f32;
+            if t < 1.0 {
+                let from = state.current();
+                let mut out = ui.take_outgoing(from);
+                let frame = blend(
+                    pin.spec.kind,
+                    t.max(0.0),
+                    || self.scene_for_role(from, now, &mut out),
+                    || self.scene_for_role(role, now, ui),
+                );
+                ui.put_outgoing(out);
+                return frame;
+            }
+            ui.end_transition();
+            return self.scene_for_role(role, now, ui).into();
         }
         if let Some(tr) = state.transition(now) {
             // both halves are live: the old role keeps animating in its own

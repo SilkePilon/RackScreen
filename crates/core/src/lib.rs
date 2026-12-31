@@ -11,6 +11,7 @@ pub mod hold;
 pub mod links;
 pub mod model;
 pub mod music;
+pub mod new_year;
 pub mod night;
 pub mod p2;
 pub mod portwatch;

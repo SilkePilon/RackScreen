@@ -26,7 +26,11 @@ impl Model {
         // a show moved the dwell past its end when it began; a hold will
         // when it is over
         let show_end = self.shows.current().map(|r| r.started + r.total());
-        let covered = self.hold_on(screen).map(|h| h.covers_from);
+        // the loop waits under the New Year countdown too
+        let covered = self
+            .hold_on(screen)
+            .map(|h| h.covers_from)
+            .or_else(|| self.new_year_pin(screen).map(|p| p.since));
         let at = match (show_end, covered) {
             (Some(end), _) => end.max(now),
             (None, Some(from)) => from.min(now),

@@ -238,6 +238,7 @@ export function defaultConfig(): Config {
     },
     spotify: { enabled: true, client_id: "4f1c9a2b7e0d4c3f8a6b5d2e1f0a9c8b" },
     shows: { enabled: true, every_mins: 15, gap_mm: 25 },
+    new_year: { enabled: true, hours: 24 },
     transitions: { style: "fade-black", direction: "", secs: 0.4, random: false },
     gifs: [
       { name: "party", url: "https://giphy.com/gifs/party-parrot-l3q2zVr6cu95nF6O4" },

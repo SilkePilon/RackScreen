@@ -352,6 +352,21 @@ const list = {
     description: "When night ends.",
     def: "07:00",
   },
+  "new_year.enabled": {
+    title: "New Year countdown",
+    description: "A countdown on New Year's Eve, and a show on every screen at midnight.",
+    def: true,
+  },
+  "new_year.screen": {
+    title: "Countdown screen",
+    description: "The screen that stays on the countdown. Left out, the rightmost.",
+    def: null,
+  },
+  "new_year.hours": {
+    title: "Countdown starts",
+    description: "Hours before midnight, 1 to 99.",
+    def: 24,
+  },
   "thresholds.hot_cpu": {
     title: "Hot CPU",
     description: "CPU percent that marks a node hot.",

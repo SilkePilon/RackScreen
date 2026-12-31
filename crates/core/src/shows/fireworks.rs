@@ -17,11 +17,11 @@ use std::f64::consts::PI;
 pub const SECS: f64 = 12.0;
 
 /// The waterline.
-const HZ: i32 = 35;
+pub(super) const HZ: i32 = 35;
 /// The quay rail the crowd leans on.
 const RAIL: i32 = 49;
 /// How long a rocket climbs before it bursts.
-const CLIMB: f64 = 0.7;
+pub(super) const CLIMB: f64 = 0.7;
 
 const T_DUD: f64 = 4.1;
 const T_DUD_FIZZ: f64 = 4.8;
@@ -34,7 +34,7 @@ const T_HEART: f64 = 10.2;
 const T_LATE: f64 = T_HEART - CLIMB;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(super) enum Kind {
     Peony,
     Willow,
     Ring,
@@ -45,13 +45,13 @@ enum Kind {
 }
 
 /// Star colours: `[white-hot, main, fading]`.
-const RED: [u32; 3] = [0xfff0e0, 0xff5a4a, 0x7a2030];
-const GOLD: [u32; 3] = [0xfff8d0, 0xffc050, 0x8a5020];
-const CYAN: [u32; 3] = [0xf0ffff, 0x6ae8f8, 0x205a8a];
-const GREEN: [u32; 3] = [0xf8fff0, 0x9af06a, 0x2a6a3a];
-const VIOLET: [u32; 3] = [0xfff0ff, 0xc08aff, 0x4a2a7a];
-const PINK: [u32; 3] = [0xfff0f8, 0xff7ab8, 0x8a2a5a];
-const WHITE: [u32; 3] = [0xffffff, 0xe8f0ff, 0x6a7090];
+pub(super) const RED: [u32; 3] = [0xfff0e0, 0xff5a4a, 0x7a2030];
+pub(super) const GOLD: [u32; 3] = [0xfff8d0, 0xffc050, 0x8a5020];
+pub(super) const CYAN: [u32; 3] = [0xf0ffff, 0x6ae8f8, 0x205a8a];
+pub(super) const GREEN: [u32; 3] = [0xf8fff0, 0x9af06a, 0x2a6a3a];
+pub(super) const VIOLET: [u32; 3] = [0xfff0ff, 0xc08aff, 0x4a2a7a];
+pub(super) const PINK: [u32; 3] = [0xfff0f8, 0xff7ab8, 0x8a2a5a];
+pub(super) const WHITE: [u32; 3] = [0xffffff, 0xe8f0ff, 0x6a7090];
 
 /// `(launch time, panel, x on the panel, burst y, kind, colours)`.
 type ShellDef = (f64, u32, f64, f64, Kind, [u32; 3]);
@@ -85,18 +85,18 @@ const SHELLS: &[ShellDef] = &[
 
 /// A shell in the air or bursting: where, what, and how long since the burst.
 #[derive(Clone, Copy)]
-struct Shell {
-    x: f64,
-    y: f64,
-    kind: Kind,
-    col: [u32; 3],
+pub(super) struct Shell {
+    pub x: f64,
+    pub y: f64,
+    pub kind: Kind,
+    pub col: [u32; 3],
     /// Seconds since launch.
-    age: f64,
-    seed: f64,
+    pub age: f64,
+    pub seed: f64,
 }
 
 impl Shell {
-    fn life(&self) -> f64 {
+    pub fn life(&self) -> f64 {
         match self.kind {
             Kind::Willow => 2.8,
             Kind::Heart => 2.4,
@@ -105,11 +105,11 @@ impl Shell {
         }
     }
     /// Seconds since the burst (negative while climbing).
-    fn e(&self) -> f64 {
+    pub fn e(&self) -> f64 {
         self.age - CLIMB
     }
     /// How bright the burst's flash is now.
-    fn flash(&self) -> f64 {
+    pub fn flash(&self) -> f64 {
         let e = self.e();
         if e < 0.0 {
             0.0
@@ -173,7 +173,7 @@ fn light(bursts: &[Shell], x: f64, y: f64) -> (u32, f64) {
     best
 }
 
-fn sky(g: &mut World, t: f64, bursts: &[Shell]) {
+pub(super) fn sky(g: &mut World, t: f64, bursts: &[Shell]) {
     let w = g.w();
     vgrad(
         g,
@@ -255,7 +255,7 @@ fn smoke_puff(g: &mut World, x: f64, y: f64, e: f64, seed: f64, bursts: &[Shell]
     }
 }
 
-fn skyline(g: &mut World, f: u32, t: f64, bursts: &[Shell]) {
+pub(super) fn skyline(g: &mut World, f: u32, t: f64, bursts: &[Shell]) {
     let w = g.w();
     let (mut x, mut i) = (0, 0);
     while x < w {
@@ -408,7 +408,7 @@ fn star(
     put(g, c, js_round(x), js_round(y));
 }
 
-fn burst(g: &mut World, s: &Shell, f: u32) {
+pub(super) fn burst(g: &mut World, s: &Shell, f: u32) {
     let e = s.e();
     if e < 0.0 {
         let y0 = if s.kind == Kind::Heart {

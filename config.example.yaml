@@ -109,6 +109,11 @@ shows:
   # list: [freight]        # show ids to pick from (default: every show)
   # order: [0, 1, 2, 3]    # config index of each screen from the left (default: config order)
 
+new_year:
+  enabled: true            # a countdown on New Year's Eve, then a show on every screen
+  hours: 24                # hours before midnight at which one screen goes to the countdown, 1 to 99
+  # screen: 0              # config index of that screen (default: the rightmost)
+
 web:
   enabled: true            # the web UI the service serves; open http://<pi>:8740
   bind: 0.0.0.0            # every interface; 127.0.0.1 for local only

@@ -30,6 +30,10 @@ export function useCaption(screen: RackScreen, state: RackState, playing: Playin
 
   const course = courseOf(report, now)
   const own = widgetOf(course.entry === null ? report.role : screen.entries[course.entry].role).name
+  // it stays on through the night and the regular shows
+  const covered = state === "show" && status?.play?.id === report.pinned
+  if (report.pinned && !report.hold && !covered && ["on", "asleep", "show"].includes(state))
+    return { ...plain, name: widgetOf(report.pinned).name, then: "Until midnight" }
   switch (state) {
     case "stopped":
       return { ...plain, name: "Off", then: `It showed ${own}` }

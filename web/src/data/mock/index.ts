@@ -950,7 +950,8 @@ async function handle(method: string, path: string, body: unknown, headers: Head
       return json(200, { ok: true })
     case "POST /control/play": {
       const id = b.show === "random" ? rack().pick() : String(b.show)
-      if (!SHOWS.some((s) => s.id === id)) return json(400, { error: `unknown show '${id}'` })
+      if (id !== "new-year" && !SHOWS.some((s) => s.id === id))
+        return json(400, { error: `unknown show '${id}'` })
       rack().play(id)
       pushLog("INFO", `shows: playing ${id}`)
       return json(200, { ok: true })

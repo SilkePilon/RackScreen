@@ -159,6 +159,8 @@ pub fn source_of(role: Role) -> &'static str {
         Role::AiModels => "ai-models",
         Role::PortWatch => "portwatch",
         Role::Gif(_) => "gif-search",
+        // never in the list of widgets
+        Role::NewYear => "",
     }
 }
 

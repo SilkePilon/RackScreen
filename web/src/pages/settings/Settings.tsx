@@ -7,6 +7,7 @@ import { TABS } from "@/pages/advanced/tabs"
 import { Access } from "./Access"
 import { Appearance } from "./Appearance"
 import { Display } from "./Display"
+import { NewYear } from "./NewYear"
 import { Section } from "./Section"
 import { Tailscale } from "./Tailscale"
 import { ThisPi } from "./ThisPi"
@@ -16,6 +17,7 @@ import styles from "./Settings.module.css"
 
 const PARTS = [
   ["transitions", "Transitions"],
+  ["new-year", "New Year"],
   ["access", "Access"],
   ["tailscale", "From anywhere"],
   ["this-pi", "This Pi"],
@@ -38,6 +40,7 @@ export default function Settings() {
         </nav>
         <Display />
         <Transitions />
+        <NewYear />
         <Access />
         <Tailscale />
         <ThisPi />

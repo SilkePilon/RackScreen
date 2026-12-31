@@ -69,6 +69,6 @@ export interface Course extends Place {
 export function courseOf(status: ScreenStatus, now: number): Course {
   const ms = sinceOf(status.index, now)
   const p = place(status, ms)
-  const held = status.showing === "show" || (status.hold?.left_secs ?? 0) > ms / 1000
+  const held = status.showing === "show" || !!status.pinned || (status.hold?.left_secs ?? 0) > ms / 1000
   return { ...p, since: held || p.waiting || p.left === Infinity ? null : now - p.elapsed }
 }

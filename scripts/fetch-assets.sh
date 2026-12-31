@@ -19,7 +19,7 @@ MS_ICONS="air aq battery_charging_full bolt build commit dark_mode deployed_code
   view_in_ar home humidity_percentage water_drop sensor_door lightbulb toggle_on
   videocam
   construction terminal image list public directions_run check_circle verified lock
-  schedule sports_esports"
+  schedule sports_esports celebration"
 for i in $MS_ICONS; do
   curl -fsSL "$MATERIAL/$i.svg" | sed 's/width="48" height="48"/width="24" height="24"/' > "assets/icons/ms-$i.svg"
   grep -q '<svg[^>]*width="24" height="24"' "assets/icons/ms-$i.svg" || { echo "bad svg: ms-$i"; exit 1; }

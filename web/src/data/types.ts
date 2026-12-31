@@ -153,6 +153,14 @@ export interface ShowsCfg {
   /** Config index of each screen from the left; left out = config order. */
   order?: number[] | null
 }
+/** The countdown on the last day of the year. */
+export interface NewYearCfg {
+  enabled: boolean
+  /** Hours before midnight at which it goes on its screen. */
+  hours: number
+  /** Config index of that screen; left out = the rightmost. */
+  screen?: number | null
+}
 export interface ShowTransitionCfg {
   style: string
   direction: string
@@ -233,6 +241,7 @@ export interface Config {
   bambu: BambuCfg
   homeassistant: HomeAssistantCfg
   shows: ShowsCfg
+  new_year: NewYearCfg
   transitions: TransitionsCfg
   /** Left out when empty. */
   gifs?: GifCfg[]
@@ -347,6 +356,8 @@ export interface ScreenStatus {
   next: number | null
   /** A widget shown over the loop. */
   hold: { role: string; left_secs: number } | null
+  /** A widget that stays on over the loop without an end in sight: the New Year countdown. */
+  pinned?: string | null
 }
 export type PlayKind = "show" | "gif" | "widget"
 /** What the whole rack plays: a show, or one widget on every screen. */

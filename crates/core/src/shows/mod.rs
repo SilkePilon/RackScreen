@@ -20,6 +20,7 @@ mod launch;
 mod meadow;
 mod mech;
 mod moon_landing;
+pub mod new_year;
 mod paper_plane;
 mod pirates;
 mod rooftop_cat;

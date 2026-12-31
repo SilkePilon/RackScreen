@@ -58,7 +58,7 @@ impl ShowRun {
 
     /// When the show's clock starts: half-way through the last panel's
     /// transition in, which is where the old fade via black showed it.
-    fn play_start(&self) -> Secs {
+    pub(crate) fn play_start(&self) -> Secs {
         self.phase_secs() - self.spec.secs / 2.0
     }
 
@@ -224,6 +224,11 @@ impl ShowScheduler {
             run.stop(now);
             before - run.total()
         })
+    }
+
+    /// Put `run` on the panels now, over whatever plays.
+    pub(crate) fn begin(&mut self, run: ShowRun) {
+        self.current = Some(run);
     }
 
     /// Clear a finished run, then start one when due (or `request` is set)

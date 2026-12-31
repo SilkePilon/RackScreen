@@ -80,6 +80,7 @@ icons!(
     "ms-schedule",
     "ms-sports_esports",
     "ms-psychology",
+    "ms-celebration",
     "brand-amd",
     "brand-nvidia",
     "brand-intel",

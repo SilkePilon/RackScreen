@@ -98,6 +98,9 @@ pub enum Role {
     Watts,
     /// Top AI language models from Artificial Analysis (5 rotating pages).
     AiModels,
+    /// The countdown to the new year. Not in `ALL`: no loop can have it, the
+    /// model puts it on a screen on the last day of the year.
+    NewYear,
     /// `gif:<name>`: the GIF at this index of the config's `gifs:` list. Not
     /// in `ALL`; the config knows which exist and what they are called.
     Gif(u16),
@@ -150,6 +153,7 @@ impl Role {
         match self {
             Role::Gif(i) => return Role::ALL.len() + 2 * i as usize,
             Role::Ha(i) => return Role::ALL.len() + 2 * i as usize + 1,
+            Role::NewYear => return usize::MAX,
             _ => {}
         }
         Role::ALL
@@ -198,6 +202,7 @@ impl Role {
             Role::PortWatch => "PORTWATCH",
             Role::Watts => "WATTS",
             Role::AiModels => "AI MODELS",
+            Role::NewYear => "NEW YEAR",
             Role::Gif(_) => "GIF",
             Role::Ha(_) => "HOME",
         }
@@ -218,7 +223,7 @@ impl Role {
             | Role::Load
             | Role::Ci => p2::OK,
             Role::Storage | Role::Watts => p2::TEAL,
-            Role::PowerMix | Role::Weather | Role::Sun => p2::AMBER,
+            Role::PowerMix | Role::Weather | Role::Sun | Role::NewYear => p2::AMBER,
             Role::Renewable | Role::GhActivity | Role::Music | Role::PortWatch => p2::GREEN,
             Role::Wind | Role::Iss | Role::Fans | Role::Sen | Role::AiModels => p2::CYAN,
             // the band of good air
@@ -268,6 +273,7 @@ impl Role {
             Role::PortWatch => "ms-sports_esports",
             Role::Watts => "ms-bolt",
             Role::AiModels => "ms-psychology",
+            Role::NewYear => "ms-celebration",
             Role::Gif(_) => "ms-gif_box",
             // the screen picks one by the entity's domain and device class
             Role::Ha(_) => "ms-home",
@@ -310,6 +316,7 @@ impl Role {
             Role::PortWatch => "portwatch",
             Role::Watts => "watts",
             Role::AiModels => "ai-models",
+            Role::NewYear => "new-year",
             // `gif:<name>` and `ha:<name>` come from the config (`Config::role_name`).
             Role::Gif(_) => "gif",
             Role::Ha(_) => "ha",

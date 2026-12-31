@@ -288,6 +288,23 @@ shows:
 
 It drops the request in the service user's `~/.local/state/rackscreen/play` (run it as that user, or with `sudo` from their login); the service picks it up within a second. The **Shows** page of the web UI has the same settings, a picture of every show and a **Play** button for each.
 
+### New Year's Eve
+
+On the last day of the year the rightmost screen leaves its loop and stays on a countdown, through regular shows and night mode. At 23:59 all four panels take over: a spark burns along a fuse, from a clock tower on the first screen to a rocket on the last. The final ten seconds slam onto every panel, and at midnight each one shows a digit of the new year under fireworks and confetti. After five minutes the roles, or the night moon, come back.
+
+<p align="center">
+  <img src=".github/media/shows/new-year.gif" alt="The last seconds of the year across four screens" width="720">
+</p>
+
+```yaml
+new_year:
+  enabled: true            # a countdown on New Year's Eve, then a show on every screen
+  hours: 24                # hours before midnight at which one screen goes to the countdown, 1 to 99
+  # screen: 0              # config index of that screen (default: the rightmost)
+```
+
+The time comes from the Pi's own clock and time zone. To see the last minute beforehand, use **Play the last minute** under **Settings**, **New Year** in the web UI, or run `rackscreen play new-year`.
+
 ## Install
 
 One line on the Pi, no clone:

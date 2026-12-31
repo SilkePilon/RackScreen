@@ -603,7 +603,7 @@ export function Timeline({ screens, state, only, heading }: Props) {
           {...rect}
           view={view}
           tall={tall}
-          label={`${name}, ${secs} seconds, ${where}${on && !on.status?.hold && state === "on" ? ", on now" : ""}${lack ? `. ${lack.text}` : ""}`}
+          label={`${name}, ${secs} seconds, ${where}${on && !on.status?.hold && !on.status?.pinned && state === "on" ? ", on now" : ""}${lack ? `. ${lack.text}` : ""}`}
           lack={lack && (lack.passed ? "passed" : "empty")}
           lifted={mine?.kind === "move" ? mine.by : null}
           sizing={mine?.kind === "size"}
@@ -618,7 +618,7 @@ export function Timeline({ screens, state, only, heading }: Props) {
           open={open === x.id}
           tabStop={tabStop === x.id}
           status={on?.status ?? null}
-          paused={state !== "on" || (on?.status?.hold ?? null) !== null}
+          paused={state !== "on" || (on?.status?.hold ?? null) !== null || !!on?.status?.pinned}
           editable={editable}
           register={register}
         />

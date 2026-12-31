@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use rackscreen_core::anim::Secs;
-use rackscreen_core::model::{HaSlot, Model, Moves, Thresholds};
+use rackscreen_core::model::{HaSlot, Model, Moves, NewYearPlan, Thresholds};
 use rackscreen_core::night::parse_hhmm;
 use rackscreen_core::screens::Entry;
 use rackscreen_core::shows::schedule::ShowScheduler;
@@ -145,6 +145,8 @@ pub struct LiveConfig {
     pub entities: Vec<LiveEntity>,
     /// Which links the config turned on.
     pub links: LinkCfg,
+    /// The countdown on the last day of the year.
+    pub new_year: NewYearPlan,
 }
 
 impl LiveConfig {
@@ -228,6 +230,11 @@ impl LiveConfig {
                 argocd: cfg.argocd.enabled,
                 simulated: fake,
             },
+            new_year: NewYearPlan {
+                enabled: cfg.new_year.enabled,
+                hours: cfg.new_year.hours,
+                screen: cfg.new_year.screen,
+            },
         })
     }
 
@@ -303,7 +310,9 @@ impl LiveConfig {
             spotify_token,
             printer_configured,
             ha_configured,
+            new_year,
         } = self;
+        model.set_new_year(*new_year);
         model.set_thresholds(*thresholds);
         model.set_one_at_a_time(*one_at_a_time);
         model.set_transitions(*transitions);

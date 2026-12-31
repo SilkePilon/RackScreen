@@ -314,6 +314,8 @@ pub struct ScreenStatus {
     pub next: Option<usize>,
     /// A widget shown over the loop.
     pub hold: Option<HoldStatus>,
+    /// The widget that stays on over the loop: the New Year countdown.
+    pub pinned: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -883,6 +885,7 @@ mod tests {
             waiting: false,
             next: None,
             hold: None,
+            pinned: None,
         });
         hub.publish_status(s);
         assert_eq!(hub.status().screens.len(), 1);
